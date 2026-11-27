@@ -6,7 +6,7 @@ Spotify. El DJ tiene su propio documento: [`dj.md`](dj.md).
 ## La idea en una línea
 
 Todas las emisoras "están sonando" todo el tiempo, pero **la radio solo suena si alguien la escucha**. Esta PC es un
-oyente más (su monitor local), igual que otra PC por la red o el teléfono por la nube. Cuando nadie escucha durante
+oyente más (su monitor local), igual que otra PC por la red o el teléfono por el sitio central. Cuando nadie escucha durante
 un minuto, la radio se duerme sola; abrir un stream o elegir una emisora sin oyentes la despierta. No hay un "apagar":
 dejar de escuchar en todos lados es apagarla, y `cassette stop` la baja del todo.
 
@@ -26,7 +26,8 @@ dejar de escuchar en todos lados es apagarla, y `cassette stop` la baja del todo
 
 Los comandos de emisoras ([`nueva`, `borrar`, `renombrar`, `icono`](#emisoras)), de Spotify
 ([`spotify login`, `spotify estado`](#spotify)), del DJ (`dj …`, ver [`dj.md`](dj.md)) y de acceso por red (`lan`,
-`nube`, `claves`, ver [`setup.md`](setup.md#4-escuchar-desde-otra-pc-opcional)) están en sus secciones.
+ver [`setup.md`](setup.md#4-escuchar-desde-otra-pc-opcional); `registrar`, `web`, `cuenta` y `admin`, ver
+[Escuchar en otro lado](#escuchar-en-otro-lado)) están en sus secciones.
 
 ## Applet de Cinnamon
 
@@ -161,10 +162,28 @@ cuando termina el tema actual suena el tuyo y el DJ lo anuncia como **petición 
 ## Escuchar en otro lado
 
 - **Otra PC propia** (applet en modo remoto): [`setup.md`, paso 4](setup.md#4-escuchar-desde-otra-pc-opcional).
-- **Teléfono, tablet o navegador** (relay en la nube): [`setup.md`, paso 5](setup.md#5-escuchar-desde-cualquier-lado-opcional).
+- **Teléfono, tablet o navegador** (el sitio central): [`setup.md`, paso 5](setup.md#5-escuchar-desde-cualquier-lado-opcional).
 
 En los dos casos hay una sola transmisión: cambiar de emisora desde cualquier lado la cambia para todos, y cada
 dispositivo tiene su propio volumen y su propia escucha.
+
+### El sitio central
+
+Si esta PC está registrada en un sitio, la radio se conecta sola al arrancar y publica tus emisoras de Spotify. Los
+comandos de la cuenta:
+
+| Comando | Qué hace |
+|---|---|
+| `cassette registrar SITIO` | crea tu cuenta en el sitio (pide usuario, nombre y el código del grupo); esta PC publica tus emisoras de Spotify |
+| `cassette registrar --link LINK` | suma esta PC a una cuenta que ya existe, con el link que da la web (**Sumar una PC**) o el administrador |
+| `cassette web` | te da el link para entrar a la web desde el celular o el navegador (un solo uso, vence en 10 minutos; con QR si hay `qrencode`) |
+| `cassette cuenta` | el sitio, tu usuario, las PCs de la cuenta y si el puente está conectado; `--cerrar-sesiones` cierra todas las sesiones de la web y `--borrar` borra la cuenta con todo lo que publicaste |
+| `cassette admin SITIO listar\|borrar USUARIO\|link USUARIO` | para quien administra el sitio: ver cuentas, borrar una o emitir el link para asociar una PC (la clave de administración sale por pregunta o de `CASSETTE_ADMIN`) |
+
+La web entra con ese link, sin contraseña. Muestra el dial con la emisora que suena en tu PC, deja cambiarla y escucharla
+(con la calidad que elijas, incluida «Ahorro de datos»), lista las PCs de tu cuenta (marca la que escuchás) y tiene
+**Sumar una PC**. Si tu PC está apagada o desconectada lo dice, y si se acabó el tráfico del mes el audio se corta
+(«Se terminó el audio de este mes») y lo demás sigue andando.
 
 ## Si algo falla
 

@@ -18,8 +18,8 @@ Se respetan `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `XDG_CACHE_HOME` y `XDG_DATA_HO
 | `~/.config/cassette-fm/iconos/` | logos de las emisoras | `cassette icono` |
 | `~/.config/cassette-fm/soloist.key` | API key de Soloist (modo 600, **secreta**) | vos |
 | `~/.config/cassette-fm/lan.token` | clave de oyente de la LAN (`cassette lan`) | la radio |
-| `~/.config/cassette-fm/nube.token` | clave de esta PC para el relay (`cassette nube`) | la radio |
-| `~/.config/cassette-fm/claves.json` | huellas de las claves para escuchar por la nube (`cassette claves`) | la radio |
+| `~/.config/cassette-fm/cuenta.json` | el sitio central, tu usuario y el número de esta PC (sin secretos) | `cassette registrar` |
+| `~/.config/cassette-fm/cuenta.token` | la clave de esta PC en el sitio central (modo 600, **secreta**) | `cassette registrar` |
 | `~/.config/cassette-dj/config.toml` | ajustes del servicio DJ | vos |
 | `~/.config/cassette-dj/lexico.toml` | pronunciación de nombres propios | vos |
 | `~/.config/systemd/user/cassette-*.service` | las unidades de los servicios | los instaladores |
@@ -97,12 +97,14 @@ url = "http://127.0.0.1:7720"
 | `escuchar` | `"auto"` | la IP de Tailscale si existe (si no, todas las interfaces) o una IP concreta |
 | `max_oyentes` | `4` | |
 
-### `[nube]` (relay en la nube)
+### El sitio central (no hay sección en `config.toml`)
 
-| Clave | Por defecto | Qué es |
-|---|---|---|
-| `activo` | `false` | sin esto no se conecta a nada |
-| `url` | — | base del relay: `wss://host[:puerto]` (`ws://` solo contra localhost) |
+La conexión con el sitio no se configura acá: la fija `cassette registrar` en `cuenta.json` y `cuenta.token` (ver la tabla
+de arriba y [`setup.md`](setup.md#5-escuchar-desde-cualquier-lado-opcional)). Sin esos archivos, la radio no se conecta a
+nada. Una sección de la nube de una versión vieja en `config.toml` es un error: borrala y registrá la PC.
+
+Las variables del sitio (`DATABASE_URL`, `CODIGO_GRUPO`, `ADMIN_PASSWORD`, `PORT` y las de tráfico) son del contenedor, no
+de la PC: están en [`relay/README.md`](../relay/README.md#variables).
 
 ## `estaciones.json` (las emisoras)
 

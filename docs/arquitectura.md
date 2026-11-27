@@ -31,14 +31,14 @@ Lo que condiciona todo el diseño (son los *anti-objetivos*: cosas que lo haría
                          │      ├─ locutor / planificador ◄─► cassette-dj (servicio)─┼─► LLM (Ollama, opcional)
                          │      ├─ API de control (127.0.0.1:7710)  ▼                │
                          │      ├─ vigilante de oyentes      bus de audio            │
-                         │      └─ servidor LAN / puente nube   `radio_virtual`      │
+                         │      └─ servidor LAN / puente al sitio  `radio_virtual`   │
                          │                                    │          │           │
                          └────────────────────────────────────┼──────────┼───────────┘
                                                               ▼          ▼
                                                    monitor local     MP3 (GStreamer)
                                                    (parlantes)       │           │
                                                                      ▼           ▼
-                                                        otra PC (applet     relay en la nube ◄── teléfono,
+                                                        otra PC (applet     sitio central ◄── teléfono,
                                                         remoto, LAN)        (Docker) ◄──────────── navegador
 ```
 
@@ -52,10 +52,10 @@ Lo que condiciona todo el diseño (son los *anti-objetivos*: cosas que lo haría
 | `cassette-dj` | escribe y sintetiza las frases del DJ | `127.0.0.1:7720` | sí |
 | `cassette-ollama` | el LLM local (contenedor Docker) | `127.0.0.1:11434` | sí |
 | servidor LAN | audio y estado para otra PC propia | `8765` (solo con `[lan] activo`) | sí |
-| puente a la nube | conexión **saliente** al relay; no abre puertos | — | sí |
-| relay | punto de encuentro en la nube (aiohttp en Docker) | `8080` (o el que ponga el hosting) | sí |
+| puente al sitio central | conexión **saliente** al sitio; no abre puertos | — | sí |
+| sitio central (`relay/`) | punto de encuentro en la nube (aiohttp en Docker, base Postgres) | `8080` (o el que ponga el hosting) | sí |
 
-Fuera del servidor LAN y del relay, todo escucha solo en la propia máquina.
+Fuera del servidor LAN y del sitio central, todo escucha solo en la propia máquina.
 
 ---
 
@@ -203,7 +203,7 @@ se duerme sola sin oyentes**.
 **Por qué:** antes esta PC era un oyente con más privilegios que los demás (la notebook, el teléfono) y la radio podía quedar
 sonando para nadie, con Spotify gastando recursos. Ahora todas las interfaces siguen las mismas reglas.
 
-- **Oyentes** = el monitor local (0 o 1) + las conexiones de audio abiertas (stream LAN y nube, todas las calidades).
+- **Oyentes** = el monitor local (0 o 1) + las conexiones de audio abiertas (stream LAN y sitio central, todas las calidades).
 - Sin oyentes durante `segundos_hasta_dormir` (60 s), el *vigilante* la duerme. Abrir un stream o elegir emisora con cero
   oyentes la despierta y te vuelve el primer oyente.
 - Con otros oyentes, cambiar de emisora no toca el monitor ni el volumen de esta PC (la rueda del applet no prende el sonido de
@@ -231,25 +231,39 @@ bus) y los demás dispositivos son oyentes de esa transmisión, no clientes con 
 - Va por HTTP sin cifrar: por Tailscale ya viaja cifrado; por la LAN, para una red de confianza. Escucha en la IP de
   Tailscale si existe. Sin `[lan] activo`, no se abre ningún puerto.
 
-**Nube: puente + relay** ([puente](superpowers/specs/2026-11-19-puente-nube-design.md),
-[relay](superpowers/specs/2026-11-19-relay-nube-design.md), [claves](superpowers/specs/2026-11-19-claves-relay-design.md),
-[web](superpowers/specs/2026-11-19-web-del-relay-design.md)).
+**El sitio central** ([diseño de la plataforma social](superpowers/specs/2026-11-26-plataforma-social-design.md),
+[plan 1](superpowers/plans/2026-11-27-sitio-central-y-publicacion.md); reemplaza al relay de una sola persona y a su
+sistema de claves).
 
-- **Todo sale desde esta PC.** Detrás de un router sin puertos abiertos, el *puente* abre conexiones **salientes** al relay y
-  nada más; no se expone la IP ni se abre ningún puerto. Apagado por defecto (`[nube] activo = false`), y una falla del
-  puente nunca afecta a la radio local ni a la LAN.
-- Un WebSocket de control permanente (`/casa/control`): la PC manda el estado (emisoras, la sintonizada, el tema, los logos) y
-  recibe órdenes (sintonizar, siguiente, anterior; nunca apagar ni cambiar el volumen de esta PC). Se reconecta sola, y manda
-  un `latido` cada 2 minutos para que el plan gratuito de Render no duerma el relay.
-- **Sin gasto con nadie escuchando:** el audio sale solo mientras el relay avisa que hay oyentes, con un WebSocket por calidad
-  pedida (MP3 de 32, 64, 96 o 160 kbps; ~14, 29, 43 o 72 MB por hora; la de 32 es «ahorro de datos»: mono a 22,05 kHz). Cada
-  calidad se sube **una sola vez** aunque la escuchen varios.
-- **Claves.** El relay tiene solo la maestra (`MASTER_PASSWORD`, siempre con todos los permisos). Las demás se crean desde la
-  PC (`cassette claves`), que **guarda solo su huella** y le pasa la lista al relay por el puente; así no hay que tocar el
-  relay para dar o quitar acceso, y borrar una clave corta su audio en segundos. Después de 5 claves equivocadas en un
-  minuto, probar claves queda bloqueado un minuto.
-- El relay es un proyecto aparte en el mismo repositorio ([`relay/`](../relay/README.md)): aiohttp en Docker, todo en
-  memoria; si se reinicia, la PC se reconecta y vuelve a mandar el estado.
+- **Todo sale desde esta PC.** Detrás de un router sin puertos abiertos, el *puente* (`puente_sitio.py`) abre conexiones
+  **salientes** al sitio y nada más; no se expone la IP ni se abre ningún puerto. Solo existe si la PC está registrada
+  (`cassette registrar`), y una falla del puente nunca afecta a la radio local ni a la LAN.
+- **Cuentas, sin contraseñas.** El sitio es de varias personas. La PC se registra con el **código del grupo**, recibe un
+  token que guarda (`cuenta.token`, modo 600; el sitio solo guarda su huella) y con él abre el control y el audio. La web
+  entra con un **link de un solo uso** que pide la PC (`cassette web`): abrirlo muestra una página con un botón *Entrar*,
+  y recién al tocarlo se gasta el link y queda una cookie firmada de 180 días (así la vista previa de una app de mensajería
+  no lo quema). Una cuenta puede tener varias PCs: **la primera publica** las emisoras, las demás son receptores, y se
+  suman con otro link de un solo uso que da la web. El administrador del sitio (`ADMIN_PASSWORD`) borra cuentas y emite
+  links de recuperación. Después de 5 intentos fallidos en un minuto, código, links y clave de administración quedan
+  bloqueados un minuto.
+- **Protocolo 2.** Un WebSocket de control permanente (`/casa/control`): la PC manda su estado (emisora sintonizada, tema,
+  oyentes) y **publica su cadena**: las emisoras de Spotify de `estaciones.json` (las de carpetas no) con su catálogo, su
+  agenda y su logo, cada una con una versión para no reenviar lo que no cambió. Recibe órdenes (sintonizar, siguiente,
+  anterior; nunca apagar ni cambiar el volumen de esta PC). Se reconecta sola y manda un `latido` cada 2 minutos para que
+  el plan gratuito de Render no duerma el sitio.
+- **Lo publicado vive en Postgres** (Neon, que se despierta solo): cuentas, cadenas, logos y el contador de tráfico del
+  mes. El sitio lo lee al arrancar y lo tiene en memoria, así casi no consulta la base. Si se reinicia, las cuentas y las
+  cadenas siguen ahí y la PC se reconecta sin volver a subir lo que no cambió. En memoria queda lo que es del momento:
+  las conexiones, el audio y las órdenes pendientes. Sin `DATABASE_URL` anda todo en memoria (para probar).
+- **Sin gasto con nadie escuchando:** el audio sale solo mientras el sitio avisa que hay oyentes, con un WebSocket por
+  calidad pedida (MP3 de 32, 64, 96 o 160 kbps; ~14, 29, 43 o 72 MB por hora; la de 32 es «ahorro de datos»: mono a
+  22,05 kHz). Cada calidad se sube **una sola vez** aunque la escuchen varios de la cuenta.
+- **El tráfico del mes se cuenta y se corta.** Render da 5 GB de salida por mes y pasarse suspende todos los servicios
+  gratis de la cuenta. El sitio cuenta lo que sirve (audio y logos) y **corta el audio al 95 %** (`CORTE_TRAFICO`): la web
+  lo dice y todo lo demás sigue andando.
+- La web es `relay/web/index.html` (el dial en el navegador y el celular, instalable en Android; diseño en
+  [`2026-11-19-web-del-relay-design.md`](superpowers/specs/2026-11-19-web-del-relay-design.md), adaptada a las cuentas). El
+  sitio es un proyecto aparte en el mismo repositorio ([`relay/`](../relay/README.md)): aiohttp en Docker.
 
 ### Peticiones por la cola de Spotify
 
@@ -281,7 +295,7 @@ src/cassette_fm/        la radio (paquete `cassette-fm`, comando `cassette`)
 ├─ recuperacion.py                           qué hacer si una emisora de Spotify no suena
 ├─ locutor.py, planificador.py, cliente_dj.py  el DJ del lado de la radio (reservar huecos, pedir y reproducir clips)
 ├─ audio_router.py, vigilante.py             el bus de audio y el sueño por falta de oyentes
-├─ lan_*.py, puente_nube.py, claves.py       escuchar por la red: LAN, nube y claves
+├─ lan_*.py, puente_sitio.py, cuenta.py      escuchar por la red: LAN, el sitio central y la cuenta
 ├─ mpris.py, atajos.py, applet.py, avisos.py integración con Cinnamon
 ├─ cli.py, emisora_nueva.py                  el comando `cassette`
 └─ dj/                                       el servicio DJ (paquete aparte, comando `cassette-dj`)
@@ -290,7 +304,7 @@ src/cassette_fm/        la radio (paquete `cassette-fm`, comando `cassette`)
    ├─ plantillas.py, selector.py, redactor_llm.py, llm.py   qué decir y cómo verificarlo
    └─ hechos/                                   clima, MusicBrainz, Wikipedia y su caché
 applet/                 applet de Cinnamon (JavaScript) y lan_receiver.py
-relay/                  relay en la nube (aiohttp, Docker) y su web
+relay/                  el sitio central (aiohttp, Docker) y su web
 packaging/              plantillas de las unidades systemd
 scripts/                un instalador por componente, mantenimiento y herramientas (ver setup.md)
 tests/, relay/tests/    pruebas (pytest; applet/tests con Node)

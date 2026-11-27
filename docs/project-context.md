@@ -67,18 +67,19 @@ servidor `lan_server.py` (`[lan]`, apagado por defecto, escucha en la IP de Tail
 (MP3 del bus, estática con la radio apagada) e `/icon`, clave Bearer (`cassette lan`) y receptor `lan_receiver.py` dentro de la
 carpeta del applet: [`superpowers/specs/2026-11-18-radio-lan-design.md`](superpowers/specs/2026-11-18-radio-lan-design.md),
 plan en [`superpowers/plans/2026-11-18-radio-lan.md`](superpowers/plans/2026-11-18-radio-lan.md).
-Puente a la nube (19/11): con `[nube]` esta PC se conecta hacia afuera a un relay (WebSocket de control con estado y
-órdenes; audio MP3 de 64/96/160 kbps solo mientras el relay pide cada calidad), para escuchar desde cualquier dispositivo sin
-Tailscale: [`superpowers/specs/2026-11-19-puente-nube-design.md`](superpowers/specs/2026-11-19-puente-nube-design.md),
-plan en [`superpowers/plans/2026-11-19-puente-nube.md`](superpowers/plans/2026-11-19-puente-nube.md).
-Relay en la nube (19/11): `relay/`, proyecto aparte en el mismo repo (aiohttp en Docker, para Render gratis con la imagen
-en Docker Hub): recibe al puente con `INGEST_TOKEN`, reparte el audio a varios oyentes (cola de 15 s, salto al vivo),
-le avisa a la PC qué calidades se escuchan y tiene una API privada con la clave maestra `MASTER_PASSWORD` y claves de solo escucha o completas que se
-administran desde la PC con `cassette claves` (cookie firmada o Bearer; diseño en
-[`superpowers/specs/2026-11-19-claves-relay-design.md`](superpowers/specs/2026-11-19-claves-relay-design.md)) y una
-página de prueba; el puente manda un `latido` cada 2 min para que Render no lo duerma. La web (el dial en el navegador y en el celular, instalable en Android) ya está en `relay/web`, con diseño en [`superpowers/specs/2026-11-19-web-del-relay-design.md`](superpowers/specs/2026-11-19-web-del-relay-design.md). Diseño del relay:
-[`superpowers/specs/2026-11-19-relay-nube-design.md`](superpowers/specs/2026-11-19-relay-nube-design.md),
-plan en [`superpowers/plans/2026-11-19-relay-nube.md`](superpowers/plans/2026-11-19-relay-nube.md).
+Escucha desde cualquier dispositivo (19/11): la PC se conecta hacia afuera a un relay en la nube
+(`relay/`, aiohttp en Docker para Render gratis) que reparte el audio MP3 de 32/64/96/160 kbps solo mientras alguien pide cada
+calidad, y una web (el dial en el navegador y el celular, instalable en Android, en `relay/web`). Era de una sola persona, con
+una clave maestra y claves de escucha; ese modelo lo reemplazó el sitio central (abajo), que borró sus claves, su protocolo y la
+sección de la nube del `config.toml`. Diseños de entonces:
+[`superpowers/specs/2026-11-19-puente-nube-design.md`](superpowers/specs/2026-11-19-puente-nube-design.md),
+[`superpowers/specs/2026-11-19-relay-nube-design.md`](superpowers/specs/2026-11-19-relay-nube-design.md) y
+[`superpowers/specs/2026-11-19-web-del-relay-design.md`](superpowers/specs/2026-11-19-web-del-relay-design.md).
+Sitio central (27/11, plan 1 de la plataforma social, hecho en la rama `cadenas-compartidas`): el relay pasa a ser de varias
+personas, con cuentas, Postgres (Neon) y publicación de las emisoras de Spotify de cada PC; la web entra por link de un solo uso
+(`cassette web`) y las PCs se registran con `cassette registrar`; ver [`arquitectura.md`](arquitectura.md#escuchar-por-la-red),
+el diseño [`superpowers/specs/2026-11-26-plataforma-social-design.md`](superpowers/specs/2026-11-26-plataforma-social-design.md)
+y el plan [`superpowers/plans/2026-11-27-sitio-central-y-publicacion.md`](superpowers/plans/2026-11-27-sitio-central-y-publicacion.md).
 La voz del DJ habla sobre el empalme entre dos temas (20/11, CASSETTE-FM-qi26): se ancla al **corte**, no al arranque del
 tema nuevo, y cae en `inicio`, `entre` o `final` (o `mixto`, al azar; `posicion_voz` en `[dj]` o en el `"dj"` de cada emisora)
 con textos adaptados a cada posición: [`superpowers/specs/2026-11-20-voz-entre-temas-design.md`](superpowers/specs/2026-11-20-voz-entre-temas-design.md),

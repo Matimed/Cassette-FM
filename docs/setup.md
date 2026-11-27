@@ -10,7 +10,7 @@ al final.
 | [2](#2-emisoras-de-spotify-opcional) | **Spotify** | no | emisoras que son playlists tuyas | cuenta Premium |
 | [3](#3-dj-con-voz-opcional) | **DJ** (voz y, si querés, LLM) | no | un locutor que habla entre temas | ~1 GB de disco; Docker para el LLM |
 | [4](#4-escuchar-desde-otra-pc-opcional) | **Otra PC** (LAN o Tailscale) | no | la misma radio en una segunda computadora | una segunda PC con Cinnamon |
-| [5](#5-escuchar-desde-cualquier-lado-opcional) | **Nube** (relay + web) | no | escuchar desde el celular o el navegador | Docker y una cuenta en un hosting de contenedores |
+| [5](#5-escuchar-desde-cualquier-lado-opcional) | **Sitio central** (cuenta + web) | no | escuchar desde el celular o el navegador, y compartir tus emisoras de Spotify con el grupo | un sitio montado (Render + Neon, con Docker) y su código del grupo |
 
 > **Sobre el entorno.** cassette-fm se hizo y se probó en **Linux Mint (Cinnamon)** con PipeWire. El servicio y el
 > comando `cassette` no dependen de Cinnamon, pero el applet, el dial, los atajos y las teclas multimedia sí. En otra
@@ -39,7 +39,7 @@ sudo apt install python3-venv mpv pulseaudio-utils curl
 | `gsettings` (viene con Cinnamon) | registrar atajos y habilitar el applet | 1 |
 | `curl` | bajar Soloist y esperar a Ollama | 2, 3 |
 | Procesador **x86_64** | Spotify Soloist solo se baja para esa arquitectura | 2 |
-| `docker` | el servidor de LLM (Ollama) y el relay | 3, 5 |
+| `docker` | el servidor de LLM (Ollama) y el sitio central (solo quien lo monta) | 3, 5 |
 | `gst-launch-1.0` con `lamemp3enc` (paquetes `gstreamer1.0-tools` y `gstreamer1.0-plugins-good`) | codificar el audio que sale por la red | 4, 5 |
 | `notify-send` (`libnotify-bin`) | solo si activás `avisos = true` | — |
 
@@ -329,51 +329,82 @@ tooltip lo dice (clave rechazada, no alcanzo a la radio, la radio principal est�
 ## 5. Escuchar desde cualquier lado (opcional)
 
 Para escuchar y manejar la radio desde el teléfono con datos, una tablet o una compu cualquiera, **sin instalar nada**
-en ellos: esta PC se conecta **hacia afuera** a un *relay* en la nube (no abre puertos ni expone su IP) y el relay
-atiende a los oyentes con una web en forma de dial. En Android se puede instalar como app.
+en ellos: existe un **sitio central** (el contenedor de [`relay/`](../relay/README.md)) donde se encuentran las radios de
+varias personas. Cada PC se registra con una cuenta y se conecta **hacia afuera** al sitio (no abre puertos ni expone su
+IP); el sitio atiende a los oyentes con una web en forma de dial, que en Android se puede instalar como app. Quien
+publica sus emisoras de Spotify las comparte con el grupo; las de carpetas no se publican.
 
-Son dos piezas: el **puente** (ya viene en la radio, se activa con `[nube]`) y el **relay** (un contenedor Docker, en
-[`relay/`](../relay/README.md)).
+Hay dos papeles. **Quien monta el sitio** (una vez, para todo el grupo) hace el paso 5.1. **Quien solo se suma**
+a un sitio que ya existe, salta directo al 5.2.
 
-El orden:
+### 5.1 Montar el sitio (una sola vez)
 
-1. **Elegí una clave maestra** (de 8 caracteres o más): es la que usás vos desde cualquier dispositivo y funciona aunque
-   esta PC esté apagada. Es `MASTER_PASSWORD` del relay.
-2. **Tomá la clave de esta PC**: el contenido de `~/.config/cassette-fm/nube.token` (también la muestra
-   `cassette nube`). Es `INGEST_TOKEN` del relay.
-3. **Levantá el relay.** Primero probalo en casa y después publicalo en un hosting gratuito (Render, por ejemplo). Los
-   comandos exactos (build, Docker Hub, Render) están en [`relay/README.md`](../relay/README.md).
-4. **Activá el puente** en `~/.config/cassette-fm/config.toml` y reiniciá:
+1. **La base: Neon.** Creá un proyecto en [neon.tech](https://neon.tech) (gratis) y copiá la cadena de conexión
+   (`postgresql://…?sslmode=require`): es el `DATABASE_URL`. Ahí se guardan cuentas, cadenas, logos y el tráfico del mes, y
+   las tablas se crean solas. Neon suspende la base sin uso y la despierta sola con la primera consulta.
+2. **El sitio: Render.** Publicá la imagen y creá el servicio como dice [`relay/README.md`](../relay/README.md#crear-el-servicio-en-render-plan-gratis)
+   (hace falta Docker y una cuenta en Docker Hub y en Render). En *Environment* cargá tres variables:
 
-   ```toml
-   [nube]
-   activo = true                        # apagado por defecto: sin esto no se conecta a nada
-   url = "wss://tu-servicio.onrender.com"   # ws:// solo contra localhost
-   ```
+   | Variable | Qué poner |
+   |---|---|
+   | `DATABASE_URL` | la cadena de conexión de Neon |
+   | `CODIGO_GRUPO` | una palabra clave de 8 caracteres o más que les das a quienes se unan: sin ella nadie puede crear una cuenta |
+   | `ADMIN_PASSWORD` | la clave de administración del sitio (8 caracteres o más): borrar cuentas y emitir links para recuperarlas |
 
-   ```bash
-   systemctl --user restart cassette-fm
-   cassette nube          # dice si conectó y qué calidades de audio se están subiendo
-   ```
+   Antes de publicarlo se puede probar en esta misma PC (`relay/README.md`, «Probarlo en esta PC»; ahí la PC se registra con
+   `cassette registrar http://127.0.0.1:8080`, porque `http://` solo se acepta contra esta misma PC). Sin `DATABASE_URL`
+   el sitio anda igual pero **todo queda en memoria y se pierde al reiniciar**.
 
-5. **Abrí la web** (`https://tu-servicio.onrender.com/`) e ingresá con la clave maestra.
+### 5.2 Registrar esta PC
 
-### Claves para otras personas
-
-La maestra es la única clave en el relay. Las demás se crean desde esta PC, sin tocar el relay:
+En cada PC que se sume (la primera del grupo y las demás):
 
 ```bash
-cassette claves nueva Mamá              # solo escuchar; muestra la clave UNA sola vez
-cassette claves nueva Papá --completa   # escuchar y cambiar de emisora
-cassette claves                         # las lista
-cassette claves borrar Mamá             # quien la usaba queda afuera en segundos
+cassette registrar https://tu-servicio.onrender.com
 ```
 
-Se guardan en `~/.config/cassette-fm/claves.json`, solo con su huella; el servicio se las pasa al relay solo.
+Pide el **usuario** (el de tu cadena: 3 a 32 letras minúsculas, números o guiones), tu **nombre** (el que se ve en la web)
+y el **código del grupo** (sin eco). Crea la cuenta, guarda la clave de esta PC en
+`~/.config/cassette-fm/cuenta.token` (modo 600) y los datos no secretos en `cuenta.json`, y **esta PC pasa a publicar** las
+emisoras de Spotify de la cuenta. Después reiniciá el servicio para que se conecte:
 
-> El plan gratuito de Render duerme el relay tras 15 minutos sin tráfico (no pasa con la PC prendida, porque el puente
-> manda un latido) y corta el audio a los 100 minutos (la web lo reabre sola). Los detalles están en
-> [`relay/README.md`](../relay/README.md#qué-esperar-del-plan-gratis).
+```bash
+systemctl --user restart cassette-fm
+cassette cuenta          # el sitio, el usuario, las PCs de la cuenta y si el puente conectó
+```
+
+El puente necesita el bus de audio (`bus_audio = true`, el valor por defecto). Sin cuenta registrada, la radio anda igual y
+no se conecta a ningún sitio.
+
+### 5.3 Entrar a la web
+
+```bash
+cassette web
+```
+
+Muestra un link de **un solo uso que vence a los 10 minutos** (y su QR en la terminal, si tenés `qrencode`). Abrilo en el
+celular o en el navegador: aparece un botón **Entrar**, y al tocarlo ese navegador queda con la sesión iniciada por 180
+días (no hay contraseña). `cassette cuenta --cerrar-sesiones` cierra todas las sesiones de la cuenta.
+
+### 5.4 Sumar otra PC a la cuenta
+
+Desde la web (menú ⋮ en el celular, botón en la barra en la compu) → **Sumar una PC**: muestra un link de un solo uso (con un botón para copiarlo). En la otra PC:
+
+```bash
+cassette registrar --link https://tu-servicio.onrender.com/asociar/<link>
+```
+
+La nueva PC es un **receptor** de la misma cuenta (con su propio Soloist); la que publica sigue siendo la primera. Es
+también la forma de recuperar la cuenta tras reinstalar: pedís el link desde la web ya abierta en el celular, y desde la
+web se desasocia la PC que se perdió. Si perdiste el acceso a todo, quien administra el sitio emite el link:
+`cassette admin https://tu-servicio.onrender.com link <usuario>` (la clave de administración sale por pregunta, sin eco, o
+de la variable `CASSETTE_ADMIN`). El mismo comando tiene `listar` y `borrar <usuario>`.
+
+Para borrar tu cuenta con todo lo que publicaste: `cassette cuenta --borrar`.
+
+> El plan gratuito de Render duerme el sitio tras 15 minutos sin tráfico (no pasa con una PC conectada, porque el puente
+> manda un latido), corta el audio a los 100 minutos (la web lo reabre sola) y da 5 GB de salida por mes: el sitio los
+> cuenta y corta el audio al 95 %. Los detalles están en [`relay/README.md`](../relay/README.md#qué-esperar-del-plan-gratis).
 
 ---
 

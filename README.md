@@ -45,7 +45,7 @@ scripts/instalar-base.sh      # la radio (servicio y comando `cassette`) y el es
 cassette on                  # y a escuchar
 ```
 
-Eso alcanza para tener la radio andando. Spotify, el DJ, la segunda PC y la nube se suman después, cada uno por su lado:
+Eso alcanza para tener la radio andando. Spotify, el DJ, la segunda PC y el sitio central se suman después, cada uno por su lado:
 la guía paso a paso está en [`docs/setup.md`](docs/setup.md).
 
 Lo de todos los días, en una tabla corta:
@@ -62,12 +62,12 @@ Lo de todos los días, en una tabla corta:
 
 | Documento | Para qué sirve |
 |---|---|
-| [`docs/setup.md`](docs/setup.md) | **Instalar y configurar** cada módulo, en orden: núcleo, Spotify, DJ, otra PC y nube. Incluye problemas frecuentes y qué hace cada script |
+| [`docs/setup.md`](docs/setup.md) | **Instalar y configurar** cada módulo, en orden: núcleo, Spotify, DJ, otra PC y sitio central. Incluye problemas frecuentes y qué hace cada script |
 | [`docs/uso.md`](docs/uso.md) | **Usarlo todos los días**: comandos, applet, dial, atajos, manejo de emisoras, Spotify y peticiones |
 | [`docs/dj.md`](docs/dj.md) | **El DJ**: cómo funciona, parámetros, modos (plantillas, LLM), voces, hechos reales y contrato del servicio |
 | [`docs/configuracion.md`](docs/configuracion.md) | **Referencia**: dónde vive cada archivo y cada clave de `config.toml` y `estaciones.json` |
 | [`docs/arquitectura.md`](docs/arquitectura.md) | **Por qué está hecho así**: componentes, puertos y decisiones técnicas |
-| [`relay/README.md`](relay/README.md) | **El relay en la nube**: levantarlo, publicarlo y su API |
+| [`relay/README.md`](relay/README.md) | **El sitio central**: levantarlo, publicarlo (Render + Neon) y su API |
 | [`docs/project-context.md`](docs/project-context.md) | Estado del proyecto y bitácora, para quien retoma el trabajo |
 
 Cada pieza tiene además su documento de diseño en [`docs/superpowers/specs/`](docs/superpowers/specs/) y su plan en
@@ -76,7 +76,7 @@ Cada pieza tiene además su documento de diseño en [`docs/superpowers/specs/`](
 ## Estado
 
 Todo lo de la lista de arriba está implementado: radio local, applet, dial y atajos, DJ con plantillas y con LLM, Spotify
-con peticiones, radio por oyentes, escucha desde otra PC y desde la nube. Lo pendiente se lleva como tareas con Beans
+con peticiones, radio por oyentes, escucha desde otra PC y desde el sitio central (cuentas, web y publicación de las emisoras de Spotify). Lo pendiente se lleva como tareas con Beans
 dentro del repositorio (`.beans/`; `beans list`).
 
 ## Desarrollo

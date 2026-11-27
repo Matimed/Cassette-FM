@@ -34,7 +34,6 @@
   header .resto { flex: 1; }
   body.login header .marca { display: none; }
   body.movil #salir { display: none; }
-  #pastilla { font-size: .75rem; padding: calc(3 * var(--u)) calc(10 * var(--u)); border-radius: calc(99 * var(--u)); background: #ffffff1a; color: var(--tenue); }
   #menu-btn { width: calc(40 * var(--u)); height: calc(40 * var(--u)); border-radius: 50%; display: none; align-items: center; justify-content: center; }
   #menu-btn:active { background: #ffffff1a; }
   #menu { position: fixed; top: calc(calc(56 * var(--u)) + env(safe-area-inset-top)); right: calc(14 * var(--u)); min-width: calc(210 * var(--u)); padding: calc(8 * var(--u)); z-index: 30;
@@ -109,10 +108,26 @@
     background: var(--caja); backdrop-filter: blur(calc(12 * var(--u))); -webkit-backdrop-filter: blur(calc(12 * var(--u))); text-align: center; }
   #entrar .marca { justify-content: center; font-size: 1.5rem; }
   #entrar .marca .glifo { width: calc(42 * var(--u)); height: calc(42 * var(--u)); }
-  #entrar input { font: inherit; padding: calc(13 * var(--u)) calc(14 * var(--u)); border-radius: calc(12 * var(--u)); border: 1px solid #ffffff26; background: #ffffff10; color: #fff; text-align: center; letter-spacing: .06em; }
-  #entrar input:focus { outline: calc(2 * var(--u)) solid var(--acento); border-color: transparent; }
-  #entrar button { padding: calc(13 * var(--u)); border-radius: calc(12 * var(--u)); background: var(--acento); color: #1a1008; font-weight: 700; }
+  #entrar p { margin: 0; line-height: 1.45; }
+  #entrar code, #sumar code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .9em; padding: 0 calc(4 * var(--u)); border-radius: calc(4 * var(--u)); background: #ffffff1a; overflow-wrap: anywhere; }
   #error-entrar { min-height: 1.2em; color: #f08a7a; font-size: .9rem; }
+
+  /* las PCs de la cuenta (lo mínimo: cuál es la que se escucha; el selector completo viene después) */
+  #pcs { display: flex; flex-wrap: wrap; justify-content: center; align-items: baseline; gap: calc(4 * var(--u)) calc(14 * var(--u)); font-size: .8rem; color: var(--tenue); }
+  #pcs .rotulo { text-transform: uppercase; letter-spacing: .08em; font-size: .7rem; font-weight: 600; }
+  #pcs .pc.elegida { color: #fff; }
+  #pcs .pc.elegida::before { content: "● "; color: var(--acento); }
+  #pcs .pc.apagada { opacity: .6; }
+  #sumar-btn { padding: calc(9 * var(--u)) calc(16 * var(--u)); border-radius: calc(99 * var(--u)); background: #ffffff12; font-size: .85rem; color: var(--tenue); }
+  #sumar-btn:hover { background: #ffffff26; color: #fff; }
+  #sumar { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 50; width: min(calc(400 * var(--u)), 92vw); display: flex; flex-direction: column; gap: calc(12 * var(--u));
+    padding: calc(22 * var(--u)); border-radius: calc(20 * var(--u)); background: rgba(28, 28, 36, .96); backdrop-filter: blur(calc(14 * var(--u))); -webkit-backdrop-filter: blur(calc(14 * var(--u))); box-shadow: 0 calc(10 * var(--u)) calc(40 * var(--u)) #000a; }
+  #sumar h2 { margin: 0; font-size: 1.1rem; }
+  #sumar p { margin: 0; color: var(--tenue); font-size: .9rem; line-height: 1.45; }
+  #url-pc { font: inherit; font-size: .85rem; width: 100%; padding: calc(11 * var(--u)) calc(12 * var(--u)); border-radius: calc(10 * var(--u)); border: 1px solid #ffffff26; background: #ffffff10; color: #fff; }
+  #sumar .botones { display: flex; gap: calc(10 * var(--u)); justify-content: flex-end; }
+  #sumar .botones button { padding: calc(10 * var(--u)) calc(18 * var(--u)); border-radius: calc(99 * var(--u)); background: #ffffff1f; }
+  #sumar .botones button.principal { background: var(--acento); color: #1a1008; font-weight: 700; }
 
   /* celular */
   body.movil header { padding-left: calc(16 * var(--u)); padding-right: calc(8 * var(--u)); }
@@ -142,7 +157,6 @@
   <header>
     <div class="marca"><img class="glifo" src="/web/casete-color.png" alt=""><span>cassette<b>·</b>fm</span></div>
     <span class="resto"></span>
-    <span id="pastilla" hidden>solo escucha</span>
     <button id="salir" hidden>Salir</button>
     <button id="menu-btn" aria-label="Más opciones" aria-haspopup="true" aria-expanded="false" hidden><svg class="i"><use href="#i-mas"/></svg></button>
   </header>
@@ -152,15 +166,23 @@
     <div id="cal-menu"></div>
     <hr>
     <div id="bloque-instalar" hidden><button id="instalar">Instalar app</button><hr></div>
+    <button id="sumar-menu">Sumar una PC</button>
+    <hr>
     <button id="salir-menu">Salir</button>
   </div>
 
-  <form id="entrar" hidden>
+  <section id="entrar" hidden>
     <div class="marca"><img class="glifo" src="/web/casete-color.png" alt=""><span>cassette<b>·</b>fm</span></div>
-    <input id="clave" type="password" placeholder="Clave" autocomplete="current-password" required>
-    <button>Entrar</button>
+    <p>Entrá con el link que te da `cassette web` en tu PC</p>
     <div id="error-entrar" role="alert"></div>
-  </form>
+  </section>
+
+  <div id="sumar" role="dialog" aria-label="Sumar una PC" hidden>
+    <h2>Sumar una PC</h2>
+    <p>Este link sirve una sola vez y vence en unos minutos. En la otra PC, con cassette-fm instalado, corré <code>cassette registrar --link &lt;link&gt;</code> con él.</p>
+    <input id="url-pc" type="text" readonly aria-label="Link para sumar una PC">
+    <div class="botones"><button id="cerrar-sumar">Cerrar</button><button id="copiar-pc" class="principal">Copiar</button></div>
+  </div>
 
   <main id="radio" hidden>
     <div id="fila" role="listbox" aria-label="Emisoras">
@@ -181,9 +203,11 @@
         <button class="redondo" id="siguiente" aria-label="Emisora siguiente"><svg class="i"><use href="#i-sig"/></svg></button>
       </div>
       <div id="cal-web" role="group" aria-label="Calidad"></div>
+      <button id="sumar-btn">Sumar una PC</button>
     </div>
+    <div id="pcs" hidden></div>
     <audio id="audio" preload="none"></audio>
-  </div>
+  </main>
 </div>
 <div id="aviso" role="status"></div>
 
@@ -195,8 +219,8 @@ const mod = (a, n) => ((a % n) + n) % n;
 const guardado = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
 const guardar = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
 
-let escuchando = false, manda = false, enLinea = true;
-let estado = null, nombres = [], iconos = {}, firmaLista = "";
+let escuchando = false, enLinea = true, sinAudio = false;
+let estado = null, usuario = "", nombres = [], iconos = {}, firmaLista = "";
 let pos = 0, objetivo = 0, arrastrando = null, raf = 0, ultimoT = 0, mostrada = -1;
 let confirmada = null, pendiente = null, timerEnvio = 0, hayTimer = false, enviando = false, reenviar = false;
 let movil = false, G = {};
@@ -208,6 +232,14 @@ const reducido = matchMedia("(prefers-reduced-motion: reduce)").matches;
 let ofertaInstalar = null;
 addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); ofertaInstalar = e; $("bloque-instalar").hidden = false; });
 addEventListener("appinstalled", () => { ofertaInstalar = null; $("bloque-instalar").hidden = true; aviso("App instalada"); });
+
+/* ---------- el link de entrada que no sirvió: el sitio vuelve a la página con el motivo en `entrar` ---------- */
+const MENSAJES_ENTRAR = { "vencido": "Ese link ya se usó o venció: pedí otro con `cassette web`", "bloqueado": "Demasiados intentos: probá de nuevo en un minuto" };
+let mensajeEntrar = "";
+try {
+  mensajeEntrar = MENSAJES_ENTRAR[new URLSearchParams(location.search).get("entrar")] || "";
+  if (location.search) history.replaceState(null, "", location.pathname);      // recargar no repite el aviso
+} catch {}
 
 /* ---------- avisos ---------- */
 let timerAviso = 0;
@@ -240,10 +272,16 @@ function abrirAudio() {
 }
 function cerrarAudio() { audio.pause(); audio.removeAttribute("src"); audio.load(); }
 // Render corta un pedido a los 100 min y los datos móviles se caen: mientras se quiera escuchar, se reabre solo.
-function reabrir() { if (escuchando) setTimeout(() => { if (escuchando && !$("radio").hidden) abrirAudio(); }, 1000); }
+// Sin la PC en línea o con el tráfico del mes cortado el sitio contesta 503: no se insiste, `actualizar` retoma cuando se pueda.
+const puedeEscuchar = () => !estado || (enLinea && !(estado.trafico && estado.trafico.cortado));
+function reabrir() {
+  if (!escuchando) return;
+  if (!puedeEscuchar()) { sinAudio = true; return; }
+  setTimeout(() => { if (escuchando && !$("radio").hidden) abrirAudio(); }, 1000);
+}
 audio.addEventListener("error", reabrir);
 audio.addEventListener("ended", reabrir);
-audio.addEventListener("playing", () => { document.body.classList.remove("cargando"); if (esperandoAudio) pararEstatica(); });
+audio.addEventListener("playing", () => { sinAudio = false; document.body.classList.remove("cargando"); if (esperandoAudio) pararEstatica(); });
 audio.addEventListener("waiting", () => { if (escuchando) document.body.classList.add("cargando"); });
 
 function pintarReproduccion() {
@@ -321,30 +359,24 @@ async function api(metodo, ruta, cuerpo) {
   return r;
 }
 async function mensajeDe(r) { try { return (await r.json()).error || "no se pudo"; } catch { return "no se pudo"; } }
-function sinAcceso() { escuchando = false; pararEstatica(); cerrarAudio(); pintarReproduccion(); mostrar(false); }
+function sinAcceso() { escuchando = false; sinAudio = false; estado = null; pararEstatica(); cerrarAudio(); pintarReproduccion(); mostrar(false); }
 
 function mostrar(adentro) {
   const antes = $("radio").hidden;
   document.body.classList.toggle("login", !adentro);
   $("entrar").hidden = adentro; $("radio").hidden = !adentro; $("menu-btn").hidden = !adentro; $("salir").hidden = !adentro;
-  if (!adentro) { $("menu").hidden = true; $("pastilla").hidden = true; setAmbiente(null); if (!movil) $("clave").focus({ preventScroll: true }); }
-  else if (antes) medir();
+  if (!adentro) { $("menu").hidden = true; $("sumar").hidden = true; setAmbiente(null); $("error-entrar").textContent = mensajeEntrar; }
+  else { if (mensajeEntrar) { aviso(mensajeEntrar); mensajeEntrar = ""; } if (antes) medir(); }
 }
-
-$("entrar").onsubmit = async (e) => {
-  e.preventDefault(); $("error-entrar").textContent = "";
-  const r = await fetch("/api/entrar", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ clave: $("clave").value }) });
-  if (r.ok) { $("clave").value = ""; mostrar(true); actualizar(true); }
-  else $("error-entrar").textContent = await mensajeDe(r);
-};
 async function salir() {
+  mensajeEntrar = "";
   try { await api("POST", "/api/salir"); } catch {}
   sinAcceso();
 }
 $("salir").onclick = $("salir-menu").onclick = salir;
 
 /* ---------- el dial ---------- */
-const iconoUrl = (n) => "/api/icono/" + encodeURIComponent(n) + "?v=" + encodeURIComponent(iconos[n]);
+const iconoUrl = (n) => "/api/icono/" + encodeURIComponent(usuario) + "/" + encodeURIComponent(n) + "?v=" + encodeURIComponent(iconos[n]);
 function iniciales(n) { const p = n.replace(/[^\p{L}\p{N} ]/gu, "").split(/\s+/).filter(Boolean); return ((p[0] || "?")[0] + (p.length > 1 ? p[1][0] : "")).toUpperCase(); }
 function sinLogo(n) {
   let h = 0; for (const c of n) h = (h * 31 + c.charCodeAt(0)) % 360;
@@ -429,10 +461,11 @@ const idxMostrada = () => (nombres.length ? mod(Math.round(arrastrando ? pos : o
 function alCambiarMostrada() { const i = idxMostrada(); if (i !== mostrada) { mostrada = i; pintarTextos(); } }
 
 function pintarTextos() {
-  const radio = estado && estado.radio, nombre = nombres[mostrada];
+  const radio = estado && estado.receptor && estado.receptor.radio, nombre = nombres[mostrada];
   $("nombre").textContent = nombre || (estado ? "Sin emisoras" : "…");
   let tema = "";
-  if (estado && !enLinea) tema = "Fuera de línea" + (radio && !nombre ? " (lo último: " + radio.estacion + ")" : "");
+  if (estado && estado.trafico && estado.trafico.cortado) tema = "Se terminó el audio de este mes";
+  else if (estado && !enLinea) tema = "Tu PC está apagada o desconectada" + (radio && !nombre ? " (lo último: " + radio.estacion + ")" : "");
   else if (radio && !radio.encendida) tema = "Radio apagada · estática";
   else if (radio && nombre && nombre !== radio.estacion) tema = "Sintonizando…";
   else if (radio) tema = radio.pista || "";
@@ -456,7 +489,7 @@ function setAmbiente(url) {
 
 /* ---------- cambiar de emisora: la pantalla se mueve en el acto, el pedido va de a uno y solo el último destino ---------- */
 function elegir(nuevoObjetivo) {
-  if (!manda) { aviso("Esta clave es solo para escuchar"); return; }
+  if (estado && !enLinea) { aviso("Tu PC está apagada o desconectada"); volverAlServidor(); return; }
   objetivo = nuevoObjetivo; anim(); empezarEstatica();
   clearTimeout(timerEnvio); hayTimer = true; timerEnvio = setTimeout(() => { hayTimer = false; despachar(); }, 220);
   alCambiarMostrada();
@@ -478,13 +511,14 @@ async function despachar() {
         clearTimeout(timerReintento); timerReintento = setTimeout(() => { if (esperandoAudio && escuchando) abrirAudio(); }, 5000);   // no sonó: se pide de nuevo
       }
     }   // entrar en la emisora nueva sin arrastrar el buffer
-    else { pararEstatica(); aviso(await mensajeDe(r)); pendiente = null; confirmada = estado && estado.radio ? estado.radio.estacion : null; volverAlServidor(); }
+    else { pararEstatica(); aviso(await mensajeDe(r)); pendiente = null; confirmada = radioDe() ? radioDe().estacion : null; volverAlServidor(); }
   } catch { pendiente = null; pararEstatica(); }
   enviando = false;
   if (reenviar) { reenviar = false; despachar(); return; }
   actualizar();
 }
-function volverAlServidor() { const i = nombres.indexOf(estado && estado.radio && estado.radio.estacion); if (i >= 0) irA(i); }
+const radioDe = () => (estado && estado.receptor && estado.receptor.radio) || null;
+function volverAlServidor() { const radio = radioDe(), i = radio ? nombres.indexOf(radio.estacion) : -1; if (i >= 0) irA(i); }
 
 /* ---------- gestos ---------- */
 let gesto = null;
@@ -497,7 +531,7 @@ fila.addEventListener("pointerdown", (e) => {
 fila.addEventListener("pointermove", (e) => {
   if (!gesto) return;
   const dx = e.clientX - gesto.x;
-  if (!gesto.movido && Math.abs(dx) > 6) { if (!manda) { gesto.movido = true; return; } gesto.movido = true; arrastrando = true; fila.classList.add("arrastra"); }
+  if (!gesto.movido && Math.abs(dx) > 6) { gesto.movido = true; arrastrando = true; fila.classList.add("arrastra"); }
   if (!arrastrando) return;
   const ahora = performance.now();
   if (ahora - gesto.ut > 30) { gesto.v = (e.clientX - gesto.ux) / (ahora - gesto.ut); gesto.ux = e.clientX; gesto.ut = ahora; }
@@ -534,7 +568,8 @@ $("anterior").onclick = () => mover(-1);
 $("siguiente").onclick = () => mover(1);
 
 addEventListener("keydown", (e) => {
-  if ($("radio").hidden || e.target.closest("input[type=password], select") || e.ctrlKey || e.metaKey || e.altKey) return;
+  if ($("radio").hidden || e.target.closest("select") || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (!$("sumar").hidden) { if (e.key === "Escape") cerrarSumar(); return; }
   const rango = e.target === $("volumen");
   if (e.key === "ArrowLeft" && !rango) mover(-1);
   else if (e.key === "ArrowRight" && !rango) mover(1);
@@ -566,6 +601,38 @@ $("instalar").onclick = async () => {
   ofertaInstalar = null; $("bloque-instalar").hidden = true;     // Chrome deja usar la oferta una sola vez
   oferta.prompt();
 };
+/* ---------- sumar una PC: el link de un solo uso para `cassette registrar --link` en la otra PC ---------- */
+async function abrirSumar() {
+  $("menu").hidden = true; $("menu-btn").setAttribute("aria-expanded", "false");
+  try {
+    const r = await api("POST", "/api/links/pc");
+    if (!r.ok) { aviso(await mensajeDe(r)); return; }
+    $("url-pc").value = (await r.json()).url;
+  } catch { return; }
+  $("sumar").hidden = false; $("copiar-pc").focus();
+}
+function cerrarSumar() { $("sumar").hidden = true; $("url-pc").value = ""; }
+async function copiarPc() {
+  const campo = $("url-pc");
+  try { await navigator.clipboard.writeText(campo.value); aviso("Link copiado"); }
+  catch { campo.focus(); campo.select(); campo.setSelectionRange(0, campo.value.length); aviso("Copialo a mano: ya está elegido"); }   // sin portapapeles (http, navegador viejo)
+}
+$("sumar-btn").onclick = $("sumar-menu").onclick = abrirSumar;
+$("cerrar-sumar").onclick = cerrarSumar;
+$("copiar-pc").onclick = copiarPc;
+
+/* ---------- las PCs de la cuenta: cuál es la que se escucha ---------- */
+function pintarPcs(lista, receptor) {
+  const caja = $("pcs"); caja.replaceChildren(); caja.hidden = !lista.length;
+  if (!lista.length) return;
+  const rotulo = document.createElement("span"); rotulo.className = "rotulo"; rotulo.textContent = "Tus PCs"; caja.append(rotulo);
+  for (const pc of lista) {
+    const elegida = !!receptor && receptor.en_linea && pc.pc === receptor.pc;
+    const el = document.createElement("span"); el.className = "pc" + (elegida ? " elegida" : "") + (pc.en_linea ? "" : " apagada");
+    el.textContent = pc.nombre + " · " + (elegida ? "la que escuchás" : pc.en_linea ? "en línea" : "desconectada"); caja.append(el);
+  }
+}
+
 $("menu-btn").onclick = (e) => { e.stopPropagation(); const abre = $("menu").hidden; $("menu").hidden = !abre; $("menu-btn").setAttribute("aria-expanded", String(abre)); };
 document.addEventListener("click", (e) => { if (!$("menu").hidden && !e.target.closest("#menu")) { $("menu").hidden = true; $("menu-btn").setAttribute("aria-expanded", "false"); } });
 
@@ -575,16 +642,16 @@ async function actualizar(primera) {
   let e;
   try { e = await (await api("GET", "/api/estado")).json(); } catch { return; }
   mostrar(true);
-  estado = e; enLinea = !!e.en_linea; manda = e.permiso === "completa";
-  $("pastilla").hidden = manda;
-  $("anterior").hidden = $("siguiente").hidden = !manda;
+  estado = e; usuario = e.usuario || ""; enLinea = !!(e.receptor && e.receptor.en_linea);
+  pintarPcs(e.receptores || [], e.receptor);
+  if (sinAudio && escuchando && puedeEscuchar()) { sinAudio = false; abrirAudio(); }     // volvió la PC o el mes: retoma el audio
   const cal = (e.calidades && e.calidades.length ? e.calidades : [32, 64, 96, 160]);
   if (JSON.stringify(cal) !== firmaCal) { firmaCal = JSON.stringify(cal); pintarCalidades(cal); }
-  const radio = e.radio;
+  const radio = e.receptor && e.receptor.radio;
   if (radio) {
     const lista = radio.estaciones || [];
     iconos = radio.iconos || {};
-    const firma = JSON.stringify([lista, iconos]);
+    const firma = JSON.stringify([usuario, lista, iconos]);
     if (firma !== firmaLista) { firmaLista = firma; const actual = nombres[mostrada]; nombres = lista; construirLogos(); if (actual && lista.includes(actual)) irA(lista.indexOf(actual), true); }
     if (pendiente && Date.now() < pendiente.hasta && radio.estacion !== pendiente.nombre) { /* el pedido sigue en curso */ }
     else {
@@ -600,8 +667,8 @@ async function actualizar(primera) {
 if ("mediaSession" in navigator) {
   navigator.mediaSession.setActionHandler("play", () => { if (!escuchando) alternar(); });
   navigator.mediaSession.setActionHandler("pause", () => { if (escuchando) alternar(); });
-  navigator.mediaSession.setActionHandler("nexttrack", () => { if (manda) mover(1); });
-  navigator.mediaSession.setActionHandler("previoustrack", () => { if (manda) mover(-1); });
+  navigator.mediaSession.setActionHandler("nexttrack", () => mover(1));
+  navigator.mediaSession.setActionHandler("previoustrack", () => mover(-1));
 }
 
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});   // para poder instalarla como app
