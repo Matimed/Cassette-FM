@@ -316,3 +316,62 @@ def test_cargar_desde_el_almacen():
         assert nuevas.pcs_de(cuenta.id) == [pc]
         assert nuevas.cuenta_de_sesion(m.cuentas.sesion(cuenta)) is not None
     correr(escenario)
+
+
+class AlmacenLento(AlmacenMemoria):
+    """Como Postgres con pool: el INSERT de la PC ya está hecho pero la respuesta llega después."""
+
+    def __init__(self):
+        super().__init__()
+        self.insertada = asyncio.Event()
+        self.seguir = asyncio.Event()
+
+    async def agregar_pc(self, *args):
+        pc = await super().agregar_pc(*args)
+        self.insertada.set()
+        await self.seguir.wait()
+        return pc
+
+
+def test_borrar_mientras_se_asocia_una_pc_no_deja_viva_su_token():
+    async def escenario(m):
+        m.almacen = AlmacenLento()
+        m.cuentas = m.nuevas()
+        await m.cuentas.cargar()
+        m.almacen.seguir.set()                                     # el registro no se demora
+        cuenta, pc1, _ = await m.registrar()
+        m.almacen.seguir.clear()
+        m.almacen.insertada.clear()                                # la del registro ya pasó
+        link = await m.cuentas.link("pc", cuenta.id)
+        avisos = []
+        m.cuentas.escuchar_bajas(avisos.append)
+        asociando = asyncio.create_task(m.cuentas.asociar(link, "PC2"))
+        await m.almacen.insertada.wait()
+        await m.cuentas.borrar(cuenta.id)                          # el DELETE entra entre el INSERT y su respuesta
+        m.almacen.seguir.set()
+        with pytest.raises(ErrorCuenta) as e:
+            await asociando
+        assert e.value.status == 401 and e.value.texto == "la cuenta ya no existe"
+        assert m.cuentas.cuenta(cuenta.id) is None and m.cuentas.por_usuario("ana") is None
+        assert m.cuentas._pcs == {} and m.cuentas._por_huella == {} and m.cuentas._huellas == {}
+        assert await m.almacen.pcs() == [] and await m.almacen.cuentas() == []
+        assert avisos == [{pc1.id}]
+    correr(escenario)
+
+
+def test_si_el_almacen_falla_al_borrar_la_memoria_sigue_igual():
+    async def escenario(m):
+        cuenta, pc, token = await m.registrar()
+        sesion = m.cuentas.sesion(cuenta)
+        avisos = []
+        m.cuentas.escuchar_bajas(avisos.append)
+
+        async def roto(cuenta_id):
+            raise RuntimeError("base caída")
+        m.almacen.borrar_cuenta = roto
+        with pytest.raises(RuntimeError):
+            await m.cuentas.borrar(cuenta.id)
+        assert avisos == []
+        assert m.cuentas.pc_de_token(token) == pc and m.cuentas.cuenta_de_sesion(sesion) == cuenta
+        assert m.cuentas.por_usuario("ana") == cuenta and m.cuentas.pcs_de(cuenta.id) == [pc]
+    correr(escenario)

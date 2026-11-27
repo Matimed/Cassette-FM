@@ -113,19 +113,30 @@ class Cuentas:
         cuenta = await self._almacen.crear_cuenta(usuario, nombre)
         if cuenta is None:
             raise ErrorCuenta(409, "ese usuario ya existe")
+        self._cuentas[cuenta.id] = cuenta          # antes de la PC: `_nueva_pc` comprueba que la cuenta siga viva
+        self._por_usuario[cuenta.usuario] = cuenta.id
         try:
             pc, token = await self._nueva_pc(cuenta, nombre_pc, publica=True)
         except BaseException:
+            self._cuentas.pop(cuenta.id, None)
+            self._por_usuario.pop(cuenta.usuario, None)
             await self._almacen.borrar_cuenta(cuenta.id)       # que no quede una cuenta sin PC
             raise
-        self._cuentas[cuenta.id] = cuenta
-        self._por_usuario[cuenta.usuario] = cuenta.id
         return cuenta, pc, token
 
     async def _nueva_pc(self, cuenta: Cuenta, nombre_pc: str, publica: bool) -> tuple[Pc, str]:
         token = secrets.token_urlsafe(32)
         huella = _huella(token)
-        pc = await self._almacen.agregar_pc(cuenta.id, nombre_pc, huella, publica)
+        try:
+            pc = await self._almacen.agregar_pc(cuenta.id, nombre_pc, huella, publica)
+        except Exception:
+            if cuenta.id in self._cuentas:
+                raise
+            raise ErrorCuenta(401, "la cuenta ya no existe") from None     # la borraron mientras tanto
+        if cuenta.id not in self._cuentas:
+            # `borrar` corrió mientras se guardaba la PC y ya no la va a ver: no se cachea ni queda en el almacén
+            await self._almacen.borrar_pc(pc.id)
+            raise ErrorCuenta(401, "la cuenta ya no existe")
         self._guardar_pc(pc, huella)
         return pc, token
 
@@ -247,14 +258,24 @@ class Cuentas:
 
     async def borrar(self, cuenta_id: int) -> None:
         """Borra la cuenta con todo lo suyo: sus tokens y cookies dejan de valer ya."""
-        ids = {pc.id for pc in self.pcs_de(cuenta_id)}
-        await self._almacen.borrar_cuenta(cuenta_id)
+        # Primero se saca todo de la memoria (sin ningún await en el medio): desde ya no valen sus tokens ni cookies, y
+        # una PC que se esté guardando en este momento ve que la cuenta no está y se descarta sola (`_nueva_pc`).
         cuenta = self._cuentas.pop(cuenta_id, None)
         if cuenta is not None:
             self._por_usuario.pop(cuenta.usuario, None)
-        for pc_id in ids:
-            self._soltar_pc(pc_id)
-        self._avisar(ids)
+        quitadas = [(pc, self._huellas[pc.id]) for pc in self.pcs_de(cuenta_id)]
+        for pc, _ in quitadas:
+            self._soltar_pc(pc.id)
+        try:
+            await self._almacen.borrar_cuenta(cuenta_id)
+        except BaseException:
+            if cuenta is not None:                  # el almacén sigue teniéndola: la memoria tiene que coincidir
+                self._cuentas[cuenta_id] = cuenta
+                self._por_usuario[cuenta.usuario] = cuenta_id
+            for pc, huella in quitadas:
+                self._guardar_pc(pc, huella)
+            raise
+        self._avisar({pc.id for pc, _ in quitadas})
 
     async def borrar_pc(self, pc_id: int) -> None:
         existe = pc_id in self._pcs
