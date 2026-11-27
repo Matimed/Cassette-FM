@@ -259,8 +259,9 @@ sistema de claves).
   calidad pedida (MP3 de 32, 64, 96 o 160 kbps; ~14, 29, 43 o 72 MB por hora; la de 32 es «ahorro de datos»: mono a
   22,05 kHz). Cada calidad se sube **una sola vez** aunque la escuchen varios de la cuenta.
 - **El tráfico del mes se cuenta y se corta.** Render da 5 GB de salida por mes y pasarse suspende todos los servicios
-  gratis de la cuenta. El sitio cuenta lo que sirve (audio y logos) y **corta el audio al 95 %** (`CORTE_TRAFICO`): la web
-  lo dice y todo lo demás sigue andando.
+  gratis de la cuenta. El sitio cuenta todo lo que sirve (el audio a medida que sale; cada otra respuesta, con su cuerpo
+  y unos 300 bytes de encabezados) y **corta el audio al 95 %** (`CORTE_TRAFICO`): la web lo dice y todo lo demás sigue
+  andando. La web pide el estado cada 3 s a la vista y cada 15 s en segundo plano.
 - La web es `relay/web/index.html` (el dial en el navegador y el celular, instalable en Android; diseño en
   [`2026-11-19-web-del-relay-design.md`](superpowers/specs/2026-11-19-web-del-relay-design.md), adaptada a las cuentas). El
   sitio es un proyecto aparte en el mismo repositorio ([`relay/`](../relay/README.md)): aiohttp en Docker.

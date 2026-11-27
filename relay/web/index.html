@@ -670,8 +670,9 @@ $("menu-btn").onclick = (e) => { e.stopPropagation(); const abre = $("menu").hid
 document.addEventListener("click", (e) => { if (!$("menu").hidden && !e.target.closest("#menu")) { $("menu").hidden = true; $("menu-btn").setAttribute("aria-expanded", "false"); } });
 
 /* ---------- estado ---------- */
-let firmaCal = "";
+let firmaCal = "", ultimoEstado = 0;
 async function actualizar(primera) {
+  ultimoEstado = Date.now();
   let e;
   try { e = await (await api("GET", "/api/estado")).json(); } catch { return; }
   mostrar(true);
@@ -708,7 +709,12 @@ if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").cat
 
 pintarVolumen(); medir();
 actualizar(true);
-setInterval(() => { if (!$("radio").hidden && (!document.hidden || escuchando)) actualizar(); }, 3000);
+// Cada 3 s a la vista; en segundo plano (escuchando con la pantalla apagada), cada 15 s: cada pedido cuenta para el tráfico del mes.
+setInterval(() => {
+  if ($("radio").hidden || (document.hidden && !escuchando)) return;
+  if (document.hidden && Date.now() - ultimoEstado < 15000) return;
+  actualizar();
+}, 3000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden && !$("radio").hidden) actualizar(); });
 </script>
 </body>

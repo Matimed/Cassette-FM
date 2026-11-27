@@ -411,7 +411,6 @@ class Api:
         version, tipo, datos = logo
         cache = ("private, max-age=31536000, immutable" if version and request.query.get("v") == version
                  else "no-cache")
-        self._trafico.sumar(len(datos))
         return web.Response(body=datos, content_type=tipo, headers={"Cache-Control": cache})
 
     # --- audio ---

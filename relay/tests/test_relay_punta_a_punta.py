@@ -165,6 +165,10 @@ def test_pagina_desasocia_una_pc_con_confirmacion_en_la_pagina(pagina):
     assert "innerHTML" not in js and "textContent" in js       # el nombre de la PC lo eligió alguien: nunca como HTML
 
 
+def test_pagina_pide_el_estado_menos_seguido_en_segundo_plano(pagina):
+    assert "document.hidden && Date.now() - ultimoEstado < 15000" in pagina and "}, 3000);" in pagina
+
+
 def test_iconos_de_la_pagina_son_publicos(relay):
     for ruta in ["/web/favicon-32.png", "/web/apple-touch-icon.png", "/web/casete-color.png", "/favicon.ico"]:
         status, headers, cuerpo = relay.pedir("GET", ruta)

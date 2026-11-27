@@ -45,6 +45,10 @@ def crear_app(ajustes: Ajustes, almacen: Almacen, web_dir: Path | None = None) -
         await trafico.cargar()          # si la base no contesta, arranca contando desde 0 (no lanza)
     app.on_startup.append(al_arrancar)
 
+    async def al_responder(request: web.Request, respuesta: web.StreamResponse) -> None:
+        trafico.contar_respuesta(request, respuesta)        # todo lo que sale cuenta para la cuota del hosting
+    app.on_response_prepare.append(al_responder)
+
     async def al_apagar(app: web.Application) -> None:
         await receptores.cerrar()       # corta a las PCs y a los oyentes: ya no se sirve más audio
     app.on_shutdown.append(al_apagar)

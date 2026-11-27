@@ -1,5 +1,5 @@
 """Tráfico del mes: el hosting regala una cuota de salida y pasarse suspende todo el sitio, así que se cuenta
-lo que se sirve y se corta el audio antes del límite.
+lo que se sirve (todas las respuestas, no solo el audio) y se corta el audio antes del límite.
 
 `sumar` corre en el camino del audio: es síncrono, en memoria y no falla nunca. Lo contado se guarda en la base
 por lotes (cada tantos bytes o segundos) en una tarea aparte, de a una por vez. Si guardar falla, los bytes
@@ -9,10 +9,14 @@ import logging
 import time
 from collections.abc import Callable
 
+from aiohttp import web
+
 from cassette_relay.almacen import Almacen
 from cassette_relay.config import Ajustes
 
 _log = logging.getLogger("cassette_relay.trafico")
+
+CABECERAS = 300     # lo que pesan, más o menos, la línea de estado y los encabezados de una respuesta
 
 
 class Trafico:
@@ -118,6 +122,15 @@ class Trafico:
                 self._base.pop(mes, None)
         if actual not in self._base:
             await self._cargar_mes(actual)
+
+    def contar_respuesta(self, request: web.BaseRequest, respuesta: web.StreamResponse) -> None:
+        """Una respuesta que sale (página, JSON, logo, error, apertura de un WebSocket…): sus encabezados, estimados, y
+        su cuerpo si se sabe cuánto pesa. El de un stream (el audio) no se sabe de antemano: lo cuenta quien lo
+        escribe, a medida que lo escribe."""
+        cuerpo = 0
+        if request.method != "HEAD" and respuesta.status not in (204, 304):
+            cuerpo = respuesta.content_length or 0
+        self.sumar(CABECERAS + cuerpo)
 
     def estado(self) -> dict:
         usado = self._usado(self._mes())

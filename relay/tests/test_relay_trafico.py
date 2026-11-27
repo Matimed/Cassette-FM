@@ -1,10 +1,12 @@
 import asyncio
 import calendar
+import http.client
 import logging
 
+from ayudas_relay import TRAFICO, casa, entrar, pc_en_linea, registrar
 from cassette_relay.almacen import AlmacenMemoria
 from cassette_relay.config import Ajustes
-from cassette_relay.trafico import Trafico
+from cassette_relay.trafico import CABECERAS, Trafico
 
 LIMITE = 1000
 
@@ -224,3 +226,45 @@ def test_sumar_no_falla_sin_loop_ni_con_valores_raros():
     t.sumar(0)
     t.sumar(-5)
     assert t.estado()["usado"] == 10
+
+
+# --- lo que sirve el sitio de verdad: todas las respuestas cuentan ---
+
+def _usado(relay):
+    return relay.en_loop(lambda: relay.app[TRAFICO].estado()["usado"])
+
+
+def test_cada_respuesta_cuenta_su_cuerpo_y_sus_encabezados(relay):
+    for metodo, ruta, status in [("GET", "/api/estado", 401), ("GET", "/", 200), ("GET", "/web/favicon-32.png", 200),
+                                 ("GET", "/no-existe", 404), ("GET", "/salud", 200)]:
+        antes = _usado(relay)
+        r = relay.pedir(metodo, ruta)
+        assert r[0] == status and r[2], ruta
+        assert _usado(relay) - antes == len(r[2]) + CABECERAS, ruta
+
+
+def test_head_cuenta_solo_los_encabezados(relay):
+    antes = _usado(relay)
+    status, headers, cuerpo = relay.pedir("HEAD", "/")
+    assert status == 200 and cuerpo == b"" and int(headers["Content-Length"]) > 0
+    assert _usado(relay) - antes == CABECERAS
+
+
+def test_el_audio_se_cuenta_una_sola_vez(relay):
+    token = registrar(relay, "ana")
+    sesion = entrar(relay, token)
+    pc_en_linea(relay, token)
+    audio = casa(relay, "/casa/audio?calidad=64", token)
+    antes = _usado(relay)
+    conexion = http.client.HTTPConnection("127.0.0.1", relay.puerto, timeout=5)
+    conexion.request("GET", "/api/escuchar?calidad=64", headers=sesion)
+    r = conexion.getresponse()
+    try:
+        assert r.status == 200
+        for _ in range(3):
+            audio.send(b"y" * 1000)
+        assert r.read(3000) == b"y" * 3000
+        assert _usado(relay) - antes == 3000 + CABECERAS          # lo escrito, más los encabezados del stream
+    finally:
+        conexion.close()
+        audio.close()

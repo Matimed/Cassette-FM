@@ -13,6 +13,7 @@ from websockets.exceptions import ConnectionClosed, InvalidHandshake
 from ayudas_relay import (ADMIN, AJUSTES_RAPIDOS, CADENAS, CODIGO, CUENTAS, RECEPTORES, TRAFICO, RelayEnHilo,
                           abrir_link, bearer, casa, cookie_de, entrar, esperar, link_web, pc_en_linea, recibir_tipo,
                           registrar)
+from cassette_relay.trafico import CABECERAS
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x01" * 50
 ADMIN_BEARER = bearer(ADMIN)
@@ -308,7 +309,9 @@ def test_estado_sin_receptor(relay):
     assert status == 200
     assert (e["usuario"], e["nombre"], e["receptor"], e["calidades"]) == ("ana", "Ana", None, [32, 64, 96, 160])
     assert [(r["nombre"], r["en_linea"]) for r in e["receptores"]] == [("escritorio", False)]
-    assert e["trafico"] == {"usado": 0, "limite": 5_000_000_000, "aviso": False, "cortado": False}
+    assert e["trafico"]["usado"] > 0                          # lo que se sirvió para registrar y entrar
+    assert {k: v for k, v in e["trafico"].items() if k != "usado"} == {"limite": 5_000_000_000, "aviso": False,
+                                                                      "cortado": False}
 
 
 def test_estado_con_receptor_y_lo_ultimo_al_irse(relay):
@@ -400,7 +403,8 @@ def test_escuchar_suma_trafico(relay):
     for _ in range(3):
         audio.send(b"y" * 1000)
     assert r.read(3000) == b"y" * 3000
-    assert relay.en_loop(lambda: relay.app[TRAFICO].estado()["usado"]) - antes == 3000
+    # el audio, más los encabezados del stream y los de la apertura del WebSocket de la PC
+    assert relay.en_loop(lambda: relay.app[TRAFICO].estado()["usado"]) - antes == 3000 + 2 * CABECERAS
     conexion.close()
     audio.close()
 
@@ -505,7 +509,7 @@ def test_icono_por_usuario_y_emisora(relay):
     status, headers, datos = relay.pedir("GET", f"/api/icono/ana/{quoted}?v=v1", headers=sesion)
     assert status == 200 and datos == PNG and headers["Content-Type"] == "image/png"
     assert headers["Cache-Control"] == "private, max-age=31536000, immutable"
-    assert relay.en_loop(lambda: relay.app[TRAFICO].estado()["usado"]) - antes == len(PNG)
+    assert relay.en_loop(lambda: relay.app[TRAFICO].estado()["usado"]) - antes == len(PNG) + CABECERAS
     assert relay.pedir("GET", f"/api/icono/ana/{quoted}", headers=sesion)[1]["Cache-Control"] == "no-cache"
     assert relay.pedir("GET", "/api/icono/ana/desconocida", headers=sesion)[0] == 404
     assert relay.pedir("GET", f"/api/icono/nadie/{quoted}", headers=sesion)[0] == 404
@@ -640,13 +644,14 @@ def test_reinicio_sobre_el_mismo_almacen_conserva_cuentas_cadenas_y_trafico():
         _publicar(ws, primero, "ana", ["A", "B"])
         primero.en_loop(lambda: primero.app[TRAFICO].sumar(1234))     # queda pendiente: se guarda al apagar
         ws.close()
+        usado = primero.en_loop(lambda: primero.app[TRAFICO].estado()["usado"])
     finally:
         primero.cerrar()
     segundo = RelayEnHilo(almacen=primero.almacen, **AJUSTES_RAPIDOS)
     try:
         assert segundo.pedir("GET", "/casa/cuenta", headers=bearer(token))[0] == 200
         e = _json(segundo.pedir("GET", "/api/estado", headers=sesion))      # la llave de las sesiones es la misma
-        assert e["usuario"] == "ana" and e["trafico"]["usado"] == 1234
+        assert e["usuario"] == "ana" and e["trafico"]["usado"] >= usado > 1234      # más la respuesta de /casa/cuenta
         cuenta_id = _cuenta_id(segundo, "ana")
         assert segundo.en_loop(lambda: segundo.app[CADENAS].nombres_de(cuenta_id)) == ["A", "B"]
     finally:
