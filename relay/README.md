@@ -3,7 +3,7 @@
 El sitio donde se encuentran las radios de todos. Cada PC se registra con una cuenta y se conecta **hacia afuera** al
 sitio con su token (el puente, protocolo 2); el sitio le pasa las órdenes de la web (sintonizar, siguiente, anterior),
 reparte el audio de cada PC a los oyentes de su cuenta, guarda la cadena que publica cada una (catálogo, agenda y logo
-de cada emisora de Spotify) y cuenta el tráfico del mes para cortar el audio antes del límite del hosting. La PC sube
+de cada emisora de Spotify; de las de carpeta no guarda nada, y la web las muestra con sus iniciales) y cuenta el tráfico del mes para cortar el audio antes del límite del hosting. La PC sube
 cada calidad una sola vez, y solo mientras alguien la escucha.
 
 Diseño: [`docs/superpowers/specs/2026-11-26-plataforma-social-design.md`](../docs/superpowers/specs/2026-11-26-plataforma-social-design.md).
