@@ -165,7 +165,7 @@ def test_entrar_por_link_pone_la_sesion(relay, caplog):
     # la página: un botón que manda el link por POST, sin decir de quién es
     status, headers, pagina = relay.pedir("GET", f"/entrar/{token_link}")
     assert status == 200 and headers["Content-Type"].startswith("text/html")
-    assert headers["Cache-Control"] == "no-store" and headers["Referrer-Policy"] == "no-referrer"
+    assert headers["Cache-Control"] == "no-store" and headers["Referrer-Policy"] == "same-origin"
     assert "frame-ancestors 'none'" in headers["Content-Security-Policy"] and "Set-Cookie" not in headers
     assert b'<form method="post" action="/entrar">' in pagina
     assert f'<input type="hidden" name="link" value="{token_link}">'.encode() in pagina
@@ -195,6 +195,19 @@ def test_la_vista_previa_no_gasta_el_link(relay):
         assert relay.pedir("GET", "/entrar/inventado")[0] == 200
     status, headers, _ = abrir_link(relay, token_link)
     assert (status, headers["Location"]) == (303, "/") and cookie_de(headers).startswith("sesion=")
+
+
+def test_el_boton_de_la_pagina_entra_con_el_origin_del_sitio(relay):
+    """Con `Referrer-Policy: no-referrer` el navegador manda `Origin: null` en el POST del botón (Fetch), y eso se
+    rechaza por el login CSRF: la página tiene que ser `same-origin`, que tampoco deja salir el link a otros sitios.
+    Después de ese GET, el navegador manda el Origin del propio sitio."""
+    token_link = link_web(relay, registrar(relay, "ana"))
+    sitio = {"Host": "sitio.example", "X-Forwarded-Proto": "https"}
+    _, headers, _ = relay.pedir("GET", f"/entrar/{token_link}", headers=sitio)
+    assert headers["Referrer-Policy"] == "same-origin"
+    status, headers, _ = abrir_link(relay, token_link, {**sitio, "Origin": "https://sitio.example"})
+    assert (status, headers["Location"], headers["Referrer-Policy"]) == (303, "/", "no-referrer")
+    assert cookie_de(headers).startswith("sesion=")
 
 
 def test_pagina_de_entrar_escapa_el_link(relay):

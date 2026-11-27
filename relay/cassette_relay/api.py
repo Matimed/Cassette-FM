@@ -111,8 +111,13 @@ button {{ font: inherit; font-size: 1.1em; padding: 12px 28px; border: 0; border
 </body>
 </html>
 """
-# sin scripts, sin recursos de afuera y que no se pueda meter en un iframe de otro sitio (el botón lo toca la persona)
-_CSP_ENTRAR = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'"
+# sin scripts, sin recursos de afuera y que no se pueda meter en un iframe de otro sitio (el botón lo toca la persona).
+# `same-origin` y no `no-referrer`: con `no-referrer` el navegador manda `Origin: null` en el POST del botón, que
+# `entrar` rechaza; `same-origin` tampoco deja salir la URL (con el link) hacia otros sitios.
+_ENCABEZADOS_ENTRAR = {
+    "Cache-Control": "no-store", "Referrer-Policy": "same-origin",
+    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
+}
 
 
 def _a_la_pagina(destino: str) -> web.Response:
@@ -261,7 +266,7 @@ class Api:
         mensajería abren los links para armar la vista previa, y eso no puede quemarlo ni llevarse la sesión."""
         cuerpo = _PAGINA_ENTRAR.format(link=html.escape(request.match_info["link"], quote=True))
         return web.Response(text=cuerpo, content_type="text/html", charset="utf-8",
-                            headers={**_SIN_RASTRO, "Content-Security-Policy": _CSP_ENTRAR})
+                            headers=_ENCABEZADOS_ENTRAR)
 
     async def entrar(self, request: web.Request) -> web.Response:
         """`POST /entrar` (el botón de la página): gasta el link web, pone la cookie y manda a la página. Nunca se
