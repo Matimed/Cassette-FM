@@ -1,0 +1,264 @@
+"""Cuentas del sitio central: registro con el código del grupo, PCs con token, links de un solo uso y sesiones
+por cookie firmada.
+
+El almacén guarda todo; acá se mantiene una copia en memoria de cuentas y PCs (con la huella de su token) para
+que reconocer un token o una cookie, que pasa en cada pedido, no toque la base. Del token de la PC y de los links
+el sitio guarda solo la huella (SHA-256): son al azar y de 192 bits o más, así que no hace falta nada más lento.
+"""
+import dataclasses
+import hashlib
+import hmac
+import logging
+import re
+import secrets
+import time
+from collections.abc import Callable
+from typing import Literal
+
+from .almacen import Almacen, Cuenta, Pc
+from .config import Ajustes
+from .intentos import Intentos
+
+_log = logging.getLogger("cassette_relay.cuentas")
+
+DURACION_SESION = 180 * 24 * 3600
+RESERVADOS = {"api", "casa", "admin", "web", "entrar", "asociar", "salud", "favicon.ico", "manifest.webmanifest",
+              "sw.js"}
+_USUARIO = re.compile(r"[a-z0-9](?:[a-z0-9-]{1,30}[a-z0-9])")
+_MAX_NOMBRE = 60
+_MAX_DIGITOS = 12
+
+
+class ErrorCuenta(Exception):
+    def __init__(self, status: int, texto: str):
+        super().__init__(texto)
+        self.status = status
+        self.texto = texto
+
+
+def _bytes(texto: str) -> bytes:
+    """UTF-8 que acepta surrogates sueltos (bytes que no son UTF-8 en un encabezado, o `\\ud800` en un JSON): sin
+    esto, una cookie o un token con basura daría un error 500."""
+    return texto.encode("utf-8", "surrogatepass")
+
+
+def _huella(token: str) -> str:
+    return hashlib.sha256(_bytes(token)).hexdigest()
+
+
+def usuario_valido(texto: str) -> bool:
+    """3 a 32 caracteres (minúsculas, dígitos y guiones, sin guion al principio ni al final) y no reservado."""
+    return isinstance(texto, str) and _USUARIO.fullmatch(texto) is not None and texto not in RESERVADOS
+
+
+def _nombre(valor: object, que: str) -> str:
+    texto = valor.strip() if isinstance(valor, str) else ""
+    if not 1 <= len(texto) <= _MAX_NOMBRE:
+        raise ErrorCuenta(400, f"{que} tiene que tener entre 1 y {_MAX_NOMBRE} caracteres")
+    return texto
+
+
+class Cuentas:
+    def __init__(self, almacen: Almacen, ajustes: Ajustes, reloj: Callable[[], float] = time.time):
+        self._almacen = almacen
+        self._ajustes = ajustes
+        self._reloj = reloj
+        self.intentos = Intentos(reloj)          # compartido con la administración (mismo límite para todo)
+        self._cuentas: dict[int, Cuenta] = {}
+        self._por_usuario: dict[str, int] = {}
+        self._pcs: dict[int, Pc] = {}
+        self._por_huella: dict[str, int] = {}    # huella del token → id de la PC
+        self._huellas: dict[int, str] = {}       # id de la PC → huella
+        self._llave = b""
+        self._bajas: list[Callable[[set[int]], None]] = []
+
+    async def cargar(self) -> None:
+        """Trae del almacén cuentas, PCs con su huella y la llave de las sesiones."""
+        cuentas = await self._almacen.cuentas()
+        pcs = await self._almacen.pcs()
+        self._llave = await self._almacen.llave_sesiones()
+        self._cuentas = {c.id: c for c in cuentas}
+        self._por_usuario = {c.usuario: c.id for c in cuentas}
+        self._pcs = {}
+        self._por_huella = {}
+        self._huellas = {}
+        for pc, huella in pcs:
+            self._guardar_pc(pc, huella)
+
+    def _guardar_pc(self, pc: Pc, huella: str) -> None:
+        self._pcs[pc.id] = pc
+        self._por_huella[huella] = pc.id
+        self._huellas[pc.id] = huella
+
+    def _soltar_pc(self, pc_id: int) -> None:
+        self._pcs.pop(pc_id, None)
+        huella = self._huellas.pop(pc_id, None)
+        if huella is not None:
+            self._por_huella.pop(huella, None)
+
+    # --- registro y PCs ---
+
+    async def registrar(self, codigo: str, usuario: str, nombre: str, nombre_pc: str) -> tuple[Cuenta, Pc, str]:
+        """Cuenta nueva con su primera PC (pública). Devuelve el token de la PC: es la única vez que existe."""
+        if self.intentos.bloqueado():
+            raise ErrorCuenta(429, "demasiados intentos, esperá un rato")
+        if not isinstance(codigo, str) or not codigo or not hmac.compare_digest(
+                _bytes(codigo), _bytes(self._ajustes.codigo_grupo)):
+            self.intentos.fallo()
+            raise ErrorCuenta(401, "código del grupo incorrecto")
+        if not usuario_valido(usuario):
+            raise ErrorCuenta(400, "usuario inválido o reservado (3 a 32 letras minúsculas, números o guiones)")
+        nombre = _nombre(nombre, "el nombre")
+        nombre_pc = _nombre(nombre_pc, "el nombre de la PC")
+        cuenta = await self._almacen.crear_cuenta(usuario, nombre)
+        if cuenta is None:
+            raise ErrorCuenta(409, "ese usuario ya existe")
+        try:
+            pc, token = await self._nueva_pc(cuenta, nombre_pc, publica=True)
+        except BaseException:
+            await self._almacen.borrar_cuenta(cuenta.id)       # que no quede una cuenta sin PC
+            raise
+        self._cuentas[cuenta.id] = cuenta
+        self._por_usuario[cuenta.usuario] = cuenta.id
+        return cuenta, pc, token
+
+    async def _nueva_pc(self, cuenta: Cuenta, nombre_pc: str, publica: bool) -> tuple[Pc, str]:
+        token = secrets.token_urlsafe(32)
+        huella = _huella(token)
+        pc = await self._almacen.agregar_pc(cuenta.id, nombre_pc, huella, publica)
+        self._guardar_pc(pc, huella)
+        return pc, token
+
+    async def link(self, tipo: Literal["web", "pc"], cuenta_id: int) -> str:
+        """Un link de un solo uso para la cuenta (`web` entra desde otro navegador, `pc` asocia otra PC)."""
+        if cuenta_id not in self._cuentas:
+            raise ErrorCuenta(404, "la cuenta no existe")
+        token = secrets.token_urlsafe(24)
+        await self._almacen.guardar_link(_huella(token), tipo, cuenta_id, self._reloj() + self._ajustes.vence_link)
+        return token
+
+    async def _gastar_link(self, token_link: str, tipo: str) -> Cuenta | None:
+        """La cuenta del link (que queda gastado) o None; cada link que no sirve cuenta como fallo."""
+        cuenta_id = None
+        if isinstance(token_link, str) and token_link:
+            cuenta_id = await self._almacen.usar_link(_huella(token_link), tipo, self._reloj())
+        cuenta = self._cuentas.get(cuenta_id) if cuenta_id is not None else None
+        if cuenta is None:
+            self.intentos.fallo()
+        return cuenta
+
+    async def asociar(self, token_link: str, nombre_pc: str) -> tuple[Cuenta, Pc, str]:
+        """Agrega una PC (no pública) a la cuenta del link, que se gasta."""
+        if self.intentos.bloqueado():
+            raise ErrorCuenta(429, "demasiados intentos, esperá un rato")
+        nombre_pc = _nombre(nombre_pc, "el nombre de la PC")       # antes de gastar el link
+        cuenta = await self._gastar_link(token_link, "pc")
+        if cuenta is None:
+            raise ErrorCuenta(401, "el link no vale o ya venció")
+        pc, token = await self._nueva_pc(cuenta, nombre_pc, publica=False)
+        return cuenta, pc, token
+
+    async def entrar(self, token_link: str) -> Cuenta | None:
+        """La cuenta de un link `web` (que se gasta). Con el límite de intentos activo da None aunque sea correcto:
+        quien llama puede mirar `intentos.bloqueado()` para avisar con un 429."""
+        if self.intentos.bloqueado():
+            return None
+        return await self._gastar_link(token_link, "web")
+
+    # --- consultas en memoria ---
+
+    def pc_de_token(self, token: str | None) -> Pc | None:
+        if not isinstance(token, str) or not token:
+            return None
+        huella = _huella(token)
+        pc_id = self._por_huella.get(huella)       # la clave es un hash de 256 bits al azar: el tiempo no revela nada
+        if pc_id is None or not hmac.compare_digest(huella.encode(), self._huellas[pc_id].encode()):
+            return None
+        return self._pcs.get(pc_id)
+
+    def cuenta(self, cuenta_id: int) -> Cuenta | None:
+        return self._cuentas.get(cuenta_id)
+
+    def por_usuario(self, usuario: str) -> Cuenta | None:
+        cuenta_id = self._por_usuario.get(usuario)
+        return self._cuentas.get(cuenta_id) if cuenta_id is not None else None
+
+    def pcs_de(self, cuenta_id: int) -> list[Pc]:
+        return [pc for pc in self._pcs.values() if pc.cuenta_id == cuenta_id]
+
+    # --- sesiones ---
+
+    def _firma(self, texto: str) -> str:
+        return hmac.new(self._llave, texto.encode(), hashlib.sha256).hexdigest()
+
+    def sesion(self, cuenta: Cuenta) -> str:
+        """Cookie firmada `id.emitida.vence.firma`. Si se cerraron las sesiones en este mismo segundo, la nueva
+        se emite desde el segundo siguiente para que valga."""
+        vigente = self._cuentas.get(cuenta.id, cuenta)
+        emitida = max(int(self._reloj()), vigente.sesiones_desde)
+        cuerpo = f"{cuenta.id}.{emitida}.{emitida + DURACION_SESION}"
+        return f"{cuerpo}.{self._firma(cuerpo)}"
+
+    def cuenta_de_sesion(self, valor: str | None) -> Cuenta | None:
+        """La cuenta de una cookie válida: firma, vencimiento y que no sea anterior al último cierre de sesiones."""
+        if not isinstance(valor, str) or not valor:
+            return None
+        partes = valor.split(".")
+        if len(partes) != 4:
+            return None
+        ident, emitida, vence, firma = partes
+        for numero in (ident, emitida, vence):
+            if not numero.isascii() or not numero.isdigit() or len(numero) > _MAX_DIGITOS:
+                return None
+        cuerpo = f"{int(ident)}.{int(emitida)}.{int(vence)}"
+        if cuerpo != f"{ident}.{emitida}.{vence}":       # sin ceros de más: una sola forma por cookie
+            return None
+        if not hmac.compare_digest(_bytes(firma), self._firma(cuerpo).encode()) or int(vence) <= self._reloj():
+            return None
+        cuenta = self._cuentas.get(int(ident))
+        if cuenta is None or int(emitida) < cuenta.sesiones_desde:
+            return None
+        return cuenta
+
+    async def cerrar_sesiones(self, cuenta_id: int) -> None:
+        """Invalida todas las cookies emitidas hasta ahora. Se guarda el segundo siguiente: una cookie emitida en
+        este mismo segundo (`emitida` es entera) también tiene que dejar de valer."""
+        cuenta = self._cuentas.get(cuenta_id)
+        if cuenta is None:
+            return
+        desde = int(self._reloj()) + 1
+        await self._almacen.cerrar_sesiones(cuenta_id, desde)
+        self._cuentas[cuenta_id] = dataclasses.replace(cuenta, sesiones_desde=desde)
+
+    # --- bajas ---
+
+    def escuchar_bajas(self, funcion: Callable[[set[int]], None]) -> None:
+        """`funcion(ids)` se llama con los ids de las PC que dejaron de valer (para cortarles la conexión)."""
+        self._bajas.append(funcion)
+
+    def _avisar(self, ids: set[int]) -> None:
+        if not ids:
+            return
+        for funcion in self._bajas:
+            try:
+                funcion(set(ids))
+            except Exception:
+                _log.exception("falló un aviso de baja de PCs")
+
+    async def borrar(self, cuenta_id: int) -> None:
+        """Borra la cuenta con todo lo suyo: sus tokens y cookies dejan de valer ya."""
+        ids = {pc.id for pc in self.pcs_de(cuenta_id)}
+        await self._almacen.borrar_cuenta(cuenta_id)
+        cuenta = self._cuentas.pop(cuenta_id, None)
+        if cuenta is not None:
+            self._por_usuario.pop(cuenta.usuario, None)
+        for pc_id in ids:
+            self._soltar_pc(pc_id)
+        self._avisar(ids)
+
+    async def borrar_pc(self, pc_id: int) -> None:
+        existe = pc_id in self._pcs
+        await self._almacen.borrar_pc(pc_id)
+        self._soltar_pc(pc_id)
+        if existe:
+            self._avisar({pc_id})
