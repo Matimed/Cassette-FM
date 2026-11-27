@@ -15,6 +15,14 @@ _MUESTRAS_POR_FRAME = 1152
 _FRECUENCIA = 44100
 
 
+@pytest.fixture(autouse=True)
+def _xdg_aislado(tmp_path_factory, monkeypatch):
+    """Que ningún test lea ni escriba la config real del usuario (~/.config/cassette-fm): los comandos del CLI la cargan."""
+    base = tmp_path_factory.mktemp("xdg")
+    for variable, carpeta in (("XDG_CONFIG_HOME", "config"), ("XDG_STATE_HOME", "state"), ("XDG_CACHE_HOME", "cache")):
+        monkeypatch.setenv(variable, str(base / carpeta))
+
+
 @pytest.fixture
 def crear_mp3():
     def crear(ruta: Path, segundos: float = 3.0, titulo: str | None = None,

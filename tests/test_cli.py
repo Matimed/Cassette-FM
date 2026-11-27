@@ -1,4 +1,5 @@
 import socket
+import subprocess
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -881,177 +882,263 @@ def test_cassette_lan_con_lan_apagado_avisa_como_activarlo_y_igual_muestra_los_d
 from cassette_fm import cli  # noqa: E402
 
 
-def test_cassette_nube_muestra_url_conexion_y_clave(tmp_path, monkeypatch, capsys):
-    r = _rutas_lan(tmp_path, monkeypatch, '[nube]\nactivo = true\nurl = "wss://relay.ejemplo.com"\n')
-    monkeypatch.setattr(cli, "_llamar", lambda *a, **k: {"nube": {"conectado": True, "subiendo": [64, 96]}})
-    assert main(["nube"]) == 0
-    salida = capsys.readouterr().out
-    token = r.nube_token.read_text().strip()
-    assert "wss://relay.ejemplo.com" in salida and token in salida and "conectado" in salida and "64, 96" in salida
+# --- cassette registrar / web / cuenta / admin ---
+
+def _cuenta_falsa(monkeypatch):
+    """Cambia las llamadas de `cuenta` por registros; nada toca la red ni el disco."""
+    from cassette_fm import cuenta
+    from cassette_fm.cuenta import CuentaLocal
+    llamadas = []
+    resultado = CuentaLocal(sitio="https://radio.example.com", usuario="mati", pc=1, publica=True)
+
+    def anotar(nombre, devuelve=None):
+        def f(*a, **k):
+            llamadas.append((nombre, a, k))
+            return devuelve
+        return f
+
+    monkeypatch.setattr(cuenta, "registrar", anotar("registrar", resultado))
+    monkeypatch.setattr(cuenta, "asociar", anotar("asociar", resultado))
+    monkeypatch.setattr(cuenta, "pedir_link_web", anotar("pedir_link_web", "https://radio.example.com/entrar/zzz"))
+    monkeypatch.setattr(cuenta, "cerrar_sesiones", anotar("cerrar_sesiones"))
+    monkeypatch.setattr(cuenta, "borrar", anotar("borrar"))
+    monkeypatch.setattr(cuenta, "admin_listar", anotar("admin_listar", [
+        {"usuario": "mati", "nombre": "Mati", "pcs": [{"id": 1, "nombre": "notebook", "publica": True}]}]))
+    monkeypatch.setattr(cuenta, "admin_borrar", anotar("admin_borrar"))
+    monkeypatch.setattr(cuenta, "admin_link", anotar("admin_link", "https://radio.example.com/asociar/ttt"))
+    return llamadas
 
 
-def test_cassette_nube_desconectada_lo_dice(tmp_path, monkeypatch, capsys):
-    _rutas_lan(tmp_path, monkeypatch, '[nube]\nactivo = true\nurl = "wss://relay.ejemplo.com"\n')
-    monkeypatch.setattr(cli, "_llamar", lambda *a, **k: {"nube": {"conectado": False, "subiendo": []}})
-    assert main(["nube"]) == 0
-    assert "sin conexión" in capsys.readouterr().out
+def _escribir_cuenta(r, publica=True):
+    from cassette_fm import cuenta
+    from cassette_fm.cuenta import CuentaLocal
+    cuenta._guardar(r, CuentaLocal("https://radio.example.com", "mati", 1, publica), "tok-de-la-pc")
 
 
-def test_cassette_nube_regenerar(tmp_path, monkeypatch, capsys):
-    r = _rutas_lan(tmp_path, monkeypatch, '[nube]\nactivo = true\nurl = "wss://relay.ejemplo.com"\n')
-    monkeypatch.setattr(cli, "_llamar", lambda *a, **k: {})
-    main(["nube"])
-    viejo = r.nube_token.read_text().strip()
-    capsys.readouterr()
-    assert main(["nube", "regenerar"]) == 0
-    nuevo = r.nube_token.read_text().strip()
-    salida = capsys.readouterr().out
-    assert nuevo != viejo and nuevo in salida and "relay" in salida
-
-
-def test_cassette_nube_apagada_explica_como_prenderla(tmp_path, monkeypatch, capsys):
+def test_registrar_pide_el_codigo_sin_eco(tmp_path, monkeypatch, capsys):
+    import getpass
     _rutas_lan(tmp_path, monkeypatch)
-    monkeypatch.setattr(cli, "_llamar", lambda *a, **k: {})
-    assert main(["nube"]) == 0
-    salida = capsys.readouterr().out
-    assert "[nube]" in salida and "activo = true" in salida and "url" in salida
+    llamadas = _cuenta_falsa(monkeypatch)
+    pedidos = []
+    monkeypatch.setattr(getpass, "getpass", lambda prompt="": pedidos.append(prompt) or "codigo-del-grupo")
+    assert main(["registrar", "radio.example.com", "--usuario", "mati", "--nombre", "Mati", "--pc", "notebook"]) == 0
+    assert len(pedidos) == 1                                          # el código se pidió con getpass
+    (nombre, args, _), = llamadas
+    assert nombre == "registrar" and args[:5] == ("radio.example.com", "codigo-del-grupo", "mati", "Mati", "notebook")
+    salida = capsys.readouterr()
+    assert "codigo-del-grupo" not in salida.out + salida.err and "mati" in salida.out
 
 
-def test_cassette_nube_con_la_radio_parada(tmp_path, monkeypatch, capsys):
+def test_registrar_anda_aunque_config_toml_tenga_la_nube_vieja(tmp_path, monkeypatch):
+    import getpass
     _rutas_lan(tmp_path, monkeypatch, '[nube]\nactivo = true\nurl = "wss://relay.ejemplo.com"\n')
+    llamadas = _cuenta_falsa(monkeypatch)
+    monkeypatch.setattr(getpass, "getpass", lambda prompt="": "codigo")
+    assert main(["registrar", "https://radio.example.com", "--usuario", "mati", "--nombre", "Mati"]) == 0
+    assert llamadas[0][0] == "registrar"
+
+
+def test_registrar_sin_usuario_lo_pregunta(tmp_path, monkeypatch):
+    import getpass
+    _rutas_lan(tmp_path, monkeypatch)
+    llamadas = _cuenta_falsa(monkeypatch)
+    monkeypatch.setattr(getpass, "getpass", lambda prompt="": "codigo")
+    monkeypatch.setattr("builtins.input", lambda prompt="": "Mati")
+    assert main(["registrar", "https://radio.example.com"]) == 0
+    assert llamadas[0][1][2] == "mati" and llamadas[0][1][3] == "Mati"     # usuario en minúsculas, nombre tal cual
+
+
+def test_registrar_con_cuenta_existente_se_niega(tmp_path, monkeypatch, capsys):
+    r = _rutas_lan(tmp_path, monkeypatch)
+    _escribir_cuenta(r)
+    llamadas = _cuenta_falsa(monkeypatch)
+    assert main(["registrar", "https://radio.example.com", "--usuario", "mati"]) == 1
+    assert "cassette cuenta --borrar" in capsys.readouterr().err
+    assert llamadas == []
+
+
+def test_registrar_con_link_avisa_si_queda_receptor_y_hay_spotify(tmp_path, monkeypatch, capsys):
+    from cassette_fm import cuenta
+    from cassette_fm.cuenta import CuentaLocal
+    r = _rutas_lan(tmp_path, monkeypatch)
+    r.emisoras.write_text('[{"nombre": "Pop", "fuente": {"spotify": "37i9dQZF1DXcBWIGoYBM5M"}}]')
+    llamadas = _cuenta_falsa(monkeypatch)
+    monkeypatch.setattr(cuenta, "asociar", lambda *a, **k: CuentaLocal("https://radio.example.com", "mati", 2, False))
+    assert main(["registrar", "--link", "https://radio.example.com/asociar/abc", "--pc", "escritorio"]) == 0
+    assert "esta PC queda como receptor: sus emisoras no se publican" in capsys.readouterr().out
+
+
+def test_registrar_con_link_que_publica_no_avisa(tmp_path, monkeypatch, capsys):
+    r = _rutas_lan(tmp_path, monkeypatch)
+    r.emisoras.write_text('[{"nombre": "Pop", "fuente": {"spotify": "37i9dQZF1DXcBWIGoYBM5M"}}]')
+    _cuenta_falsa(monkeypatch)                                         # devuelve publica=True
+    assert main(["registrar", "--link", "https://radio.example.com/asociar/abc"]) == 0
+    assert "receptor" not in capsys.readouterr().out
+
+
+def test_registrar_con_link_receptor_sin_spotify_no_avisa(tmp_path, monkeypatch, capsys):
+    from cassette_fm import cuenta
+    from cassette_fm.cuenta import CuentaLocal
+    _rutas_lan(tmp_path, monkeypatch)
+    _cuenta_falsa(monkeypatch)
+    monkeypatch.setattr(cuenta, "asociar", lambda *a, **k: CuentaLocal("https://radio.example.com", "mati", 2, False))
+    assert main(["registrar", "--link", "https://radio.example.com/asociar/abc"]) == 0
+    assert "queda como receptor" not in capsys.readouterr().out
+
+
+def test_registrar_sin_sitio_ni_link_es_error(tmp_path, monkeypatch, capsys):
+    _rutas_lan(tmp_path, monkeypatch)
+    _cuenta_falsa(monkeypatch)
+    assert main(["registrar"]) == 1
+    assert "sitio" in capsys.readouterr().err
+
+
+def test_registrar_error_del_sitio_sale_con_1(tmp_path, monkeypatch, capsys):
+    import getpass
+    from cassette_fm import cuenta
+    _rutas_lan(tmp_path, monkeypatch)
+    monkeypatch.setattr(getpass, "getpass", lambda prompt="": "codigo")
+
+    def falla(*a, **k):
+        raise cuenta.ErrorCuenta("código del grupo incorrecto")
+    monkeypatch.setattr(cuenta, "registrar", falla)
+    assert main(["registrar", "https://radio.example.com", "--usuario", "mati", "--nombre", "Mati"]) == 1
+    assert "código del grupo incorrecto" in capsys.readouterr().err
+
+
+def test_web_muestra_el_link(tmp_path, monkeypatch, capsys):
+    r = _rutas_lan(tmp_path, monkeypatch)
+    _escribir_cuenta(r)
+    _cuenta_falsa(monkeypatch)
+    monkeypatch.setattr("shutil.which", lambda nombre: None)
+    assert main(["web"]) == 0
+    assert "https://radio.example.com/entrar/zzz" in capsys.readouterr().out
+
+
+def test_web_muestra_el_qr_si_hay_qrencode(tmp_path, monkeypatch, capsys):
+    r = _rutas_lan(tmp_path, monkeypatch)
+    _escribir_cuenta(r)
+    _cuenta_falsa(monkeypatch)
+    monkeypatch.setattr("shutil.which", lambda nombre: "/usr/bin/qrencode" if nombre == "qrencode" else None)
+    corridos = []
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **k: corridos.append(cmd) or SimpleNamespace(returncode=0))
+    assert main(["web"]) == 0
+    assert corridos == [["qrencode", "-t", "ANSIUTF8", "https://radio.example.com/entrar/zzz"]]
+
+
+def test_web_sin_cuenta_dice_como_registrarse(tmp_path, monkeypatch, capsys):
+    _rutas_lan(tmp_path, monkeypatch)
+    assert main(["web"]) == 1
+    assert "cassette registrar" in capsys.readouterr().err
+
+
+def test_cuenta_muestra_sitio_usuario_pcs_y_puente(tmp_path, monkeypatch, capsys):
+    from cassette_fm import cuenta
+    r = _rutas_lan(tmp_path, monkeypatch)
+    _escribir_cuenta(r)
+    monkeypatch.setattr(cuenta, "datos", lambda *a, **k: {
+        "usuario": "mati", "nombre": "Mati", "pc": 1, "publica": True,
+        "pcs": [{"id": 1, "nombre": "notebook", "publica": True}, {"id": 2, "nombre": "escritorio", "publica": False}]})
+    monkeypatch.setattr(cli, "_llamar", lambda *a, **k: {"sitio": {"conectado": True}})
+    assert main(["cuenta"]) == 0
+    salida = capsys.readouterr().out
+    assert "https://radio.example.com" in salida and "mati" in salida
+    assert "notebook" in salida and "escritorio" in salida and "publica" in salida and "conectado" in salida
+    assert "tok-de-la-pc" not in salida
+
+
+def test_cuenta_con_la_radio_parada_lo_dice(tmp_path, monkeypatch, capsys):
+    from cassette_fm import cuenta
+    r = _rutas_lan(tmp_path, monkeypatch)
+    _escribir_cuenta(r)
+    monkeypatch.setattr(cuenta, "datos", lambda *a, **k: {"usuario": "mati", "nombre": "Mati", "pc": 1,
+                                                          "publica": True, "pcs": []})
 
     def caido(*a, **k):
         raise cli._ServicioCaido("cassette-fm no está corriendo")
     monkeypatch.setattr(cli, "_llamar", caido)
-    assert main(["nube"]) == 0
+    assert main(["cuenta"]) == 0
     assert "no está corriendo" in capsys.readouterr().out
 
 
-def test_cassette_nube_muestra_el_error_del_puente(tmp_path, monkeypatch, capsys):
-    _rutas_lan(tmp_path, monkeypatch, '[nube]\nactivo = true\nurl = "wss://relay.ejemplo.com"\n')
-    monkeypatch.setattr(cli, "_llamar", lambda *a, **k: {"nube": {
-        "conectado": False, "subiendo": [], "conectado_hace": None,
-        "error": "el relay rechazó la clave (HTTP 401): …"}})
-    assert main(["nube"]) == 0
-    assert "rechazó la clave" in capsys.readouterr().out
+def test_cuenta_sin_cuenta(tmp_path, monkeypatch, capsys):
+    _rutas_lan(tmp_path, monkeypatch)
+    assert main(["cuenta"]) == 1
+    assert "cassette registrar" in capsys.readouterr().err
 
 
-def test_cassette_nube_dice_hace_cuanto_esta_conectado(tmp_path, monkeypatch, capsys):
-    _rutas_lan(tmp_path, monkeypatch, '[nube]\nactivo = true\nurl = "wss://relay.ejemplo.com"\n')
-    monkeypatch.setattr(cli, "_llamar", lambda *a, **k: {"nube": {
-        "conectado": True, "subiendo": [], "conectado_hace": 185.0, "error": None}})
-    assert main(["nube"]) == 0
-    assert "hace 3 min" in capsys.readouterr().out
+def test_cuenta_cerrar_sesiones(tmp_path, monkeypatch, capsys):
+    r = _rutas_lan(tmp_path, monkeypatch)
+    _escribir_cuenta(r)
+    llamadas = _cuenta_falsa(monkeypatch)
+    assert main(["cuenta", "--cerrar-sesiones"]) == 0
+    assert [n for n, *_ in llamadas] == ["cerrar_sesiones"]
 
 
-# --- cassette claves ---
-
-def _claves_tmp(monkeypatch, tmp_path, nube=False):
-    from cassette_fm.config import Config, ConfigNube
-    r = _rutas_tmp(monkeypatch, tmp_path)
-    cfg = Config(nube=ConfigNube(activo=True, url="wss://relay.ejemplo.com")) if nube else Config()
-    monkeypatch.setattr("cassette_fm.config.cargar_config", lambda archivo: cfg)
-    return r
-
-
-def _crear_clave(r, nombre="Mamá", permiso="escucha"):
-    from cassette_fm import claves
-    return claves.crear(r.claves, nombre, permiso)
-
-
-def test_claves_nueva_imprime_la_clave_una_vez(tmp_path, monkeypatch, capsys):
-    import re
-    from cassette_fm import claves
-    r = _claves_tmp(monkeypatch, tmp_path, nube=True)
-    assert main(["claves", "nueva", "Mamá"]) == 0
-    salida = capsys.readouterr().out
-    clave = re.search(r"[0-9a-z]{4}(?:-[0-9a-z]{4}){3}", salida).group(0)
-    assert "no se vuelve a mostrar" in salida and "escucha" in salida
-    assert claves.leer(r.claves)[0]["huella"] == claves.huella(clave)
-    assert main(["claves"]) == 0
-    assert clave not in capsys.readouterr().out
-
-
-def test_claves_nueva_completa(tmp_path, monkeypatch, capsys):
-    from cassette_fm import claves
-    r = _claves_tmp(monkeypatch, tmp_path)
-    assert main(["claves", "nueva", "Papá", "--completa"]) == 0
-    assert claves.leer(r.claves)[0]["permiso"] == "completa"
-    with pytest.raises(SystemExit) as e:
-        main(["claves", "nueva", "X", "--escucha", "--completa"])
-    assert e.value.code == 2
-
-
-def test_claves_nueva_repetida_sale_con_1(tmp_path, monkeypatch, capsys):
-    r = _claves_tmp(monkeypatch, tmp_path)
-    _crear_clave(r)
-    antes = r.claves.read_text()
-    assert main(["claves", "nueva", "mamá"]) == 1
-    assert "ya hay una clave" in capsys.readouterr().err and r.claves.read_text() == antes
-
-
-def test_claves_lista_vacia_recuerda_la_maestra(tmp_path, monkeypatch, capsys):
-    _claves_tmp(monkeypatch, tmp_path)
-    assert main(["claves"]) == 0
-    assert "MASTER_PASSWORD" in capsys.readouterr().out
-
-
-def test_claves_lista_muestra_nombre_permiso_y_fecha(tmp_path, monkeypatch, capsys):
-    r = _claves_tmp(monkeypatch, tmp_path)
-    _, reg = _crear_clave(r)
-    assert main(["claves"]) == 0
-    salida = capsys.readouterr().out
-    assert "Mamá" in salida and "escucha" in salida and reg["creada"][:10] in salida
-    assert reg["huella"] not in salida and reg["id"] not in salida
-
-
-def test_claves_borrar_con_si(tmp_path, monkeypatch, capsys):
-    from cassette_fm import claves
-    r = _claves_tmp(monkeypatch, tmp_path)
-    _crear_clave(r)
-    assert main(["claves", "borrar", "mamá", "--si"]) == 0
-    assert claves.leer(r.claves) == []
-
-
-def test_claves_borrar_sin_terminal_exige_si(tmp_path, monkeypatch, capsys):
-    from cassette_fm import claves
-    r = _claves_tmp(monkeypatch, tmp_path)
-    _crear_clave(r)
-    monkeypatch.setattr("sys.stdin", SimpleNamespace(isatty=lambda: False))
-    assert main(["claves", "borrar", "Mamá"]) == 1
-    assert "--si" in capsys.readouterr().err and len(claves.leer(r.claves)) == 1
-
-
-def test_claves_borrar_pregunta_y_responde_no(tmp_path, monkeypatch, capsys):
-    from cassette_fm import claves
-    r = _claves_tmp(monkeypatch, tmp_path)
-    _crear_clave(r)
+def test_cuenta_borrar_pregunta_y_responde_no(tmp_path, monkeypatch, capsys):
+    r = _rutas_lan(tmp_path, monkeypatch)
+    _escribir_cuenta(r)
+    llamadas = _cuenta_falsa(monkeypatch)
     monkeypatch.setattr("sys.stdin", SimpleNamespace(isatty=lambda: True))
-    monkeypatch.setattr("builtins.input", lambda _: "n")
-    assert main(["claves", "borrar", "Mamá"]) == 1
-    assert len(claves.leer(r.claves)) == 1
-    monkeypatch.setattr("builtins.input", lambda _: "s")
-    assert main(["claves", "borrar", "Mamá"]) == 0
-    assert claves.leer(r.claves) == []
+    monkeypatch.setattr("builtins.input", lambda prompt="": "n")
+    assert main(["cuenta", "--borrar"]) == 1
+    assert llamadas == []
+    monkeypatch.setattr("builtins.input", lambda prompt="": "s")
+    assert main(["cuenta", "--borrar"]) == 0
+    assert [n for n, *_ in llamadas] == ["borrar"]
 
 
-def test_claves_borrar_inexistente(tmp_path, monkeypatch, capsys):
-    _claves_tmp(monkeypatch, tmp_path)
-    assert main(["claves", "borrar", "Nadie", "--si"]) == 1
-    assert "no hay ninguna clave" in capsys.readouterr().err
+def test_cuenta_borrar_sin_terminal_exige_si(tmp_path, monkeypatch, capsys):
+    r = _rutas_lan(tmp_path, monkeypatch)
+    _escribir_cuenta(r)
+    llamadas = _cuenta_falsa(monkeypatch)
+    monkeypatch.setattr("sys.stdin", SimpleNamespace(isatty=lambda: False))
+    assert main(["cuenta", "--borrar"]) == 1
+    assert "--si" in capsys.readouterr().err and llamadas == []
+    assert main(["cuenta", "--borrar", "--si"]) == 0
 
 
-def test_claves_avisa_si_la_nube_esta_apagada(tmp_path, monkeypatch, capsys):
-    _claves_tmp(monkeypatch, tmp_path, nube=False)
-    assert main(["claves", "nueva", "Mamá"]) == 0
-    assert "[nube]" in capsys.readouterr().out
+def test_admin_listar_usa_getpass_y_no_muestra_la_clave(tmp_path, monkeypatch, capsys):
+    import getpass
+    _rutas_lan(tmp_path, monkeypatch)
+    llamadas = _cuenta_falsa(monkeypatch)
+    monkeypatch.delenv("CASSETTE_ADMIN", raising=False)
+    monkeypatch.setattr(getpass, "getpass", lambda prompt="": "clave-admin")
+    assert main(["admin", "radio.example.com", "listar"]) == 0
+    assert llamadas[0][1][:2] == ("radio.example.com", "clave-admin")
+    salida = capsys.readouterr()
+    assert "mati" in salida.out and "notebook" in salida.out and "clave-admin" not in salida.out + salida.err
 
 
-def test_claves_archivo_roto_sale_con_1(tmp_path, monkeypatch, capsys):
-    r = _claves_tmp(monkeypatch, tmp_path)
-    r.claves.write_text("{roto")
-    assert main(["claves"]) == 1
-    assert "JSON roto" in capsys.readouterr().err
+def test_admin_clave_por_variable_de_entorno(tmp_path, monkeypatch):
+    import getpass
+    _rutas_lan(tmp_path, monkeypatch)
+    llamadas = _cuenta_falsa(monkeypatch)
+    monkeypatch.setenv("CASSETTE_ADMIN", "clave-del-entorno")
+    monkeypatch.setattr(getpass, "getpass", lambda prompt="": pytest.fail("no tenía que preguntar"))
+    assert main(["admin", "https://radio.example.com", "borrar", "mati"]) == 0
+    assert llamadas[0][0] == "admin_borrar" and llamadas[0][1][1:3] == ("clave-del-entorno", "mati")
+
+
+def test_admin_link_muestra_el_link(tmp_path, monkeypatch, capsys):
+    _rutas_lan(tmp_path, monkeypatch)
+    _cuenta_falsa(monkeypatch)
+    monkeypatch.setenv("CASSETTE_ADMIN", "clave")
+    assert main(["admin", "https://radio.example.com", "link", "mati"]) == 0
+    assert "https://radio.example.com/asociar/ttt" in capsys.readouterr().out
+
+
+def test_admin_borrar_y_link_piden_usuario(tmp_path, monkeypatch):
+    _rutas_lan(tmp_path, monkeypatch)
+    with pytest.raises(SystemExit):
+        main(["admin", "https://radio.example.com", "borrar"])
+
+
+@pytest.mark.parametrize("comando", ["nube", "claves"])
+def test_comandos_viejos_no_existen(comando):
+    with pytest.raises(SystemExit) as e:
+        main([comando])
+    assert e.value.code == 2
 
 
 # --- radio por oyentes: sin `off`, con `stop` y `start`, `on` que levanta el servicio ---

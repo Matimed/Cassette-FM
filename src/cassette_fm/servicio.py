@@ -11,7 +11,7 @@ from cassette_fm.cliente_dj import ClienteDJ
 from cassette_fm.config import Config, Rutas, cargar_estado, guardar_estado
 from cassette_fm.emisoras import Catalogo
 from cassette_fm.intervenciones import RegistroIntervenciones
-from cassette_fm import claves, lan_acceso, recuperacion
+from cassette_fm import lan_acceso, recuperacion
 from cassette_fm.lan_server import crear_servidor_lan
 from cassette_fm.lan_stream import FUENTE_ESTATICA, FUENTE_MONITOR, Difusor, Difusores
 from cassette_fm.locutor import Locutor
@@ -132,68 +132,6 @@ def iniciar_lan(config: Config, rutas: Rutas, radio, router, difusores: Difusore
     return cerrar
 
 
-def iniciar_nube(config: Config, rutas: Rutas, radio, router, difusores, crear_puente=None,
-                 intervalo_revision: float = 1.0) -> tuple[Callable[[], None], Callable[[], dict]] | None:
-    """Conecta con el relay de la nube (`[nube] activo`). Devuelve (cerrar, info), o None si no corresponde (apagado
-    o sin bus de audio). Una clave regenerada con `cassette nube regenerar` rige sin reiniciar."""
-    nube = config.nube
-    if not nube.activo:
-        return None
-    if router is None or difusores is None:
-        _log.error("[nube] necesita el bus de audio: el puente a la nube no arranca (poné `bus_audio = true`)")
-        return None
-    if crear_puente is None:
-        from cassette_fm.puente_nube import PuenteNube
-        crear_puente = PuenteNube
-    lan_acceso.leer_o_crear_token(rutas.nube_token)          # crea el archivo si falta
-    puente: list = []
-    token = lan_acceso.TokenVivo(rutas.nube_token, al_cambiar=lambda: puente[0].reconectar() if puente else None)
-    token()
-    puente.append(crear_puente(radio, difusores, nube.url, token))
-    estado_claves = {"mandada": None, "roto": False}
-
-    def sincronizar_claves() -> None:
-        """Pasa al puente la lista de `claves.json` cuando cambia; con el archivo roto rige la última buena."""
-        try:
-            lista = claves.para_relay(claves.leer(rutas.claves))
-        except claves.ErrorClaves as e:
-            if not estado_claves["roto"]:
-                _log.error("claves.json no se puede leer: %s; sigue rigiendo la última lista", e)
-                estado_claves["roto"] = True
-            if estado_claves["mandada"] is None:       # nunca hubo una buena: vacía (solo la maestra entra)
-                estado_claves["mandada"] = []
-                puente[0].poner_claves([])
-            return
-        estado_claves["roto"] = False
-        if lista != estado_claves["mandada"]:
-            estado_claves["mandada"] = lista
-            puente[0].poner_claves(lista)
-
-    sincronizar_claves()                      # antes de iniciar: sale con el primer hola
-    puente[0].iniciar()
-    parar = threading.Event()
-
-    def revisar():
-        while not parar.wait(intervalo_revision):
-            try:
-                token()                       # una clave regenerada reconecta en un segundo
-                sincronizar_claves()          # claves nuevas o borradas rigen en un segundo
-            except Exception:
-                _log.exception("error al revisar la clave de la nube")
-
-    threading.Thread(target=revisar, daemon=True, name="nube-revision").start()
-
-    def cerrar() -> None:
-        parar.set()
-        puente[0].cerrar()
-
-    def info() -> dict:
-        datos = puente[0].info()
-        return {clave: datos[clave] for clave in ("conectado", "conectado_hace", "error", "subiendo")}
-
-    return cerrar, info
-
-
 def preparar_recuperacion(radio, rutas: Rutas, soloist) -> threading.Thread | None:
     """El último recurso de la radio cuando una emisora no logra sonar (reiniciar el servicio en vez de apagarse) y, si este
     arranque es el de ese reinicio, el hilo que retoma la emisora en cuanto Soloist se conecta."""
@@ -280,8 +218,8 @@ def servir(config: Config, rutas: Rutas, avisar: Callable[[str, str], None] | No
         planificador.iniciar()
         _log.info("planificador del DJ activo (servicio en %s)", config.dj.url)
     difusores = None
-    if router is not None and (config.lan.activo or config.nube.activo):
-        # un codificador por calidad, compartido por la LAN y la nube
+    if router is not None and config.lan.activo:
+        # un codificador por calidad (la LAN lo comparte entre sus oyentes)
         difusores = Difusores(lambda: FUENTE_MONITOR if radio.encendida else FUENTE_ESTATICA,
                               max_oyentes=config.lan.max_oyentes, al_conectarse=radio.despertar_para_red)
     radio.oyentes_red = difusores.total_oyentes if difusores is not None else (lambda: 0)
@@ -290,11 +228,6 @@ def servir(config: Config, rutas: Rutas, avisar: Callable[[str, str], None] | No
     except Exception:
         _log.exception("la radio por la red no arrancó; la radio local sigue andando")
         cerrar_lan = None
-    try:
-        nube = iniciar_nube(config, rutas, radio, router, difusores)
-    except Exception:
-        _log.exception("el puente a la nube no arrancó; la radio local sigue andando")
-        nube = None
     parar_difusores = threading.Event()
     if difusores is not None:
         def revisar_difusores():
@@ -310,16 +243,15 @@ def servir(config: Config, rutas: Rutas, avisar: Callable[[str, str], None] | No
         vigilante = Vigilante(radio, config.segundos_hasta_dormir)
         vigilante.iniciar()
         _log.info("la radio se duerme sola tras %g s sin oyentes", config.segundos_hasta_dormir)
-    servidor = crear_servidor(radio, "127.0.0.1", config.puerto, emisoras=rutas.emisoras,
-                              extra_estado=(lambda: {"nube": nube[1]()}) if nube is not None else None)
+    servidor = crear_servidor(radio, "127.0.0.1", config.puerto, emisoras=rutas.emisoras)
     hilo = threading.Thread(target=lambda: servidor.serve_forever(poll_interval=0.05), daemon=True)
     hilo.start()
     _log.info("escuchando en 127.0.0.1:%d", servidor.server_address[1])
     try:
         parar.wait()
     finally:
-        pasos = [paso for paso in (nube[0] if nube is not None else None, cerrar_lan) if paso is not None]
-        if difusores is not None:               # después de la nube y la LAN, que son sus oyentes
+        pasos = [cerrar_lan] if cerrar_lan is not None else []
+        if difusores is not None:               # después de la LAN, que es su oyente
             pasos.append(lambda: (parar_difusores.set(), difusores.cerrar()))
         pasos += [servidor.shutdown, servidor.server_close, mpris.cerrar]
         if vigilante is not None:

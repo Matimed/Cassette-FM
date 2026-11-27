@@ -1,10 +1,12 @@
 import argparse
+import getpass
 import http.client
 import dataclasses
 import json
 import logging
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -166,22 +168,26 @@ def _armar_parser() -> argparse.ArgumentParser:
     voces.add_argument("--json", action="store_true", help="en JSON (para el applet)")
     lan = sub.add_parser("lan", help="la radio por la red: dirección y clave para otra PC (o `regenerar` la clave)")
     lan.add_argument("accion", nargs="?", choices=["regenerar"])
-    nube = sub.add_parser("nube", help="el puente a un relay en la nube: estado de la conexión y clave para el relay "
-                                       "(o `regenerar` la clave)")
-    nube.add_argument("accion", nargs="?", choices=["regenerar"])
-    claves = sub.add_parser("claves", help="las claves para escuchar la radio desde el relay en la nube: sin "
-                                           "argumentos las lista; `nueva` y `borrar` las administran")
-    claves_sub = claves.add_subparsers(dest="accion")
-    nueva_clave = claves_sub.add_parser("nueva", help="crea una clave (se muestra una sola vez)")
-    nueva_clave.add_argument("nombre", help="para quién es (entre comillas si tiene espacios)")
-    permiso = nueva_clave.add_mutually_exclusive_group()
-    permiso.add_argument("--escucha", action="store_const", const="escucha", dest="permiso",
-                         help="solo escuchar (por defecto)")
-    permiso.add_argument("--completa", action="store_const", const="completa", dest="permiso",
-                         help="escuchar y cambiar de emisora")
-    borrar_clave = claves_sub.add_parser("borrar", help="borra una clave: quien la usaba queda afuera")
-    borrar_clave.add_argument("nombre", help="el nombre de la clave (sin importar mayúsculas)")
-    borrar_clave.add_argument("--si", action="store_true", help="no preguntar")
+    registrar = sub.add_parser("registrar", help="registra esta PC en el sitio central: una cuenta nueva (pide el "
+                                                 "código del grupo) o, con --link, una que ya existe")
+    registrar.add_argument("sitio", nargs="?", help="el sitio, p. ej. radio.ejemplo.com (https)")
+    registrar.add_argument("--link", help="el link de la web para sumar esta PC a una cuenta que ya existe "
+                                          "(https://sitio/asociar/…)")
+    registrar.add_argument("--usuario", help="el nombre de usuario de la cuenta nueva (3 a 32 letras minúsculas, "
+                                             "números o guiones)")
+    registrar.add_argument("--nombre", help="tu nombre, el que se ve en la web")
+    registrar.add_argument("--pc", help="cómo se llama esta PC en el sitio (por defecto, el hostname)")
+    sub.add_parser("web", help="te da el link para entrar a la web del sitio (y su QR si está qrencode)")
+    cuenta = sub.add_parser("cuenta", parents=[comun], help="la cuenta de esta PC: sitio, usuario, PCs y el puente")
+    cuenta.add_argument("--cerrar-sesiones", action="store_true", help="cierra todas las sesiones de la web")
+    cuenta.add_argument("--borrar", action="store_true",
+                        help="borra la cuenta del sitio, con todo lo que publicó (pregunta antes)")
+    cuenta.add_argument("--si", action="store_true", help="con --borrar, no preguntar")
+    admin = sub.add_parser("admin", help="administra las cuentas de un sitio (la clave en CASSETTE_ADMIN o por "
+                                         "pregunta, sin eco)")
+    admin.add_argument("sitio")
+    admin.add_argument("accion", choices=["listar", "borrar", "link"])
+    admin.add_argument("usuario", nargs="?", help="la cuenta (para borrar y link)")
     spotify = sub.add_parser("spotify", help="Spotify como fuente de emisoras: sesión y estado")
     spotify_sub = spotify.add_subparsers(dest="accion", required=True)
     spotify_sub.add_parser("login", help="abre el navegador para darle permiso a cassette-fm en tu cuenta")
@@ -334,46 +340,156 @@ def _lan(args, cfg, rutas) -> int:
     return 0
 
 
-def _claves(args, cfg, rutas) -> int:
-    """Crea, borra y lista las claves del relay (`claves.json`); el servicio se las pasa al relay solo."""
-    from cassette_fm import claves
+def _preguntar(texto: str) -> str:
     try:
-        if args.accion == "nueva":
-            clave, registro = claves.crear(rutas.claves, args.nombre, args.permiso or "escucha")
-            queda = ("escuchar y cambiar de emisora" if registro["permiso"] == "completa" else "solo escuchar")
-            print(f"Clave para {registro['nombre']} ({registro['permiso']}: {queda}):")
-            print(f"    {clave}")
-            print("Anotala ahora: no se vuelve a mostrar (solo se guarda su huella).")
-            if not cfg.nube.activo:
-                print("El puente a la nube está apagado: las claves rigen cuando actives [nube] en config.toml.")
-        elif args.accion == "borrar":
-            registro = next((r for r in claves.leer(rutas.claves)
-                             if r["nombre"].strip().casefold() == args.nombre.strip().casefold()), None)
-            if registro is None:
-                raise claves.ErrorClaves(f"no hay ninguna clave con el nombre «{args.nombre.strip()}»")
-            if not args.si:
-                if not sys.stdin.isatty():
-                    print(f"para borrar la clave de «{registro['nombre']}» sin preguntar, agregá --si",
-                          file=sys.stderr)
-                    return 1
-                try:
-                    respuesta = input(f"¿Borro la clave de «{registro['nombre']}» ({registro['permiso']})? "
-                                      f"Quien la use queda afuera. (s/N) ")
-                except EOFError:
-                    respuesta = ""
-                if respuesta.strip().casefold() not in _SI:
-                    print("No se borró nada.")
-                    return 1
-            claves.borrar(rutas.claves, registro["nombre"])
-            print(f"✗ {registro['nombre']} · la clave ya no sirve")
+        return input(texto).strip()
+    except EOFError:
+        return ""
+
+
+def _confirmar(pregunta: str, si: bool, sin_preguntar: str) -> bool:
+    """Una acción destructiva: pregunta (s/N), salvo con --si; sin terminal exige --si."""
+    if si:
+        return True
+    if not sys.stdin.isatty():
+        print(sin_preguntar, file=sys.stderr)
+        return False
+    if _preguntar(pregunta + " (s/N) ").casefold() not in _SI:
+        print("No se borró nada.")
+        return False
+    return True
+
+
+def _tiene_emisoras_de_spotify(rutas) -> bool:
+    from cassette_fm import emisora_nueva
+    try:
+        emisoras = emisora_nueva.leer_crudo(rutas.emisoras) if rutas.emisoras.exists() else []
+    except config.ErrorConfig:
+        return False
+    return any(isinstance(e.get("fuente"), dict) and "spotify" in e["fuente"] for e in emisoras)
+
+
+def _registrar(args, rutas) -> int:
+    from cassette_fm import cuenta
+    try:
+        if cuenta.leer(rutas) is not None:
+            raise cuenta.ErrorCuenta("esta PC ya tiene una cuenta: para registrarla de nuevo, primero "
+                                     "`cassette cuenta --borrar`")
+        nombre_pc = args.pc or socket.gethostname()
+        if args.link:
+            c = cuenta.asociar(args.link, nombre_pc, rutas)
+        elif args.sitio:
+            usuario = (args.usuario or _preguntar("Usuario para la cuenta (letras minúsculas, números o guiones): ")).lower()
+            if not usuario:
+                raise cuenta.ErrorCuenta("hace falta un usuario")
+            nombre = args.nombre or _preguntar(f"Tu nombre, el que se ve en la web [{usuario}]: ") or usuario
+            codigo = getpass.getpass("Código del grupo: ")
+            c = cuenta.registrar(args.sitio, codigo, usuario, nombre, nombre_pc, rutas)
         else:
-            lista = claves.leer(rutas.claves)
+            raise cuenta.ErrorCuenta("decime el sitio (`cassette registrar radio.ejemplo.com`) o el link de la web "
+                                     "(`cassette registrar --link https://…/asociar/…`)")
+    except cuenta.ErrorCuenta as e:
+        print(e, file=sys.stderr)
+        return 1
+    print(f"✓ Esta PC quedó en la cuenta «{c.usuario}» de {c.sitio}.")
+    if c.publica:
+        print("Publica las emisoras de Spotify de la cuenta.")
+    elif _tiene_emisoras_de_spotify(rutas):
+        print("Ojo: esta PC queda como receptor: sus emisoras no se publican (las publica otra PC de la cuenta).")
+    print("Para entrar a la web: `cassette web`.")
+    return 0
+
+
+def _web(rutas) -> int:
+    from cassette_fm import cuenta
+    try:
+        url = cuenta.pedir_link_web(rutas)
+    except cuenta.ErrorCuenta as e:
+        print(e, file=sys.stderr)
+        return 1
+    print("Abrí este link para entrar a la web (sirve una sola vez y vence en 10 minutos):")
+    print(f"    {url}")
+    if shutil.which("qrencode"):
+        subprocess.run(["qrencode", "-t", "ANSIUTF8", url], check=False)
+    return 0
+
+
+def _estado_del_puente(puerto: int) -> str:
+    try:
+        sitio = _llamar(puerto, "GET", "/estado").get("sitio")
+    except _ServicioCaido:
+        return "? (la radio no está corriendo)"
+    except _ErrorCli as e:
+        return f"? ({e})"
+    if sitio is None:
+        return "el servicio corre sin el puente (reinicialo para que se conecte)"
+    if sitio.get("conectado"):
+        return "conectado"
+    return "sin conexión con el sitio (se reintenta solo)" + (f": {sitio['error']}" if sitio.get("error") else "")
+
+
+def _cuenta(args, rutas, puerto: int) -> int:
+    from cassette_fm import cuenta
+    try:
+        if args.cerrar_sesiones:
+            cuenta.cerrar_sesiones(rutas)
+            print("Se cerraron todas las sesiones de la web; para volver a entrar, `cassette web`.")
+            return 0
+        if args.borrar:
+            local = cuenta.leer(rutas)
+            if local is None:
+                raise cuenta.ErrorCuenta("esta PC no tiene cuenta")
+            if not _confirmar(f"¿Borro la cuenta «{local[0].usuario}» del sitio, con todo lo que publicó? "
+                              f"Se corta la web y todas sus PCs.", args.si,
+                              "para borrar la cuenta sin preguntar, agregá --si"):
+                return 1
+            cuenta.borrar(rutas)
+            print(f"✗ La cuenta «{local[0].usuario}» ya no existe.")
+            return 0
+        local = cuenta.leer(rutas)
+        if local is None:
+            raise cuenta.ErrorCuenta("esta PC no tiene cuenta: registrala con `cassette registrar SITIO` o con "
+                                     "`cassette registrar --link LINK`")
+        c = local[0]
+        print(f"Sitio:     {c.sitio}")
+        print(f"Usuario:   {c.usuario}")
+        try:
+            datos = cuenta.datos(rutas)
+        except cuenta.ErrorCuenta as e:
+            print(f"PCs:       ? ({e})")
+        else:
+            propia = datos.get("pc")
+            print(f"PCs:       {len(datos.get('pcs', []))}")
+            for p in datos.get("pcs", []):
+                print(f"  {p['nombre']}{' (esta)' if p['id'] == propia else ''} · "
+                      f"{'publica' if p['publica'] else 'receptor'}")
+        print(f"Puente:    {_estado_del_puente(puerto)}")
+    except cuenta.ErrorCuenta as e:
+        print(e, file=sys.stderr)
+        return 1
+    return 0
+
+
+def _admin(args, parser) -> int:
+    from cassette_fm import cuenta
+    if args.accion != "listar" and not args.usuario:
+        parser.error(f"`admin {args.accion}` necesita el usuario de la cuenta")
+    clave = os.environ.get("CASSETTE_ADMIN") or getpass.getpass("Clave de administración: ")
+    try:
+        if args.accion == "listar":
+            lista = cuenta.admin_listar(args.sitio, clave)
             if not lista:
-                print("No hay claves. Creá una con `cassette claves nueva NOMBRE`; "
-                      "la maestra (MASTER_PASSWORD del relay) siempre funciona.")
-            for r in lista:
-                print(f"{r['nombre']:<24} {r['permiso']:<9} {r['creada'][:10]}")
-    except claves.ErrorClaves as e:
+                print("No hay cuentas.")
+            for c in lista:
+                pcs = ", ".join(f"{p['nombre']}{' (publica)' if p['publica'] else ''}" for p in c["pcs"]) or "sin PCs"
+                print(f"{c['usuario']:<24} {c['nombre']:<24} {pcs}")
+        elif args.accion == "borrar":
+            cuenta.admin_borrar(args.sitio, clave, args.usuario)
+            print(f"✗ La cuenta «{args.usuario}» ya no existe.")
+        else:
+            print("Link para asociar una PC nueva (sirve una sola vez; en esa PC: `cassette registrar --link …`):")
+            print(f"    {cuenta.admin_link(args.sitio, clave, args.usuario)}")
+    except cuenta.ErrorCuenta as e:
         print(e, file=sys.stderr)
         return 1
     return 0
@@ -385,39 +501,6 @@ def _duracion(segundos: float) -> str:
     if segundos < 3600:
         return f"{int(segundos // 60)} min"
     return f"{int(segundos // 3600)} h {int(segundos % 3600 // 60)} min"
-
-
-def _nube(args, cfg, rutas) -> int:
-    from cassette_fm import lan_acceso
-    token = (lan_acceso.regenerar_token(rutas.nube_token) if args.accion == "regenerar"
-             else lan_acceso.leer_o_crear_token(rutas.nube_token))
-    if args.accion == "regenerar":
-        print("Clave nueva: el puente se reconecta con ella enseguida. Cargala también en el relay (la vieja ya no "
-              "sirve).")
-    if not cfg.nube.activo:
-        print("El puente a la nube está apagado: poné `activo = true` y `url = \"wss://…\"` (la del relay) en la "
-              "sección [nube] de config.toml y reiniciá el servicio.")
-    else:
-        print(f"Relay:     {cfg.nube.url}")
-        try:
-            nube = _llamar(cfg.puerto, "GET", "/estado").get("nube")
-        except (_ServicioCaido, _ErrorCli) as e:
-            print(f"Conexión:  ? ({e})")
-        else:
-            if nube is None:
-                print("Conexión:  el servicio corre sin el puente (reinicialo para que tome la config)")
-            elif nube.get("conectado"):
-                subiendo = ", ".join(str(k) for k in nube.get("subiendo") or [])
-                hace = nube.get("conectado_hace")
-                desde = f" hace {_duracion(hace)}" if hace is not None else ""
-                print(f"Conexión:  conectado{desde} · subiendo: "
-                      f"{subiendo + ' kbps' if subiendo else 'nada (sin oyentes)'}")
-            else:
-                print("Conexión:  sin conexión con el relay (se reintenta solo; mirá journalctl --user -u cassette-fm)")
-                if nube.get("error"):
-                    print(f"Último error: {nube['error']}")
-    print(f"Clave:     {token}")
-    return 0
 
 
 def _spotify(args, cfg, rutas) -> int:
@@ -700,19 +783,26 @@ def main(argv: list[str] | None = None) -> int:
     if args.comando == "applet":
         return _instalar_applet()
     rutas = config.rutas()
+    # los comandos de la cuenta andan aunque config.toml todavía tenga la sección [nube] vieja (que pide registrar la PC)
+    if args.comando == "registrar":
+        return _registrar(args, rutas)
+    if args.comando == "web":
+        return _web(rutas)
+    if args.comando == "admin":
+        return _admin(args, parser)
     try:
         cfg = config.cargar_config(rutas.config)
     except config.ErrorConfig as e:
-        print(e, file=sys.stderr)
-        return 1
+        if args.comando != "cuenta":
+            print(e, file=sys.stderr)
+            return 1
+        cfg = config.Config()
+    if args.comando == "cuenta":
+        return _cuenta(args, rutas, getattr(args, "puerto", cfg.puerto))
     if args.comando == "spotify":
         return _spotify(args, cfg, rutas)
     if args.comando == "lan":
         return _lan(args, cfg, rutas)
-    if args.comando == "nube":
-        return _nube(args, cfg, rutas)
-    if args.comando == "claves":
-        return _claves(args, cfg, rutas)
     if args.comando == "serve":
         from cassette_fm import servicio
         logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
