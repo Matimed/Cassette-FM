@@ -8,9 +8,11 @@ import time
 import urllib.parse
 
 import pytest
+from websockets.exceptions import ConnectionClosed, InvalidHandshake
 
-from ayudas_relay import (ADMIN, AJUSTES_RAPIDOS, CADENAS, CODIGO, CUENTAS, RECEPTORES, TRAFICO, RelayEnHilo, bearer,
-                          casa, cookie_de, entrar, esperar, pc_en_linea, recibir_tipo, registrar)
+from ayudas_relay import (ADMIN, AJUSTES_RAPIDOS, CADENAS, CODIGO, CUENTAS, RECEPTORES, TRAFICO, RelayEnHilo,
+                          abrir_link, bearer, casa, cookie_de, entrar, esperar, link_web, pc_en_linea, recibir_tipo,
+                          registrar)
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x01" * 50
 ADMIN_BEARER = bearer(ADMIN)
@@ -37,6 +39,36 @@ def _contestar(ws, tipo, ok=True, error=None):
     t.start()
     hilo.hilo = t
     return hilo
+
+
+def _se_corta(ws, timeout=2.0):
+    """True si el sitio cierra el WebSocket dentro del plazo (lo que llegue antes, como una demanda, se descarta)."""
+    fin = time.monotonic() + timeout
+    try:
+        while time.monotonic() < fin:
+            ws.recv(timeout=max(0.01, fin - time.monotonic()))
+    except ConnectionClosed:
+        return True
+    except TimeoutError:
+        pass
+    return False
+
+
+def _leer_hasta_el_corte(r, plazo=2.0):
+    """Lee la respuesta de `/api/escuchar` hasta que el sitio la corta; falla si tarda más que `plazo` (con
+    `sin_audio` de 10 s, el corte por falta de audio no llega antes)."""
+    inicio = time.monotonic()
+    datos = r.read()
+    assert time.monotonic() - inicio < plazo, "el oyente no se cortó"
+    return datos
+
+
+@pytest.fixture
+def relay_paciente():
+    """Con 10 s de tolerancia sin audio: que el oyente se corte por lo que se prueba, no por falta de audio."""
+    r = RelayEnHilo(**{**AJUSTES_RAPIDOS, "sin_audio": 10.0})
+    yield r
+    r.cerrar()
 
 
 def _link_pc(relay, sesion):
@@ -129,47 +161,94 @@ def test_entrar_por_link_pone_la_sesion(relay, caplog):
                                                                         "X-Forwarded-Proto": "https"})
     url = json.loads(cuerpo)["url"]
     assert status == 200 and url.startswith("https://sitio.example/entrar/")
-    ruta = urllib.parse.urlsplit(url).path
-    status, headers, _ = relay.pedir("GET", ruta, headers={"X-Forwarded-Proto": "https"})
+    token_link = urllib.parse.urlsplit(url).path.rsplit("/", 1)[1]
+    # la página: un botón que manda el link por POST, sin decir de quién es
+    status, headers, pagina = relay.pedir("GET", f"/entrar/{token_link}")
+    assert status == 200 and headers["Content-Type"].startswith("text/html")
+    assert headers["Cache-Control"] == "no-store" and headers["Referrer-Policy"] == "no-referrer"
+    assert "frame-ancestors 'none'" in headers["Content-Security-Policy"] and "Set-Cookie" not in headers
+    assert b'<form method="post" action="/entrar">' in pagina
+    assert f'<input type="hidden" name="link" value="{token_link}">'.encode() in pagina
+    assert b"<script" not in pagina and b"ana" not in pagina.lower() and b"Ana" not in pagina
+    # el botón
+    status, headers, _ = abrir_link(relay, token_link, {"X-Forwarded-Proto": "https"})
     assert status == 303 and headers["Location"] == "/"
+    assert headers["Cache-Control"] == "no-store" and headers["Referrer-Policy"] == "no-referrer"
     crudo = headers["Set-Cookie"]
     assert crudo.startswith("sesion=") and "HttpOnly" in crudo and "SameSite=Lax" in crudo
     assert "Max-Age=15552000" in crudo and "Path=/" in crudo and "Secure" in crudo
     sesion = {"Cookie": cookie_de(headers)}
     assert relay.pedir("GET", "/api/estado", headers=sesion)[0] == 200
     # el link es de un solo uso, y ni él ni el token de la PC quedan en el log
-    status, headers, _ = relay.pedir("GET", ruta)
-    assert (status, headers["Location"]) == (303, "/?entrar=vencido")
-    assert ruta.rsplit("/", 1)[1] not in caplog.text and token not in caplog.text
+    status, headers, _ = abrir_link(relay, token_link)
+    assert (status, headers["Location"]) == (303, "/?entrar=vencido") and "Set-Cookie" not in headers
+    assert token_link not in caplog.text and token not in caplog.text
+
+
+def test_la_vista_previa_no_gasta_el_link(relay):
+    """Las apps de mensajería abren el link para armar la vista previa: ese GET no puede gastarlo ni entrar."""
+    token_link = link_web(relay, registrar(relay, "ana"))
+    for _ in range(3):
+        status, headers, _ = relay.pedir("GET", f"/entrar/{token_link}")
+        assert status == 200 and "Set-Cookie" not in headers
+    for _ in range(10):                                   # abrir links inventados tampoco cuenta como intento
+        assert relay.pedir("GET", "/entrar/inventado")[0] == 200
+    status, headers, _ = abrir_link(relay, token_link)
+    assert (status, headers["Location"]) == (303, "/") and cookie_de(headers).startswith("sesion=")
+
+
+def test_pagina_de_entrar_escapa_el_link(relay):
+    status, _, pagina = relay.pedir("GET", "/entrar/" + urllib.parse.quote('"><script>alert(1)</script>', safe=""))
+    assert status == 200 and b"<script" not in pagina and b"&quot;&gt;&lt;script&gt;" in pagina
+
+
+def test_entrar_desde_otro_sitio_403_sin_gastar_el_link(relay):
+    """Un formulario de otro sitio no puede meter al navegador en una cuenta ajena."""
+    token_link = link_web(relay, registrar(relay, "ana"))
+    for origen in ("https://malo.example", "null"):
+        status, headers, _ = abrir_link(relay, token_link, {"Origin": origen})
+        assert status == 403 and "Set-Cookie" not in headers
+    status, headers, _ = abrir_link(relay, token_link, {"Origin": f"http://127.0.0.1:{relay.puerto}"})
+    assert (status, headers["Location"]) == (303, "/")
+
+
+def test_entrar_exige_formulario_chico(relay):
+    token_link = link_web(relay, registrar(relay, "ana"))
+    assert relay.pedir("POST", "/entrar", {"link": token_link})[0] == 415
+    grande = urllib.parse.urlencode({"link": token_link, "relleno": "x" * 5000}).encode()
+    assert relay.pedir("POST", "/entrar", grande, {"Content-Type": "application/x-www-form-urlencoded"})[0] == 413
+    muchos = b"&".join(b"c%d=1" % i for i in range(50))
+    assert relay.pedir("POST", "/entrar", muchos, {"Content-Type": "application/x-www-form-urlencoded"})[0] == 400
+    status, headers, _ = abrir_link(relay, token_link)               # el link sigue sirviendo
+    assert (status, headers["Location"]) == (303, "/")
 
 
 def test_cookie_sin_https_no_es_secure(relay):
-    token = registrar(relay, "ana")
-    ruta = urllib.parse.urlsplit(_json(relay.pedir("POST", "/casa/link-web", headers=bearer(token)))["url"]).path
-    assert "Secure" not in relay.pedir("GET", ruta)[1]["Set-Cookie"]
+    token_link = link_web(relay, registrar(relay, "ana"))
+    assert "Secure" not in abrir_link(relay, token_link)[1]["Set-Cookie"]
 
 
 def test_link_vencido_redirige_con_aviso(relay):
-    token = registrar(relay, "ana")
-    ruta = urllib.parse.urlsplit(_json(relay.pedir("POST", "/casa/link-web", headers=bearer(token)))["url"]).path
+    token_link = link_web(relay, registrar(relay, "ana"))
     cuentas = relay.app[CUENTAS]
     reloj = cuentas._reloj
     cuentas._reloj = lambda: reloj() + 601            # pasaron los 10 minutos
     try:
-        status, headers, _ = relay.pedir("GET", ruta)
+        status, headers, _ = abrir_link(relay, token_link)
     finally:
         cuentas._reloj = reloj
     assert (status, headers["Location"]) == (303, "/?entrar=vencido") and "Set-Cookie" not in headers
-    status, headers, _ = relay.pedir("GET", "/entrar/inventado")
+    status, headers, _ = abrir_link(relay, "inventado")
+    assert (status, headers["Location"]) == (303, "/?entrar=vencido")
+    status, headers, _ = relay.pedir("POST", "/entrar", b"", {"Content-Type": "application/x-www-form-urlencoded"})
     assert (status, headers["Location"]) == (303, "/?entrar=vencido")
 
 
 def test_links_malos_bloquean_y_redirige_con_aviso(relay):
-    token = registrar(relay, "ana")
-    ruta = urllib.parse.urlsplit(_json(relay.pedir("POST", "/casa/link-web", headers=bearer(token)))["url"]).path
+    token_link = link_web(relay, registrar(relay, "ana"))
     for _ in range(5):
-        relay.pedir("GET", "/entrar/inventado")
-    status, headers, _ = relay.pedir("GET", ruta)      # el bueno tampoco entra mientras dura el bloqueo
+        abrir_link(relay, "inventado")
+    status, headers, _ = abrir_link(relay, token_link)     # el bueno tampoco entra mientras dura el bloqueo
     assert (status, headers["Location"]) == (303, "/?entrar=bloqueado") and "Set-Cookie" not in headers
 
 
@@ -316,7 +395,7 @@ def test_escuchar_suma_trafico(relay):
 @pytest.fixture
 def relay_chico():
     """Un sitio con 10 kB de tráfico por mes: el corte (95 %) llega a los 9500 bytes."""
-    r = RelayEnHilo(**{**AJUSTES_RAPIDOS, "limite_trafico": 10_000})
+    r = RelayEnHilo(**{**AJUSTES_RAPIDOS, "limite_trafico": 10_000, "sin_audio": 10.0})
     yield r
     r.cerrar()
 
@@ -329,7 +408,7 @@ def test_escuchar_corta_con_el_trafico_cortado(relay_chico):
     conexion, r = _escuchar(relay, sesion)
     audio = casa(relay, "/casa/audio?calidad=64", token)
     audio.send(b"z" * 9600)                           # se le sirve y con eso pasa el corte: el oyente se corta
-    assert r.read() == b"z" * 9600
+    assert _leer_hasta_el_corte(r) == b"z" * 9600
     conexion.close()
     e = _json(relay.pedir("GET", "/api/estado", headers=sesion))
     assert e["trafico"]["cortado"] is True and e["trafico"]["aviso"] is True
@@ -439,6 +518,18 @@ def test_sumar_pc_con_link_de_la_web(relay):
         "escritorio", "notebook"]
 
 
+def test_recuperar_la_cuenta_tras_desasociar_la_que_publica(relay):
+    """Se perdió la PC que publicaba: desde la web se la desasocia y la PC nueva que se suma pasa a publicar."""
+    token = registrar(relay, "ana", "vieja")
+    sesion = entrar(relay, token)
+    pc_vieja = relay.en_loop(lambda: relay.app[CUENTAS].pc_de_token(token)).id
+    assert relay.pedir("DELETE", f"/api/pcs/{pc_vieja}", headers=sesion)[0] == 204
+    r = _json(_asociar(relay, _link_pc(relay, sesion), "nueva"))
+    assert r["publica"] is True
+    assert _json(relay.pedir("GET", "/casa/cuenta", headers=bearer(r["token"])))["publica"] is True
+    assert _json(_asociar(relay, _link_pc(relay, sesion), "otra"))["publica"] is False
+
+
 def test_desasociar_pc_desde_la_web_la_corta(relay):
     token = registrar(relay, "ana", "escritorio")
     sesion = entrar(relay, token)
@@ -449,13 +540,13 @@ def test_desasociar_pc_desde_la_web_la_corta(relay):
     assert relay.pedir("DELETE", f"/api/pcs/{pc2}", headers=otra)[0] == 404      # no es de su cuenta
     assert relay.pedir("DELETE", "/api/pcs/abc", headers=sesion)[0] == 404
     assert relay.pedir("DELETE", f"/api/pcs/{pc2}", headers=sesion)[0] == 204
-    with pytest.raises(Exception):
-        recibir_tipo(ws2, "nada", timeout=2)
+    assert _se_corta(ws2)
     assert relay.pedir("GET", "/casa/cuenta", headers=bearer(token2))[0] == 401
     assert relay.pedir("GET", "/casa/cuenta", headers=bearer(token))[0] == 200
 
 
-def test_borrar_cuenta_corta_sus_pcs(relay):
+def test_borrar_cuenta_corta_sus_pcs(relay_paciente):
+    relay = relay_paciente
     token = registrar(relay, "ana")
     sesion = entrar(relay, token)
     ws = pc_en_linea(relay, token)
@@ -464,14 +555,13 @@ def test_borrar_cuenta_corta_sus_pcs(relay):
     conexion, r = _escuchar(relay, sesion)
     assert r.status == 200
     assert relay.pedir("DELETE", "/casa/cuenta", headers=bearer(token))[0] == 204
-    assert r.read() == b""                            # el oyente se corta en el acto
+    assert _leer_hasta_el_corte(r) == b""             # el oyente se corta en el acto
     conexion.close()
-    with pytest.raises(Exception):                    # el control también
-        recibir_tipo(ws, "nada", timeout=2)
+    assert _se_corta(ws)                              # el control también
     assert relay.pedir("GET", "/casa/cuenta", headers=bearer(token))[0] == 401
     assert relay.pedir("GET", "/api/estado", headers=sesion)[0] == 401
     assert relay.en_loop(lambda: relay.app[CADENAS].nombres_de(cuenta_id)) == []
-    with pytest.raises(Exception):                    # no puede volver a entrar
+    with pytest.raises(InvalidHandshake):             # no puede volver a entrar
         pc_en_linea(relay, token)
     # el usuario queda libre
     registrar(relay, "ana")
@@ -498,17 +588,24 @@ def test_admin_borra_y_emite_link(relay):
     assert relay.pedir("POST", "/admin/cuentas/nadie/link-pc", headers=ADMIN_BEARER)[0] == 404
     # borrar una cuenta la corta
     assert relay.pedir("DELETE", "/admin/cuentas/ana", headers=ADMIN_BEARER)[0] == 204
-    with pytest.raises(Exception):
-        recibir_tipo(ws, "nada", timeout=2)
+    assert _se_corta(ws)
     assert relay.pedir("GET", "/casa/cuenta", headers=bearer(token))[0] == 401
     assert relay.en_loop(lambda: relay.app[CADENAS].nombres_de(cuenta_id)) == []
     assert relay.pedir("DELETE", "/admin/cuentas/ana", headers=ADMIN_BEARER)[0] == 404
     assert [c["usuario"] for c in _json(relay.pedir("GET", "/admin/cuentas", headers=ADMIN_BEARER))] == ["beto"]
 
 
+def test_admin_sin_encabezado_no_cuenta_como_intento(relay):
+    """Los bots que barren /admin no traen la clave: no pueden bloquear el registro ni los links."""
+    for headers in [{}] * 8 + [{"Authorization": "Basic YWRtaW46YWRtaW4="}, {"Authorization": "Token x"}]:
+        r = relay.pedir("GET", "/admin/cuentas", headers=headers)
+        assert r[0] == 401 and "error" in _json(r)
+    assert relay.pedir("GET", "/admin/cuentas", headers=ADMIN_BEARER)[0] == 200
+    registrar(relay, "ana")
+
+
 def test_admin_con_otra_clave_401_y_bloqueo_429(relay):
-    assert relay.pedir("GET", "/admin/cuentas")[0] == 401          # sin clave también cuenta como fallo
-    for _ in range(3):
+    for _ in range(4):
         r = relay.pedir("GET", "/admin/cuentas", headers=bearer("otra-clave-cualquiera"))
         assert r[0] == 401 and "error" in _json(r)
     assert relay.pedir("GET", "/admin/cuentas", headers=ADMIN_BEARER)[0] == 200

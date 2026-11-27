@@ -71,6 +71,7 @@ class Cuentas:
         self._huellas: dict[int, str] = {}       # id de la PC → huella
         self._llave = b""
         self._bajas: list[Callable[[set[int]], None]] = []
+        self._publica_en_camino: set[int] = set()   # cuentas con una PC que publica guardándose ahora
 
     async def cargar(self) -> None:
         """Trae del almacén cuentas, PCs con su huella y la llave de las sesiones."""
@@ -159,14 +160,23 @@ class Cuentas:
         return cuenta
 
     async def asociar(self, token_link: str, nombre_pc: str) -> tuple[Cuenta, Pc, str]:
-        """Agrega una PC (no pública) a la cuenta del link, que se gasta."""
+        """Agrega una PC a la cuenta del link, que se gasta. Es receptor, salvo que la cuenta ya no tenga ninguna PC que
+        publique (se perdió o se desasoció): entonces publica ella, para que la cadena no quede congelada."""
         if self.intentos.bloqueado():
             raise ErrorCuenta(429, "demasiados intentos, esperá un rato")
         nombre_pc = _nombre(nombre_pc, "el nombre de la PC")       # antes de gastar el link
         cuenta = await self._gastar_link(token_link, "pc")
         if cuenta is None:
             raise ErrorCuenta(401, "el link no vale o ya venció")
-        pc, token = await self._nueva_pc(cuenta, nombre_pc, publica=False)
+        # se decide y se reserva sin ningún await en el medio: dos asociaciones a la vez no pueden publicar las dos
+        publica = cuenta.id not in self._publica_en_camino and not any(p.publica for p in self.pcs_de(cuenta.id))
+        if publica:
+            self._publica_en_camino.add(cuenta.id)
+        try:
+            pc, token = await self._nueva_pc(cuenta, nombre_pc, publica=publica)
+        finally:
+            if publica:
+                self._publica_en_camino.discard(cuenta.id)
         return cuenta, pc, token
 
     async def entrar(self, token_link: str) -> Cuenta | None:

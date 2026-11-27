@@ -109,20 +109,25 @@ el splash oscuro; la reproducción sigue con la pantalla apagada y se maneja des
 - **La PC** se registra con el código del grupo (`POST /api/registro`) y recibe un token que guarda ella; el sitio solo
   guarda su huella. Con ese token abre el control y el audio (`/casa/control`, `/casa/audio`), sube logos y maneja la
   cuenta (`/casa/…`). La primera PC de la cuenta es la que publica la cadena; las que se suman después son receptores.
-- **La web** entra con un link de un solo uso que pide la PC (`POST /casa/link-web`), que vence a los 10 minutos. Al
-  abrirlo queda la cookie de sesión por 180 días. La PC puede cerrar todas las sesiones de la cuenta.
+- **La web** entra con un link de un solo uso que pide la PC (`POST /casa/link-web`), que vence a los 10 minutos. Abrir
+  el link muestra una página con un botón *Entrar*; recién al tocarlo se gasta el link y queda la cookie de sesión por
+  180 días. Así, la vista previa que arman las apps de mensajería (que abren el link solas) no lo quema ni se lleva la
+  sesión. La PC puede cerrar todas las sesiones de la cuenta.
 - **Otra PC** (o una reinstalada) se suma con un link de un solo uso para asociar, que se pide desde la web
-  (`POST /api/links/pc`) o desde la administración.
+  (`POST /api/links/pc`) o desde la administración. Queda como receptor, salvo que la cuenta ya no tenga ninguna PC que
+  publique (se perdió o se desasoció desde la web): entonces pasa a publicar ella.
 - Después de 5 intentos fallidos en un minuto (código del grupo, links, clave de administración, todos juntos), esas
-  tres puertas quedan bloqueadas un minuto, también con lo correcto. Las sesiones y los tokens ya emitidos siguen.
+  tres puertas quedan bloqueadas un minuto, también con lo correcto. Las sesiones y los tokens ya emitidos siguen. Un
+  pedido a `/admin/` sin `Authorization: Bearer` no cuenta (los bots que barren rutas no bloquean a nadie).
 
 ## Rutas
 
 | Ruta | Quién | Qué hace |
 |---|---|---|
 | `POST /api/registro` `{codigo, usuario, nombre, pc}` | cualquiera | Cuenta nueva con su primera PC: 201 `{token, usuario, publica: true}`. |
-| `POST /api/asociar` `{link, pc}` | cualquiera | Suma una PC con el link: 201 `{token, usuario, publica: false}`. |
-| `GET /entrar/<link>` | cualquiera | Pone la cookie y manda a `/`; si el link no vale, a `/?entrar=vencido` (o `/?entrar=bloqueado`). |
+| `POST /api/asociar` `{link, pc}` | cualquiera | Suma una PC con el link: 201 `{token, usuario, publica}` (`publica` es `true` solo si la cuenta no tenía ninguna PC que publique). |
+| `GET /entrar/<link>` | cualquiera | La página con el botón *Entrar* (no gasta el link ni dice de quién es). |
+| `POST /entrar` (formulario, campo `link`) | cualquiera | El botón: gasta el link, pone la cookie y manda a `/`; si el link no vale, a `/?entrar=vencido` (o `/?entrar=bloqueado`). Un formulario de otro sitio (`Origin` ajeno) recibe 403. |
 | `POST /api/salir` | sesión | Borra la cookie. |
 | `GET /api/estado` | sesión | `{usuario, nombre, receptor, receptores, calidades, trafico}`. |
 | `POST /api/sintonizar` `{estacion}` | sesión | Orden al receptor elegido (o al de `?pc=<id>`); también `/api/siguiente` y `/api/anterior`. 503 sin receptor en línea. |
@@ -145,22 +150,23 @@ Los pedidos JSON van con `Content-Type: application/json` y hasta 4 KB.
 ## Administración
 
 Con la clave de `ADMIN_PASSWORD` en el encabezado. Para no dejarla en el historial ni en la línea de comandos, se lee
-con `read -s` y va por un archivo de encabezados de curl:
+con `read -s` y va por un archivo temporal de encabezados de curl:
 
 ```fish
 read -s -P 'clave de administración: ' clave
-printf 'Authorization: Bearer %s\n' $clave > /tmp/admin.h; chmod 600 /tmp/admin.h; set -e clave
+set h (mktemp)    # ya nace con modo 600
+printf 'Authorization: Bearer %s\n' $clave > $h; set -e clave
 
 # las cuentas, con sus PCs
-curl -s -H @/tmp/admin.h https://<servicio>.onrender.com/admin/cuentas
+curl -s -H @$h https://<servicio>.onrender.com/admin/cuentas
 
 # borrar una cuenta (un usuario malintencionado, o una perdida sin sesión en ningún lado)
-curl -s -X DELETE -H @/tmp/admin.h https://<servicio>.onrender.com/admin/cuentas/<usuario>
+curl -s -X DELETE -H @$h https://<servicio>.onrender.com/admin/cuentas/<usuario>
 
 # link para asociar una PC nueva a una cuenta cuyo dueño ya no tiene ninguna sesión
-curl -s -X POST -H @/tmp/admin.h https://<servicio>.onrender.com/admin/cuentas/<usuario>/link-pc
+curl -s -X POST -H @$h https://<servicio>.onrender.com/admin/cuentas/<usuario>/link-pc
 
-rm /tmp/admin.h
+rm $h
 ```
 
 Una clave equivocada cuenta como intento fallido (ver «Cuentas y credenciales»): tras el quinto, 429 por un minuto.

@@ -5,6 +5,7 @@ Credenciales: la web entra con la cookie firmada de `Cuentas`; la PC, con su tok
 administración, con `ADMIN_PASSWORD` en el mismo encabezado. Ninguna aparece en los logs."""
 import asyncio
 import hmac
+import html
 import json
 import logging
 import socket
@@ -81,10 +82,41 @@ def _sitio(request: web.Request) -> str:
     return f"{_esquema(request)}://{request.host}"
 
 
+_SIN_RASTRO = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}   # la URL de donde se viene lleva el link
+
+_PAGINA_ENTRAR = """<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Entrar a cassette-fm</title>
+<style>
+body {{ margin: 0; min-height: 100vh; display: grid; place-items: center; background: #0e0e13; color: #eee;
+       font: 16px/1.5 system-ui, sans-serif; }}
+main {{ text-align: center; padding: 24px; }}
+button {{ font: inherit; font-size: 1.1em; padding: 12px 28px; border: 0; border-radius: 8px; background: #e8a33d;
+         color: #0e0e13; cursor: pointer; }}
+</style>
+</head>
+<body>
+<main>
+<h1>cassette-fm</h1>
+<p>Tocá el botón para entrar a la radio en este navegador.</p>
+<form method="post" action="/entrar">
+<input type="hidden" name="link" value="{link}">
+<button type="submit">Entrar</button>
+</form>
+</main>
+</body>
+</html>
+"""
+# sin scripts, sin recursos de afuera y que no se pueda meter en un iframe de otro sitio (el botón lo toca la persona)
+_CSP_ENTRAR = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'"
+
+
 def _a_la_pagina(destino: str) -> web.Response:
-    """303 a la página; sin cache ni referer, que la URL de donde se viene lleva el link."""
-    return web.Response(status=303, headers={"Location": destino, "Cache-Control": "no-store",
-                                             "Referrer-Policy": "no-referrer"})
+    return web.Response(status=303, headers={"Location": destino, **_SIN_RASTRO})
 
 
 def _pc_json(pc: Pc) -> dict:
@@ -105,7 +137,8 @@ class Api:
         r = app.router
         r.add_post("/api/registro", self.registro)
         r.add_post("/api/asociar", self.asociar)
-        r.add_get("/entrar/{link}", self.entrar)
+        r.add_get("/entrar/{link}", self.pagina_entrar)
+        r.add_post("/entrar", self.entrar)
         r.add_post("/api/salir", self.salir)
         r.add_get("/api/estado", self.estado)
         r.add_post("/api/sintonizar", self.sintonizar)
@@ -139,14 +172,16 @@ class Api:
         return await handler(request)
 
     def _rechazo_admin(self, request: web.Request) -> web.Response | None:
-        """None si la clave de administración es la correcta; si no, el 401 (que cuenta como intento fallido) o el
-        429 mientras dure el bloqueo, aunque la clave sea la buena."""
+        """None si la clave de administración es la correcta. Sin `Authorization: Bearer`, 401 sin contar como intento;
+        con una clave equivocada, 401 y cuenta; mientras dure el bloqueo, 429 aunque la clave sea la buena."""
+        clave = _bearer(request)
+        if clave is None:           # sin clave no es un intento: los bots que barren /admin no bloquean a nadie
+            return _error(401, "falta la clave de administración")
         intentos = self._cuentas.intentos
         if intentos.bloqueado():
             return _error(429, _BLOQUEADO)
-        clave = _bearer(request)
         esperada = self._a.clave_admin.encode("utf-8", "surrogatepass")
-        if clave is None or not hmac.compare_digest(clave.encode("utf-8", "surrogatepass"), esperada):
+        if not hmac.compare_digest(clave.encode("utf-8", "surrogatepass"), esperada):
             intentos.fallo()
             _log.warning("administración: clave incorrecta")
             return _error(401, "clave de administración incorrecta")
@@ -178,7 +213,7 @@ class Api:
         except ErrorCuenta as e:
             return _error(e.status, e.texto)
         _log.info("%s sumó la PC %d", cuenta.usuario, pc.id)
-        return web.json_response({"token": token, "usuario": cuenta.usuario, "publica": False}, status=201)
+        return web.json_response({"token": token, "usuario": cuenta.usuario, "publica": pc.publica}, status=201)
 
     async def link_web(self, request: web.Request) -> web.Response:
         pc = self._pc(request)
@@ -221,11 +256,33 @@ class Api:
 
     # --- entrar a la web ---
 
+    async def pagina_entrar(self, request: web.Request) -> web.Response:
+        """`GET /entrar/<link>`: una página con un botón que manda el link por POST. No lo gasta ni lo mira: las apps de
+        mensajería abren los links para armar la vista previa, y eso no puede quemarlo ni llevarse la sesión."""
+        cuerpo = _PAGINA_ENTRAR.format(link=html.escape(request.match_info["link"], quote=True))
+        return web.Response(text=cuerpo, content_type="text/html", charset="utf-8",
+                            headers={**_SIN_RASTRO, "Content-Security-Policy": _CSP_ENTRAR})
+
     async def entrar(self, request: web.Request) -> web.Response:
-        """El link web de un solo uso: pone la cookie y manda a la página. Nunca se registra el link."""
+        """`POST /entrar` (el botón de la página): gasta el link web, pone la cookie y manda a la página. Nunca se
+        registra el link."""
+        origen = request.headers.get("Origin")
+        if origen is not None and urllib.parse.urlsplit(origen).netloc != request.host:
+            # un formulario de otro sitio metería al navegador en la cuenta de otro (el dueño del link)
+            return _error(403, "pedido de otro sitio")
+        if request.content_type != "application/x-www-form-urlencoded":
+            return _error(415, "el pedido tiene que ser un formulario")
+        crudo = await _leer_acotado(request, _MAX_CUERPO)
+        if crudo is None:
+            return _error(413, "pedido demasiado grande")
+        try:
+            campos = urllib.parse.parse_qs(crudo.decode("utf-8", "replace"), max_num_fields=10)
+        except ValueError:
+            return _error(400, "formulario inválido")
+        link = campos.get("link", [""])[0]
         if self._cuentas.intentos.bloqueado():
             return _a_la_pagina("/?entrar=bloqueado")
-        cuenta = await self._cuentas.entrar(request.match_info["link"])
+        cuenta = await self._cuentas.entrar(link)
         if cuenta is None:
             _log.warning("intento de entrar con un link que no vale o ya venció")
             return _a_la_pagina("/?entrar=vencido")

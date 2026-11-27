@@ -111,12 +111,26 @@ def cookie_de(headers) -> str:
     return headers.get("Set-Cookie", "").split(";", 1)[0]
 
 
-def entrar(relay, token) -> dict:
-    """Pide el link web con el token de la PC y lo abre como el navegador: devuelve el encabezado de la cookie."""
-    status, _, cuerpo = relay.pedir("POST", "/casa/link-web", headers=bearer(token))
+def link_web(relay, token, headers=None) -> str:
+    """El token del link web que pide la PC (lo que va después de `/entrar/`)."""
+    status, _, cuerpo = relay.pedir("POST", "/casa/link-web", headers={**bearer(token), **(headers or {})})
     assert status == 200, cuerpo
-    ruta = urllib.parse.urlsplit(json.loads(cuerpo)["url"]).path
-    status, headers, _ = relay.pedir("GET", ruta)
+    return urllib.parse.urlsplit(json.loads(cuerpo)["url"]).path.rsplit("/", 1)[1]
+
+
+def abrir_link(relay, token_link, headers=None):
+    """Lo que manda el botón de la página de `/entrar/<link>`: el formulario a `POST /entrar`."""
+    cuerpo = urllib.parse.urlencode({"link": token_link}).encode()
+    return relay.pedir("POST", "/entrar", cuerpo,
+                       {"Content-Type": "application/x-www-form-urlencoded", **(headers or {})})
+
+
+def entrar(relay, token) -> dict:
+    """Pide el link web con el token de la PC y lo abre como el navegador (la página y su botón): devuelve el
+    encabezado de la cookie."""
+    token_link = link_web(relay, token)
+    assert relay.pedir("GET", f"/entrar/{token_link}")[0] == 200
+    status, headers, _ = abrir_link(relay, token_link)
     assert status == 303 and headers["Location"] == "/"
     return {"Cookie": cookie_de(headers)}
 

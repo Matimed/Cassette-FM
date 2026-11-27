@@ -375,3 +375,41 @@ def test_si_el_almacen_falla_al_borrar_la_memoria_sigue_igual():
         assert m.cuentas.pc_de_token(token) == pc and m.cuentas.cuenta_de_sesion(sesion) == cuenta
         assert m.cuentas.por_usuario("ana") == cuenta and m.cuentas.pcs_de(cuenta.id) == [pc]
     correr(escenario)
+
+
+def test_asociar_con_una_pc_que_publica_no_publica():
+    async def escenario(m):
+        _, pc1, _ = await m.registrar()
+        _, pc2, _ = await m.cuentas.asociar(await m.cuentas.link("pc", pc1.cuenta_id), "PC2")
+        assert pc1.publica is True and pc2.publica is False
+    correr(escenario)
+
+
+def test_asociar_sin_ninguna_que_publique_recupera_la_publicacion():
+    """Se perdió o se desasoció la PC que publicaba: la que se asocia después toma su lugar, así la cadena no queda
+    congelada."""
+    async def escenario(m):
+        cuenta, pc1, _ = await m.registrar()
+        _, receptor, _ = await m.cuentas.asociar(await m.cuentas.link("pc", cuenta.id), "Receptor")
+        await m.cuentas.borrar_pc(pc1.id)
+        _, nueva, _ = await m.cuentas.asociar(await m.cuentas.link("pc", cuenta.id), "Nueva")
+        assert receptor.publica is False and nueva.publica is True
+        _, otra, _ = await m.cuentas.asociar(await m.cuentas.link("pc", cuenta.id), "Otra")
+        assert otra.publica is False
+    correr(escenario)
+
+
+def test_dos_asociaciones_a_la_vez_publica_una_sola():
+    async def escenario(m):
+        cuenta, pc1, _ = await m.registrar()
+        await m.cuentas.borrar_pc(pc1.id)
+        links = [await m.cuentas.link("pc", cuenta.id) for _ in range(2)]
+        guardar = m.almacen.agregar_pc
+
+        async def guardar_lento(*args):      # como una base de verdad: guardar la PC deja correr a la otra
+            await asyncio.sleep(0.01)
+            return await guardar(*args)
+        m.almacen.agregar_pc = guardar_lento
+        resultados = await asyncio.gather(*(m.cuentas.asociar(link, f"PC{i}") for i, link in enumerate(links)))
+        assert sorted(pc.publica for _, pc, _ in resultados) == [False, True]
+    correr(escenario)
