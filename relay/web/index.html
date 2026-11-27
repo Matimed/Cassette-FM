@@ -176,7 +176,7 @@
 
   <section id="entrar" hidden>
     <div class="marca"><img class="glifo" src="/web/casete-color.png" alt=""><span>cassette<b>·</b>fm</span></div>
-    <p>Entrá con el link que te da `cassette web` en tu PC</p>
+    <p>Entrá con el link que te da <code>cassette web</code> en tu PC</p>
     <div id="error-entrar" role="alert"></div>
   </section>
 
@@ -237,7 +237,7 @@ addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); ofertaInsta
 addEventListener("appinstalled", () => { ofertaInstalar = null; $("bloque-instalar").hidden = true; aviso("App instalada"); });
 
 /* ---------- el link de entrada que no sirvió: el sitio vuelve a la página con el motivo en `entrar` ---------- */
-const MENSAJES_ENTRAR = { "vencido": "Ese link ya se usó o venció: pedí otro con `cassette web`", "bloqueado": "Demasiados intentos: probá de nuevo en un minuto" };
+const MENSAJES_ENTRAR = { "vencido": "Ese link ya se usó o venció: pedí otro en tu PC con cassette web", "bloqueado": "Demasiados intentos: probá de nuevo en un minuto" };
 let mensajeEntrar = "";
 try {
   mensajeEntrar = MENSAJES_ENTRAR[new URLSearchParams(location.search).get("entrar")] || "";

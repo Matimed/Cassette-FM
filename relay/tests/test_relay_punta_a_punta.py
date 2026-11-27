@@ -128,14 +128,22 @@ def pagina():
 
 def test_pagina_sin_formulario_de_clave(pagina):
     assert 'id="clave"' not in pagina and "/api/entrar" not in pagina and "<form" not in pagina
-    assert "Entrá con el link que te da `cassette web` en tu PC" in pagina
+    assert "Entrá con el link que te da <code>cassette web</code> en tu PC" in pagina
     assert "solo para escuchar" not in pagina and "solo escucha" not in pagina and "permiso" not in pagina
 
 
 def test_pagina_avisa_del_link_vencido_y_del_bloqueo(pagina):
-    assert "Ese link ya se usó o venció: pedí otro con `cassette web`" in pagina
+    assert "Ese link ya se usó o venció: pedí otro en tu PC con cassette web" in pagina
     assert "Demasiados intentos: probá de nuevo en un minuto" in pagina
     assert "?entrar=" not in pagina and 'get("entrar")' in pagina and '"vencido"' in pagina and '"bloqueado"' in pagina
+
+
+def test_pagina_no_muestra_comillas_invertidas(pagina):
+    """Lo que lee la persona no lleva el `formato` de la terminal: en el HTML va <code>, y en los textos, nada."""
+    html = pagina[:pagina.index("<script>")]
+    assert "`" not in html
+    mensajes = pagina[pagina.index("const MENSAJES_ENTRAR"):].split("\n", 1)[0]
+    assert "`" not in mensajes
 
 
 def test_pagina_sin_receptor_ni_audio_del_mes(pagina):
