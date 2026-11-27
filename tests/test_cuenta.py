@@ -1,3 +1,4 @@
+import http.client
 import io
 import json
 import stat
@@ -86,6 +87,23 @@ def test_registrar_sin_conexion_da_error_claro(rutas):
         raise urllib.error.URLError("sin red")
     with pytest.raises(ErrorCuenta, match="no se pudo hablar con el sitio"):
         cuenta.registrar("https://radio.example.com", "codigo", "mati", "Mati", "pc", rutas, pedir=caido)
+
+
+@pytest.mark.parametrize("error", [http.client.IncompleteRead(b'{"token": "tok'), http.client.RemoteDisconnected("chau"),
+                                   http.client.BadStatusLine("basura")])
+def test_respuesta_cortada_da_error_claro(rutas, error):
+    """La conexión se corta en medio de la respuesta (por ejemplo después de un alta que el sitio sí hizo)."""
+    class Cortada(_Respuesta):
+        def read(self):
+            raise error
+
+    def pedir(req, timeout=None):
+        if isinstance(error, http.client.IncompleteRead):
+            return Cortada(None)
+        raise error
+    with pytest.raises(ErrorCuenta, match="no se pudo hablar con el sitio") as e:
+        cuenta.registrar("https://radio.example.com", "codigo", "mati", "Mati", "pc", rutas, pedir=pedir)
+    assert "token" not in str(e.value) and cuenta.leer(rutas) is None
 
 
 def test_asociar_desde_el_link(rutas):

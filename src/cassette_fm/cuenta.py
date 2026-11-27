@@ -4,6 +4,7 @@ Los archivos son `cuenta.json` (sitio, usuario, número de PC: nada secreto) y `
 600). La clave y el código del grupo no se imprimen, no se loguean ni van en la línea de comandos ni en la URL: viajan en
 el cuerpo del pedido o en `Authorization: Bearer`. Los pedidos pasan por `pedir` (por defecto un abridor que no sigue redirecciones) para probarlos
 sin red."""
+import http.client
 import json
 import os
 import re
@@ -107,8 +108,11 @@ def _llamar(pedir: Callable, metodo: str, sitio: str, ruta: str, cuerpo: dict | 
         except (ValueError, KeyError, TypeError, OSError):
             mensaje = f"el sitio respondió con el error {e.code}"
         raise ErrorCuenta(mensaje, e.code) from None
-    except (urllib.error.URLError, OSError) as e:
-        motivo = e.reason if isinstance(e, urllib.error.URLError) else e
+    except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
+        # HTTPException: la respuesta se cortó o vino rota (un IncompleteRead, aunque el sitio haya hecho el pedido); sin
+        # su texto, que puede traer un pedazo de la respuesta (la clave)
+        motivo = (e.reason if isinstance(e, urllib.error.URLError)
+                  else type(e).__name__ if isinstance(e, http.client.HTTPException) else e)
         raise ErrorCuenta(f"no se pudo hablar con el sitio {sitio} ({motivo})") from None
     if not crudo:
         return None
@@ -193,7 +197,7 @@ def _alta(rutas: Rutas, sitio: str, respuesta, pedir: Callable, nueva: bool) -> 
         no_guardo = f"no se pudo guardar la clave en {rutas.cuenta_token} ({motivo})"
         if not nueva:
             raise ErrorCuenta(f"esta PC se asoció a la cuenta «{usuario}» en el sitio, pero {no_guardo}: desvinculala "
-                              f"desde la web (PCs de la cuenta), arreglá el problema y pedí un link nuevo") from None
+                              f"desde la web (Tus PCs → Desasociar), arreglá el problema y pedí un link nuevo") from None
         try:
             _llamar(pedir, "DELETE", sitio, "/casa/cuenta", token=token)
         except ErrorCuenta:
