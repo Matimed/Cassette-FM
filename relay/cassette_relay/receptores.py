@@ -23,7 +23,9 @@ _log = logging.getLogger("cassette_relay.receptores")
 
 TIPOS_LOGO = ("image/png", "image/jpeg", "image/webp", "image/gif")
 MAX_LOGO = 4 * 1024 * 1024
-_MAX_MENSAJE = 16 * 1024 * 1024      # control: una cadena grande (100 emisoras de hasta 10 000 temas) entra en un solo mensaje
+# control: la cadena entera va en un solo mensaje. Con unos 300 bytes por tema, entran del orden de 50 000 temas en
+# total; la PC no manda una que pase de esto (avisa en su log)
+_MAX_MENSAJE = 16 * 1024 * 1024
 _MAX_AUDIO = 4 * 1024 * 1024         # audio: son trozos de MP3, chicos
 
 
