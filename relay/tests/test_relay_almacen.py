@@ -232,3 +232,13 @@ def test_reconectar_conserva_los_datos():
         finally:
             await b.cerrar()
     asyncio.run(principal())
+
+
+def test_las_emisoras_vuelven_en_el_orden_de_la_cadena(almacen):
+    async def escenario(a):
+        ana = await a.crear_cuenta("ana", "Ana")
+        await a.reemplazar_cadena(ana.id, "v1", [{"nombre": n, "catalogo": {}} for n in ("C", "A", "B")])
+        assert [e.nombre for e in await a.emisoras() if e.cuenta_id == ana.id] == ["C", "A", "B"]
+        await a.reemplazar_cadena(ana.id, "v2", [{"nombre": n, "catalogo": {}} for n in ("B", "C")])
+        assert [e.nombre for e in await a.emisoras() if e.cuenta_id == ana.id] == ["B", "C"]
+    almacen(escenario)

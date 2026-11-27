@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS links (
 CREATE TABLE IF NOT EXISTS emisoras (
     cuenta_id bigint NOT NULL REFERENCES cuentas ON DELETE CASCADE,
     nombre text NOT NULL,
+    posicion integer NOT NULL,
     version text NOT NULL,
     catalogo jsonb NOT NULL,
     agenda jsonb,
@@ -135,11 +136,11 @@ class AlmacenPostgres:
                 "ON CONFLICT (cuenta_id) DO UPDATE SET version = $2", cuenta_id, version)
             await conexion.execute(
                 "DELETE FROM emisoras WHERE cuenta_id = $1 AND nombre <> ALL($2::text[])", cuenta_id, nombres)
-            # las que siguen conservan agenda e icono: solo se pisan la versión y el catálogo
+            # las que siguen conservan agenda e icono: solo se pisan la posición, la versión y el catálogo
             await conexion.executemany(
-                "INSERT INTO emisoras (cuenta_id, nombre, version, catalogo) VALUES ($1, $2, $3, $4) "
-                "ON CONFLICT (cuenta_id, nombre) DO UPDATE SET version = $3, catalogo = $4",
-                [(cuenta_id, e["nombre"], version, e["catalogo"]) for e in emisoras])
+                "INSERT INTO emisoras (cuenta_id, nombre, posicion, version, catalogo) VALUES ($1, $2, $3, $4, $5) "
+                "ON CONFLICT (cuenta_id, nombre) DO UPDATE SET posicion = $3, version = $4, catalogo = $5",
+                [(cuenta_id, e["nombre"], i, version, e["catalogo"]) for i, e in enumerate(emisoras)])
 
     async def guardar_agenda(self, cuenta_id: int, nombre: str, agenda: dict, version: str) -> None:
         await self._pool.execute(
@@ -154,7 +155,7 @@ class AlmacenPostgres:
     async def emisoras(self) -> list[EmisoraGuardada]:
         filas = await self._pool.fetch(
             "SELECT cuenta_id, nombre, version, catalogo, agenda, agenda_version, icono_version, icono_tipo, icono "
-            "FROM emisoras ORDER BY cuenta_id, nombre")
+            "FROM emisoras ORDER BY cuenta_id, posicion")
         return [
             EmisoraGuardada(
                 f["cuenta_id"], f["nombre"], f["version"], f["catalogo"], f["agenda"], f["agenda_version"],
