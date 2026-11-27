@@ -1,5 +1,6 @@
 import asyncio
 import copy
+import json
 import logging
 
 import pytest
@@ -91,6 +92,7 @@ def test_validar_cadena_admite_cadena_vacia():
     {"version": "v", "emisoras": [emisora(temas=[tema(duracion=float("inf"))])]},
     {"version": "v", "emisoras": [emisora(temas=[tema(duracion=True)])]},
     {"version": "v", "emisoras": [emisora(temas=[tema(duracion="200")])]},
+    {"version": "v", "emisoras": [emisora(temas=[tema(duracion=10**400)])]},
     {"version": "v", "emisoras": [emisora(temas=[tema(titulo=None)])]},
     {"version": "v", "emisoras": [emisora(temas=[tema(titulo="t" * 301)])]},
     {"version": "v", "emisoras": [emisora(temas=[tema(artista="t" * 301)])]},
@@ -117,7 +119,9 @@ def test_validar_agenda_deja_solo_lo_conocido():
     agenda(nombre=""), agenda(nombre=3), agenda(nombre="x" * 101),
     agenda(version=""), agenda(version=3),
     agenda(corrimiento="3"), agenda(corrimiento=True), agenda(corrimiento=float("nan")),
-    agenda(corrimiento=float("inf")),
+    agenda(corrimiento=float("inf")), agenda(corrimiento=10**400),
+    agenda(pedidos=[{"inicio": 10**400, "tema": tema()}]),
+    agenda(pedidos=[{"inicio": 1, "tema": tema(duracion=10**400)}]),
     agenda(pedidos="no"), agenda(pedidos=["no"]), agenda(pedidos=[{"inicio": 1}]),
     agenda(pedidos=[{"inicio": "1", "tema": tema()}]), agenda(pedidos=[{"inicio": float("nan"), "tema": tema()}]),
     agenda(pedidos=[{"inicio": True, "tema": tema()}]),
@@ -369,6 +373,24 @@ def test_pc_publica_su_cadena_y_la_agenda_por_el_control():
         assert await esperar(lambda: m.cadenas.versiones(cuenta.id)["cadena"] == "v1")
         await ws.send_json(agenda("Jazz", "a3"))
         assert await esperar(lambda: m.cadenas.versiones(cuenta.id)["agendas"] == {"Jazz": "a3"})
+        assert not ws.closed
+    correr(escenario, con_cadenas)
+
+
+def test_cadena_grande_de_mas_de_4_mb_se_acepta():
+    titulo = "t" * 300
+    # textos largos: 4500 temas llegan a ~5,5 MB sin tardar
+    temas = [tema(uri="spotify:track:" + f"{i:022d}", titulo=titulo, artista=titulo, cancion=titulo, album=titulo)
+             for i in range(4500)]
+    mensaje = cadena("grande", emisora("Rock", temas=temas))
+    assert 4 * 1024 * 1024 < len(json.dumps(mensaje, ensure_ascii=False)) < 16 * 1024 * 1024
+
+    async def escenario(m):
+        cuenta, _, token = await m.cuenta("ana")
+        ws = await m.pc_en_linea(token)
+        await ws.send_json(mensaje)
+        assert await esperar(lambda: m.cadenas.versiones(cuenta.id)["cadena"] == "grande", timeout=5)
+        assert len(m.cadenas.emisoras_de(cuenta.id)[0].catalogo["temas"]) == 4500
         assert not ws.closed
     correr(escenario, con_cadenas)
 

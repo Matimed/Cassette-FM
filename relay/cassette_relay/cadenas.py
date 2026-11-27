@@ -32,7 +32,12 @@ def _texto(valor: object, maximo: int, *, vacio: bool = True, nulo: bool = False
 
 def _numero(valor: object) -> bool:
     """Un número de verdad: ni bool, ni nan, ni infinito."""
-    return isinstance(valor, (int, float)) and not isinstance(valor, bool) and math.isfinite(valor)
+    if not isinstance(valor, (int, float)) or isinstance(valor, bool):
+        return False
+    try:
+        return math.isfinite(valor)
+    except OverflowError:                  # un entero tan grande que no entra en un float
+        return False
 
 
 def _tema(t: object) -> dict | None:

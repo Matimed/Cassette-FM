@@ -217,7 +217,7 @@ entra a la web con un link y escucha y maneja **su** receptor como hoy; todavía
     - sitio → PC: al `hola`, `bienvenida {usuario, publica, hora: <epoch float>, cadena: <versión guardada o null>,
       agendas: {emisora: versión}}` y enseguida `demanda {calidades}`; `pedir_icono {estacion}`; `sintonizar
       {id, estacion}`, `siguiente {id}`, `anterior {id}`. `hola` con otro protocolo → se cierra con un error en el log.
-    - Control: una conexión vigente por PC (una nueva cierra la anterior); mensaje máximo **4 MB** (un catálogo grande).
+    - Control: una conexión vigente por PC (una nueva cierra la anterior); mensaje máximo **16 MB** (un catálogo grande).
     - Audio `GET /casa/audio?calidad=K`: reparte a los `oyentes` de **ese** receptor. (El tráfico se cuenta donde se
       escribe a cada oyente, en `/api/escuchar`: Task 8.)
     - `PUT /casa/icono/<emisora>?v=`: solo de la PC que publica y para emisoras de su cadena (Task 6 guarda).

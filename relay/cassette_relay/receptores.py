@@ -23,7 +23,8 @@ _log = logging.getLogger("cassette_relay.receptores")
 
 TIPOS_LOGO = ("image/png", "image/jpeg", "image/webp", "image/gif")
 MAX_LOGO = 4 * 1024 * 1024
-_MAX_MENSAJE = 4 * 1024 * 1024       # un catálogo grande entra en un solo mensaje
+_MAX_MENSAJE = 16 * 1024 * 1024      # control: una cadena grande (100 emisoras de hasta 10 000 temas) entra en un solo mensaje
+_MAX_AUDIO = 4 * 1024 * 1024         # audio: son trozos de MP3, chicos
 
 
 class Cadenas(Protocol):
@@ -352,7 +353,7 @@ class Receptores:
         if pc is None:
             _log.warning("conexión de audio rechazada: token desconocido")
             return _error(401, "clave incorrecta")
-        ws = web.WebSocketResponse(heartbeat=self._a.ping, max_msg_size=_MAX_MENSAJE)
+        ws = web.WebSocketResponse(heartbeat=self._a.ping, max_msg_size=_MAX_AUDIO)
         await ws.prepare(request)
         try:
             kbps = int(request.query.get("calidad", ""))
