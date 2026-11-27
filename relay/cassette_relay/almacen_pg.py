@@ -114,6 +114,9 @@ class AlmacenPostgres:
     async def borrar_pc(self, pc_id: int) -> None:
         await self._pool.execute("DELETE FROM pcs WHERE id = $1", pc_id)
 
+    async def poner_publica(self, pc_id: int, publica: bool) -> None:
+        await self._pool.execute("UPDATE pcs SET publica = $2 WHERE id = $1", pc_id, publica)
+
     async def guardar_link(self, huella: str, tipo: str, cuenta_id: int, vence: float) -> None:
         await self._pool.execute(
             "INSERT INTO links (huella, tipo, cuenta_id, vence) VALUES ($1, $2, $3, $4) "

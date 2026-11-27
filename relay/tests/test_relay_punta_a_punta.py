@@ -158,6 +158,13 @@ def test_pagina_muestra_las_pcs_de_la_cuenta(pagina):
     assert 'id="pcs"' in pagina and "Tus PCs" in pagina
 
 
+def test_pagina_desasocia_una_pc_con_confirmacion_en_la_pagina(pagina):
+    assert '"DELETE", "/api/pcs/"' in pagina and "Desasociar" in pagina and "Sí, desasociar" in pagina
+    assert "confirm(" not in pagina                     # la confirmación es de la página, no un diálogo del navegador
+    js = pagina[pagina.index("function pintarPcs"):pagina.index("$(\"menu-btn\").onclick")]
+    assert "innerHTML" not in js and "textContent" in js       # el nombre de la PC lo eligió alguien: nunca como HTML
+
+
 def test_iconos_de_la_pagina_son_publicos(relay):
     for ruta in ["/web/favicon-32.png", "/web/apple-touch-icon.png", "/web/casete-color.png", "/favicon.ico"]:
         status, headers, cuerpo = relay.pedir("GET", ruta)

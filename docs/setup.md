@@ -395,8 +395,9 @@ cassette registrar --link https://tu-servicio.onrender.com/asociar/<link>
 ```
 
 La nueva PC es un **receptor** de la misma cuenta (con su propio Soloist); la que publica sigue siendo la primera. Es
-también la forma de recuperar la cuenta tras reinstalar: pedís el link desde la web ya abierta en el celular, y desde la
-web se desasocia la PC que se perdió. Si perdiste el acceso a todo, quien administra el sitio emite el link:
+también la forma de recuperar la cuenta tras reinstalar: pedís el link desde la web ya abierta en el celular, y después
+desasociás la PC que se perdió desde la web (*Tus PCs* → **Desasociar**, que pide confirmación). Si era la que publicaba,
+pasa a publicar la PC de la cuenta que se conectó por última vez (la reinstalada, si está prendida). Si perdiste el acceso a todo, quien administra el sitio emite el link:
 `cassette admin https://tu-servicio.onrender.com link <usuario>` (la clave de administración sale por pregunta, sin eco, o
 de la variable `CASSETTE_ADMIN`). El mismo comando tiene `listar` y `borrar <usuario>`.
 

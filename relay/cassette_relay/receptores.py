@@ -156,6 +156,17 @@ class Receptor:
         for ws in list(self._audios.values()):
             await ws.close()
 
+    def cortar_control(self) -> asyncio.Task | None:
+        """Cierra el control (no el audio ni los oyentes): la PC vuelve a entrar sola y su bienvenida la pone al día."""
+        control = self._control
+        if control is None:
+            return None
+        return asyncio.get_running_loop().create_task(control.cerrar())
+
+    def conectado_por_ultima_vez(self) -> float | None:
+        """Ahora si está en línea; si no, cuándo se cortó su último control; None si nunca tuvo uno (con `reloj`)."""
+        return self._reloj() if self.en_linea else self.desconectado_desde
+
     def pedido_de_icono_hecho(self, nombre: str) -> None:
         self._pedidos.pop(nombre, None)
 
@@ -300,6 +311,8 @@ class Receptores:
         self._por_pc: dict[int, Receptor] = {}
         self._cierres: set[asyncio.Task] = set()
         cuentas.escuchar_bajas(self._bajas)
+        cuentas.escuchar_publica(self._publica_nueva)
+        cuentas.consultar_conexiones(self._conectada)
 
     # --- consultas ---
 
@@ -329,9 +342,26 @@ class Receptores:
             receptor = self._por_pc.pop(pc_id, None)
             if receptor is not None:
                 _log.info("PC %d dada de baja: se corta", pc_id)
-                tarea = asyncio.get_running_loop().create_task(receptor.cerrar())
-                self._cierres.add(tarea)
-                tarea.add_done_callback(self._cierres.discard)
+                self._seguir(asyncio.get_running_loop().create_task(receptor.cerrar()))
+
+    def _publica_nueva(self, pc: Pc) -> None:
+        """La PC pasó a publicar (se desasoció la que publicaba): se le corta el control para que reconecte y su
+        bienvenida le diga que publica."""
+        receptor = self._por_pc.get(pc.id)
+        if receptor is None:
+            return
+        receptor.pc = pc
+        self._seguir(receptor.cortar_control())
+
+    def _conectada(self, pc_id: int) -> float | None:
+        receptor = self._por_pc.get(pc_id)
+        return receptor.conectado_por_ultima_vez() if receptor is not None else None
+
+    def _seguir(self, tarea: asyncio.Task | None) -> None:
+        """Guarda la tarea hasta que termine (el loop solo tiene referencias débiles) y `cerrar` la espera."""
+        if tarea is not None:
+            self._cierres.add(tarea)
+            tarea.add_done_callback(self._cierres.discard)
 
     def _receptor(self, pc: Pc) -> Receptor:
         receptor = self._por_pc.get(pc.id)

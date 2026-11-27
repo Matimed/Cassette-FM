@@ -59,6 +59,9 @@ class Almacen(Protocol):
 
     async def borrar_pc(self, pc_id: int) -> None: ...
 
+    async def poner_publica(self, pc_id: int, publica: bool) -> None:
+        """Si la PC no existe, no hace nada."""
+
     async def guardar_link(self, huella: str, tipo: str, cuenta_id: int, vence: float) -> None:
         """La cuenta tiene que existir (precondición de quien llama)."""
 
@@ -145,6 +148,11 @@ class AlmacenMemoria:
 
     async def borrar_pc(self, pc_id: int) -> None:
         self._pcs.pop(pc_id, None)
+
+    async def poner_publica(self, pc_id: int, publica: bool) -> None:
+        if pc_id in self._pcs:
+            pc, huella = self._pcs[pc_id]
+            self._pcs[pc_id] = (dataclasses.replace(pc, publica=publica), huella)
 
     async def guardar_link(self, huella: str, tipo: str, cuenta_id: int, vence: float) -> None:
         self._links[(huella, tipo)] = (cuenta_id, vence)

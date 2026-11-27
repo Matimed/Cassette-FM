@@ -71,6 +71,8 @@ class Cuentas:
         self._huellas: dict[int, str] = {}       # id de la PC → huella
         self._llave = b""
         self._bajas: list[Callable[[set[int]], None]] = []
+        self._publicas: list[Callable[[Pc], None]] = []
+        self._conectada: Callable[[int], float | None] = lambda pc_id: None
         self._publica_en_camino: set[int] = set()   # cuentas con una PC que publica guardándose ahora
 
     async def cargar(self) -> None:
@@ -291,8 +293,60 @@ class Cuentas:
         self._avisar({pc.id for pc, _ in quitadas})
 
     async def borrar_pc(self, pc_id: int) -> None:
-        existe = pc_id in self._pcs
+        """Desasocia la PC. Si era la que publica y la cuenta tiene otras, publica una de ellas (la que se conectó por
+        última vez; si no se sabe, la última que se sumó): una PC reinstalada que se asoció antes de desvincular la
+        vieja no tiene que esperar a otra asociación para publicar."""
         await self._almacen.borrar_pc(pc_id)
+        pc = self._pcs.get(pc_id)          # después del await: otra baja pudo pasarle la publicación mientras tanto
         self._soltar_pc(pc_id)
-        if existe:
-            self._avisar({pc_id})
+        if pc is None:
+            return
+        self._avisar({pc_id})
+        if pc.publica:
+            await self._pasar_publicacion(pc.cuenta_id)
+
+    async def _pasar_publicacion(self, cuenta_id: int) -> None:
+        while cuenta_id not in self._publica_en_camino:     # con una asociación que ya va a publicar, no hace falta
+            restantes = self.pcs_de(cuenta_id)
+            if not restantes or any(p.publica for p in restantes):
+                return
+
+            def orden(p: Pc) -> tuple:
+                conectada = self._conectada(p.id)
+                return conectada is not None, conectada or 0.0, p.id      # los ids crecen: la última que se sumó
+            heredera = max(restantes, key=orden)
+            # se reserva sin ningún await en el medio, como en `asociar`
+            self._publica_en_camino.add(cuenta_id)
+            try:
+                await self._almacen.poner_publica(heredera.id, True)
+            except Exception:
+                _log.exception("no se pudo pasar la publicación a la PC %d; publica la próxima que se asocie",
+                               heredera.id)
+                return
+            finally:
+                self._publica_en_camino.discard(cuenta_id)
+            if heredera.id in self._pcs:
+                ahora = dataclasses.replace(heredera, publica=True)
+                self._pcs[heredera.id] = ahora
+                _log.info("la PC %d pasa a publicar la cadena de la cuenta %d", ahora.id, cuenta_id)
+                self._avisar_publica(ahora)
+                return
+            # la desasociaron mientras se guardaba: se elige otra
+
+    # --- publicación ---
+
+    def escuchar_publica(self, funcion: Callable[[Pc], None]) -> None:
+        """`funcion(pc)` se llama con la PC que pasó a publicar (para que se entere por su próxima bienvenida)."""
+        self._publicas.append(funcion)
+
+    def consultar_conexiones(self, funcion: Callable[[int], float | None]) -> None:
+        """`funcion(pc_id)`: cuándo se conectó por última vez esa PC (cualquier reloj que crezca), o None si no se sabe.
+        Sirve para elegir a quién pasarle la publicación."""
+        self._conectada = funcion
+
+    def _avisar_publica(self, pc: Pc) -> None:
+        for funcion in self._publicas:
+            try:
+                funcion(pc)
+            except Exception:
+                _log.exception("falló un aviso de PC que pasa a publicar")

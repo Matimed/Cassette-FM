@@ -1,5 +1,6 @@
 """Tests de contrato del almacén: los corre cada implementación (memoria y Postgres)."""
 import asyncio
+import dataclasses
 import os
 
 import asyncpg
@@ -92,6 +93,19 @@ def test_pcs_con_su_huella(almacen):
         assert await a.pcs() == [(casa, "h1"), (trabajo, "h2")]
         await a.borrar_pc(casa.id)
         assert await a.pcs() == [(trabajo, "h2")]
+    almacen(escenario)
+
+
+def test_poner_publica(almacen):
+    async def escenario(a):
+        ana = await a.crear_cuenta("ana", "Ana")
+        casa = await a.agregar_pc(ana.id, "casa", "h1", True)
+        trabajo = await a.agregar_pc(ana.id, "trabajo", "h2", False)
+        await a.poner_publica(trabajo.id, True)
+        await a.poner_publica(casa.id, False)
+        await a.poner_publica(9999, True)                          # una que no existe: nada
+        assert await a.pcs() == [(dataclasses.replace(casa, publica=False), "h1"),
+                                 (dataclasses.replace(trabajo, publica=True), "h2")]
     almacen(escenario)
 
 

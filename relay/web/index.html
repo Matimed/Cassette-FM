@@ -118,6 +118,9 @@
   #pcs .pc.elegida { color: #fff; }
   #pcs .pc.elegida::before { content: "● "; color: var(--acento); }
   #pcs .pc.apagada { opacity: .6; }
+  #pcs .pc { display: inline-flex; flex-wrap: wrap; justify-content: center; align-items: baseline; gap: calc(6 * var(--u)); }
+  #pcs .pc button { padding: calc(2 * var(--u)) calc(8 * var(--u)); border-radius: calc(99 * var(--u)); background: #ffffff12; font-size: .75rem; color: var(--tenue); }
+  #pcs .pc button.peligro { background: #b3403a; color: #fff; }
   #sumar-btn { padding: calc(9 * var(--u)) calc(16 * var(--u)); border-radius: calc(99 * var(--u)); background: #ffffff12; font-size: .85rem; color: var(--tenue); }
   #sumar-btn:hover { background: #ffffff26; color: #fff; }
   #sumar { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 50; width: min(calc(400 * var(--u)), 92vw); display: flex; flex-direction: column; gap: calc(12 * var(--u));
@@ -621,16 +624,46 @@ $("sumar-btn").onclick = $("sumar-menu").onclick = abrirSumar;
 $("cerrar-sumar").onclick = cerrarSumar;
 $("copiar-pc").onclick = copiarPc;
 
-/* ---------- las PCs de la cuenta: cuál es la que se escucha ---------- */
+/* ---------- las PCs de la cuenta: cuál es la que se escucha, y desasociar una (se confirma acá mismo) ---------- */
+// Se repinta solo si algo cambió: el estado llega cada 3 s y no puede borrar la confirmación ni sacarle el foco al botón.
+let pcs = [], receptorPcs = null, firmaPcs = "", aConfirmar = null, desasociando = false;
+function boton(texto, alTocar, clase) {
+  const b = document.createElement("button"); b.textContent = texto; b.onclick = alTocar; if (clase) b.className = clase; return b;
+}
 function pintarPcs(lista, receptor) {
+  pcs = lista; receptorPcs = receptor;
+  if (aConfirmar !== null && !lista.some((pc) => pc.pc === aConfirmar)) aConfirmar = null;
+  const firma = JSON.stringify([lista.map((pc) => [pc.pc, pc.nombre, pc.en_linea]), receptor && receptor.pc, receptor && receptor.en_linea, aConfirmar]);
+  if (firma === firmaPcs) return;
+  firmaPcs = firma;
   const caja = $("pcs"); caja.replaceChildren(); caja.hidden = !lista.length;
   if (!lista.length) return;
   const rotulo = document.createElement("span"); rotulo.className = "rotulo"; rotulo.textContent = "Tus PCs"; caja.append(rotulo);
   for (const pc of lista) {
     const elegida = !!receptor && receptor.en_linea && pc.pc === receptor.pc;
     const el = document.createElement("span"); el.className = "pc" + (elegida ? " elegida" : "") + (pc.en_linea ? "" : " apagada");
-    el.textContent = pc.nombre + " · " + (elegida ? "la que escuchás" : pc.en_linea ? "en línea" : "desconectada"); caja.append(el);
+    const texto = document.createElement("span");
+    texto.textContent = pc.nombre + " · " + (elegida ? "la que escuchás" : pc.en_linea ? "en línea" : "desconectada"); el.append(texto);
+    if (aConfirmar === pc.pc) {
+      const pregunta = document.createElement("span"); pregunta.textContent = "¿Desasociarla? Para volver a usarla hay que sumarla de nuevo";
+      el.append(pregunta, boton("Sí, desasociar", () => desasociar(pc), "peligro"), boton("Cancelar", () => confirmarPc(null), "cancelar"));
+    } else el.append(boton("Desasociar", () => confirmarPc(pc.pc)));
+    caja.append(el);
   }
+}
+function confirmarPc(id) {
+  aConfirmar = id; pintarPcs(pcs, receptorPcs);
+  if (id !== null) $("pcs").querySelector("button.cancelar").focus();      // Enter no desasocia sin querer
+}
+async function desasociar(pc) {
+  if (desasociando) return;
+  desasociando = true;
+  try {
+    const r = await api("DELETE", "/api/pcs/" + encodeURIComponent(pc.pc));
+    aviso(r.ok ? pc.nombre + " ya no está en tu cuenta" : await mensajeDe(r));
+  } catch {}
+  desasociando = false; aConfirmar = null;
+  actualizar();
 }
 
 $("menu-btn").onclick = (e) => { e.stopPropagation(); const abre = $("menu").hidden; $("menu").hidden = !abre; $("menu-btn").setAttribute("aria-expanded", String(abre)); };

@@ -211,6 +211,46 @@ def test_pc_que_no_publica_no_manda_cadena(relay, puente, caplog):
     assert p.info()["publica"] is False
 
 
+def _asociar_por_la_web(relay, sesion, nombre_pc):
+    status, _, cuerpo = relay.pedir("POST", "/api/links/pc", {}, sesion)
+    assert status == 200, cuerpo
+    link = urllib.parse.urlsplit(json.loads(cuerpo)["url"]).path.rsplit("/", 1)[1]
+    status, _, cuerpo = relay.pedir("POST", "/api/asociar", {"link": link, "pc": nombre_pc})
+    assert status == 201, cuerpo
+    return json.loads(cuerpo)
+
+
+def test_reinstalar_asociando_antes_de_desvincular_la_vieja_pasa_a_publicar(relay, puente):
+    """La PC reinstalada se asocia (como receptor, porque la vieja sigue en la cuenta) y después se desvincula la vieja
+    desde la web: la nueva se entera (el sitio le corta el control y la bienvenida le dice que publica) y publica."""
+    token_vieja = registrar(relay, "ana", "vieja")
+    sesion = entrar(relay, token_vieja)
+    cuenta_id = _cuenta_id(relay, token_vieja)
+    nueva = _asociar_por_la_web(relay, sesion, "nueva")
+    assert nueva["publica"] is False
+    p = puente(nueva["token"], publica=False)
+    assert _con_estado(relay, nueva["token"])
+    pc_vieja = relay.en_loop(lambda: relay.app[CUENTAS].pc_de_token(token_vieja)).id
+    assert relay.pedir("DELETE", f"/api/pcs/{pc_vieja}", headers=sesion)[0] == 204
+    assert _publicadas(relay, cuenta_id, 2)
+    assert p.info()["publica"] is True
+    estado = json.loads(relay.pedir("GET", "/api/estado", headers=sesion)[2])
+    assert [(r["nombre"], r["publica"]) for r in estado["receptores"]] == [("nueva", True)]
+
+
+def test_reinstalar_desvinculando_antes_la_vieja_la_nueva_publica(relay, puente):
+    token_vieja = registrar(relay, "ana", "vieja")
+    sesion = entrar(relay, token_vieja)
+    cuenta_id = _cuenta_id(relay, token_vieja)
+    pc_vieja = relay.en_loop(lambda: relay.app[CUENTAS].pc_de_token(token_vieja)).id
+    assert relay.pedir("DELETE", f"/api/pcs/{pc_vieja}", headers=sesion)[0] == 204
+    nueva = _asociar_por_la_web(relay, sesion, "nueva")
+    assert nueva["publica"] is True
+    p = puente(nueva["token"], publica=True)
+    assert _publicadas(relay, cuenta_id, 2)
+    assert p.info()["publica"] is True
+
+
 def test_orden_del_sitio_sintoniza(relay, puente):
     token = registrar(relay, "ana")
     sesion = entrar(relay, token)

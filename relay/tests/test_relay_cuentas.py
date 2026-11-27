@@ -390,12 +390,81 @@ def test_asociar_sin_ninguna_que_publique_recupera_la_publicacion():
     congelada."""
     async def escenario(m):
         cuenta, pc1, _ = await m.registrar()
-        _, receptor, _ = await m.cuentas.asociar(await m.cuentas.link("pc", cuenta.id), "Receptor")
-        await m.cuentas.borrar_pc(pc1.id)
+        await m.cuentas.borrar_pc(pc1.id)                          # era la única: no queda nadie que publique
         _, nueva, _ = await m.cuentas.asociar(await m.cuentas.link("pc", cuenta.id), "Nueva")
-        assert receptor.publica is False and nueva.publica is True
+        assert nueva.publica is True
         _, otra, _ = await m.cuentas.asociar(await m.cuentas.link("pc", cuenta.id), "Otra")
         assert otra.publica is False
+    correr(escenario)
+
+
+async def _tres_pcs(m):
+    """Una cuenta con la PC que publica y dos receptores (creados en ese orden)."""
+    cuenta, pc1, _ = await m.registrar()
+    _, pc2, _ = await m.cuentas.asociar(await m.cuentas.link("pc", cuenta.id), "PC2")
+    _, pc3, _ = await m.cuentas.asociar(await m.cuentas.link("pc", cuenta.id), "PC3")
+    return cuenta, pc1, pc2, pc3
+
+
+def test_desasociar_la_que_publica_pasa_la_publicacion_a_la_ultima_que_se_conecto():
+    async def escenario(m):
+        cuenta, pc1, pc2, pc3 = await _tres_pcs(m)
+        m.cuentas.consultar_conexiones(lambda pc_id: {pc2.id: 50.0, pc3.id: 10.0}.get(pc_id))
+        avisos = []
+        m.cuentas.escuchar_publica(avisos.append)
+        await m.cuentas.borrar_pc(pc1.id)
+        ahora = dataclasses.replace(pc2, publica=True)
+        assert avisos == [ahora]
+        assert m.cuentas.pcs_de(cuenta.id) == [ahora, pc3]
+        assert sorted((p.id, p.publica) for p, _ in await m.almacen.pcs()) == [(pc2.id, True), (pc3.id, False)]
+        nuevas = m.nuevas()                                        # y queda guardado
+        await nuevas.cargar()
+        assert nuevas.pcs_de(cuenta.id) == [ahora, pc3]
+    correr(escenario)
+
+
+def test_sin_saber_las_conexiones_publica_la_ultima_que_se_creo():
+    async def escenario(m):
+        cuenta, pc1, pc2, pc3 = await _tres_pcs(m)
+        m.cuentas.consultar_conexiones(lambda pc_id: 99.0 if pc_id == pc2.id else None)
+        await m.cuentas.borrar_pc(pc2.id)                          # un receptor: no cambia nada
+        assert [p.publica for p in m.cuentas.pcs_de(cuenta.id)] == [True, False]
+        m.cuentas.consultar_conexiones(lambda pc_id: None)
+        await m.cuentas.borrar_pc(pc1.id)
+        assert m.cuentas.pcs_de(cuenta.id) == [dataclasses.replace(pc3, publica=True)]
+    correr(escenario)
+
+
+def test_si_no_se_puede_guardar_la_que_publica_queda_sin_publicar_y_la_proxima_asociada_publica(caplog):
+    async def escenario(m):
+        cuenta, pc1, pc2, _ = await _tres_pcs(m)
+
+        async def roto(pc_id, publica):
+            raise RuntimeError("base caída")
+        m.almacen.poner_publica = roto
+        avisos = []
+        m.cuentas.escuchar_publica(avisos.append)
+        await m.cuentas.borrar_pc(pc1.id)                          # la PC se desasoció igual
+        assert avisos == [] and not any(p.publica for p in m.cuentas.pcs_de(cuenta.id))
+        assert "base caída" in caplog.text
+        _, nueva, _ = await m.cuentas.asociar(await m.cuentas.link("pc", cuenta.id), "Nueva")
+        assert nueva.publica is True
+    correr(escenario)
+
+
+def test_dos_bajas_a_la_vez_dejan_a_la_que_queda_publicando():
+    """Se borra la que publica y, mientras se guarda, también la elegida para heredar: publica la que queda."""
+    async def escenario(m):
+        cuenta, pc1, pc2, pc3 = await _tres_pcs(m)
+        borrar = m.almacen.borrar_pc
+
+        async def borrar_lento(pc_id):
+            await asyncio.sleep(0.01)
+            await borrar(pc_id)
+        m.almacen.borrar_pc = borrar_lento
+        await asyncio.gather(m.cuentas.borrar_pc(pc1.id), m.cuentas.borrar_pc(pc3.id))
+        assert m.cuentas.pcs_de(cuenta.id) == [dataclasses.replace(pc2, publica=True)]
+        assert [(p.id, p.publica) for p, _ in await m.almacen.pcs()] == [(pc2.id, True)]
     correr(escenario)
 
 

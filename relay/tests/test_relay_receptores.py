@@ -443,8 +443,8 @@ def test_elegido_sin_oyentes_es_el_ultimo_conectado():
 
 def test_pc_borrada_se_desconecta():
     async def escenario(m):
-        cuenta, pc1, token1 = await m.cuenta()
-        pc2, token2 = await m.otra_pc(cuenta)
+        cuenta, pc2, token2 = await m.cuenta()
+        pc1, token1 = await m.otra_pc(cuenta)          # se borra un receptor: la que publica sigue igual
         control = await m.pc_en_linea(token1)
         audio = await m.conectar("/casa/audio?calidad=96", token1)
         otro = await m.pc_en_linea(token2)
@@ -461,6 +461,23 @@ def test_pc_borrada_se_desconecta():
         with pytest.raises(aiohttp.WSServerHandshakeError) as e:
             await m.conectar("/casa/control", token1)
         assert e.value.status == 401
+    correr(escenario)
+
+
+def test_borrar_la_que_publica_pasa_la_publicacion_a_la_ultima_conectada_y_la_reconecta():
+    async def escenario(m):
+        cuenta, pc1, token1 = await m.cuenta()
+        pc2, token2 = await m.otra_pc(cuenta)
+        pc3, token3 = await m.otra_pc(cuenta, "Tablet")               # la última que se sumó, pero nunca se conectó
+        ws2 = await m.pc_en_linea(token2)
+        await m.cuentas.borrar_pc(pc1.id)
+        assert [p.id for p in m.cuentas.pcs_de(cuenta.id) if p.publica] == [pc2.id]
+        assert await se_cierra(ws2)                                   # la PC reconecta y se entera por la bienvenida
+        ws2 = await m.conectar("/casa/control", token2)
+        await ws2.send_json({"tipo": "hola", "protocolo": 2, "calidades": [96]})
+        assert (await recibir(ws2, "bienvenida"))["publica"] is True
+        receptor = next(r for r in m.receptores.de_cuenta(cuenta.id) if r.pc.id == pc2.id)
+        assert receptor.pc.publica is True
     correr(escenario)
 
 

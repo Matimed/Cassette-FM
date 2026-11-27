@@ -116,6 +116,9 @@ el splash oscuro; la reproducción sigue con la pantalla apagada y se maneja des
 - **Otra PC** (o una reinstalada) se suma con un link de un solo uso para asociar, que se pide desde la web
   (`POST /api/links/pc`) o desde la administración. Queda como receptor, salvo que la cuenta ya no tenga ninguna PC que
   publique (se perdió o se desasoció desde la web): entonces pasa a publicar ella.
+- **Desasociar** una PC (desde la web, en *Tus PCs*) la corta en el acto. Si era la que publicaba y la cuenta tiene otras,
+  publica una de ellas: la que se conectó por última vez (si el sitio no lo sabe, la última que se sumó). Esa PC se
+  reconecta sola y su bienvenida le avisa que ahora publica.
 - Después de 5 intentos fallidos en un minuto (código del grupo, links, clave de administración, todos juntos), esas
   tres puertas quedan bloqueadas un minuto, también con lo correcto. Las sesiones y los tokens ya emitidos siguen. Un
   pedido a `/admin/` sin `Authorization: Bearer` no cuenta (los bots que barren rutas no bloquean a nadie).
@@ -134,7 +137,7 @@ el splash oscuro; la reproducción sigue con la pantalla apagada y se maneja des
 | `GET /api/escuchar?calidad=64` | sesión | El MP3 en vivo del receptor (32, 64, 96 o 160 kbps). 503 si se terminó el tráfico del mes. |
 | `GET /api/icono/<usuario>/<emisora>?v=<versión>` | sesión | El logo publicado de una emisora. |
 | `POST /api/links/pc` | sesión | `{url}` para asociar otra PC a la cuenta. |
-| `DELETE /api/pcs/<id>` | sesión | Desasocia una PC de la cuenta (se corta en el acto). |
+| `DELETE /api/pcs/<id>` | sesión | Desasocia una PC de la cuenta (se corta en el acto); si publicaba, otra de la cuenta pasa a publicar. |
 | `POST /casa/link-web` | token de la PC | `{url}` para entrar a la web. |
 | `GET /casa/cuenta` | token de la PC | `{usuario, nombre, pc, publica, pcs}`. |
 | `POST /casa/cerrar-sesiones` | token de la PC | Cierra todas las sesiones de la web de la cuenta. |
