@@ -96,6 +96,8 @@ Después de cada `docker push`: *Manual Deploy* → *Deploy latest reference*.
   cuenta todo lo que sirve (el audio a medida que sale; cada otra respuesta, con su cuerpo y unos 300 bytes de
   encabezados) y corta el audio al 95 % (`CORTE_TRAFICO`). El contador vive en la base: sobrevive a los reinicios.
 - **Reinicios.** Cuentas, cadenas y logos están en la base; cada PC se reconecta sola y no vuelve a subir lo que no cambió.
+  Si la base falla al guardar una cadena o una agenda, el sitio le corta el control a esa PC: reconecta y su bienvenida
+  le dice lo que de verdad quedó guardado. Lo mismo si manda dos cadenas a menos de 10 s (la PC ya espera 11).
 - **750 horas por mes**, justo para un servicio prendido todo el mes.
 
 ## Instalarla como app (Android)

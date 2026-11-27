@@ -30,6 +30,7 @@ class Ajustes:
     espera_orden: float = 10.0    # s que se espera el resultado de una orden
     vence_logo: float = 60.0      # s hasta volver a pedir un logo que no llegó
     ping: float = 20.0            # ping de los WebSockets de la PC
+    entre_cadenas: float = 10.0   # s mínimos entre dos cadenas de una misma PC: más seguido se le corta el control
 
 
 def _clave(env: Mapping[str, str], nombre: str, que_es: str) -> str:

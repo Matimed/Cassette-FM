@@ -114,7 +114,8 @@ class PuenteSitio:
                  reloj: Callable[[], float] = time.monotonic, ping_segundos: float = 20.0,
                  intervalo_estado: float = 0.5, espera_401: float = 300.0, gracia_control: float = 60.0,
                  espera: Espera | None = None, timeout_envio_audio: float = 10.0, latido_segundos: float = 120.0,
-                 intervalo_publicacion: float = 5.0, espera_bienvenida: float = 10.0, usuario: str | None = None):
+                 intervalo_publicacion: float = 5.0, espera_bienvenida: float = 10.0, usuario: str | None = None,
+                 entre_cadenas: float = 11.0):
         self._radio = radio
         self._difusores = difusores
         self._sitio = sitio.rstrip("/")
@@ -133,6 +134,9 @@ class PuenteSitio:
         self._latido = latido_segundos               # Render duerme el sitio tras 15 min sin mensajes entrantes
         self._intervalo_publicacion = intervalo_publicacion
         self._espera_bienvenida = espera_bienvenida
+        # el sitio corta el control si recibe dos cadenas a menos de 10 s: se espera un poco más (la red puede acercarlas)
+        self._entre_cadenas = entre_cadenas
+        self._ultima_cadena: float | None = None  # cuándo se mandó la última cadena (con `reloj`)
         self._ultimo_envio = 0.0
         self._parar = threading.Event()
         self._despertar = threading.Event()      # reconectar() corta la espera entre intentos
@@ -372,6 +376,8 @@ class PuenteSitio:
         cadena = self._cadena(estaciones)
         nueva = False
         if cadena["version"] != self._sitio_cadena:
+            if self._ultima_cadena is not None and self._reloj() - self._ultima_cadena < self._entre_cadenas:
+                return False                  # sale en una próxima revisión; sus agendas, recién con ella
             texto = json.dumps({"tipo": "cadena", **cadena}, ensure_ascii=False)
             peso = len(texto.encode("utf-8"))
             if peso >= MAX_MENSAJE:
@@ -382,6 +388,7 @@ class PuenteSitio:
                                MAX_MENSAJE // 2 ** 20)
                 return False                  # sin la cadena en el sitio, las agendas de sus emisoras no valen
             self._mandar_texto(ws, texto)
+            self._ultima_cadena = self._reloj()
             self._sitio_cadena = cadena["version"]
             nombres = {e["nombre"] for e in cadena["emisoras"]}
             self._sitio_agendas = {n: v for n, v in self._sitio_agendas.items() if n in nombres}

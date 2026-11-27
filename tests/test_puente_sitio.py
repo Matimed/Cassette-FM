@@ -890,3 +890,25 @@ def test_pc_que_el_sitio_dice_que_publica_publica(relay, armar):
     p = armar(radio, publica=False)
     cadena = relay.recibir_tipo(relay.control(), "cadena")
     assert [e["nombre"] for e in cadena["emisoras"]] == ["Rock"] and p.info()["publica"] is True
+
+
+def test_dos_cadenas_seguidas_salen_con_el_respiro_que_pide_el_sitio(relay, armar):
+    """El sitio corta el control si le llegan dos cadenas a menos de 10 s: la segunda espera, y sus agendas con ella."""
+    from cassette_fm.biblioteca import Pista
+    relay.bienvenida["publica"] = True
+    radio = RadioFalsa()
+    tema = Pista(ruta=None, duracion=100.0, titulo="T", fuente="spotify", uri="spotify:track:" + "a" * 22)
+    estaciones = [Estacion("Rock", (tema,), fuente="spotify")]
+    radio.estaciones = lambda: list(estaciones)
+    armar(radio, publica=True, intervalo_publicacion=0.05, entre_cadenas=0.8)
+    c = relay.control()
+    relay.recibir_tipo(c, "cadena")
+    inicio = time.monotonic()
+    estaciones.append(Estacion("Jazz", (tema,), fuente="spotify"))      # un rescan enseguida
+    recibidos = []
+    while not recibidos or recibidos[-1]["tipo"] != "cadena":
+        recibidos.append(relay.recibir(c, 3))
+    assert time.monotonic() - inicio >= 0.7
+    assert [e["nombre"] for e in recibidos[-1]["emisoras"]] == ["Rock", "Jazz"]
+    assert all(m.get("emisora") != "Jazz" for m in recibidos if m["tipo"] == "agenda")   # ninguna antes de su cadena
+    assert relay.recibir_tipo(c, "agenda")["emisora"] == "Jazz"

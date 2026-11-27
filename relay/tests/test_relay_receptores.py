@@ -47,11 +47,11 @@ class CadenasFalsas:
 class Mundo:
     """Cuentas con almacén en memoria, `Receptores` y un servidor aiohttp de verdad, todo en un mismo loop."""
 
-    def __init__(self, fabrica_cadenas=None):
+    def __init__(self, fabrica_cadenas=None, ajustes=AJUSTES):
         self.almacen = AlmacenMemoria()
-        self.cuentas = Cuentas(self.almacen, AJUSTES)
+        self.cuentas = Cuentas(self.almacen, ajustes)
         self.cadenas = fabrica_cadenas(self.almacen, self.cuentas) if fabrica_cadenas else CadenasFalsas()
-        self.receptores = Receptores(AJUSTES, self.cuentas, self.cadenas)
+        self.receptores = Receptores(ajustes, self.cuentas, self.cadenas)
         app = web.Application()
         app.router.add_get("/casa/control", self.receptores.control)
         app.router.add_get("/casa/audio", self.receptores.audio)
@@ -138,9 +138,9 @@ async def se_cierra(ws, timeout=2.0):
         return False
 
 
-def correr(escenario, fabrica_cadenas=None):
+def correr(escenario, fabrica_cadenas=None, ajustes=AJUSTES):
     async def principal():
-        m = Mundo(fabrica_cadenas)
+        m = Mundo(fabrica_cadenas, ajustes)
         await m.abrir()
         try:
             return await escenario(m)

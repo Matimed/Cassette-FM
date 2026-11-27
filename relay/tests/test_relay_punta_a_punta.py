@@ -19,7 +19,8 @@ def _puente(relay, rutas, radio, **kw):
     """El puente de esta PC, armado como `servicio.iniciar_sitio` con lo que guardó `cuenta.registrar`."""
     local, token = cuenta.leer(rutas)
     p = PuenteSitio(radio, kw.pop("difusores", None), relay.url, lambda: token, local.publica, dj_de,
-                    espera=EsperaCorta(), intervalo_publicacion=0.1, usuario=local.usuario, **kw)
+                    espera=EsperaCorta(), intervalo_publicacion=0.1, entre_cadenas=0.3, usuario=local.usuario,
+                    **kw)
     p.iniciar()
     return p
 

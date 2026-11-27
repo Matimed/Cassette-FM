@@ -81,6 +81,7 @@ def puente(relay, caplog):
         tokens.append(token)
         kw.setdefault("espera", EsperaCorta())
         kw.setdefault("intervalo_publicacion", 0.1)
+        kw.setdefault("entre_cadenas", 0.3)          # más que el `entre_cadenas` del sitio de prueba
         p = PuenteSitio(radio or RadioFalsa(), kw.pop("difusores", None), relay.url, lambda: token, publica, dj_de,
                         **kw)
         creados.append(p)

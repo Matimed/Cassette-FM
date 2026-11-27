@@ -80,7 +80,8 @@ class RelayEnHilo:
         self._hilo.join(5)
 
 
-AJUSTES_RAPIDOS = dict(gracia=0.2, espera_orden=1.0, vence_logo=0.5, trabado=0.5, sin_audio=1.0, ping=5.0)
+AJUSTES_RAPIDOS = dict(gracia=0.2, espera_orden=1.0, vence_logo=0.5, trabado=0.5, sin_audio=1.0, ping=5.0,
+                       entre_cadenas=0.2)
 
 
 @pytest.fixture

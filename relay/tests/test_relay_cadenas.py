@@ -1,5 +1,6 @@
 import asyncio
 import copy
+import dataclasses
 import json
 import logging
 
@@ -7,7 +8,8 @@ import pytest
 
 from cassette_relay.almacen import AlmacenMemoria
 from cassette_relay.cadenas import Cadenas, validar_agenda, validar_cadena
-from test_relay_receptores import PNG, Mundo, correr, esperar, recibir
+from cassette_relay.config import Ajustes
+from test_relay_receptores import AJUSTES, PNG, Mundo, correr, esperar, recibir, se_cierra
 
 URI = "spotify:track:" + "a" * 22
 
@@ -438,13 +440,21 @@ def test_mensaje_invalido_se_ignora_sin_cortar(caplog):
         assert await esperar(lambda: m.receptores.de_cuenta(cuenta.id)[0].estado is not None)
         assert m.cadenas.versiones(cuenta.id) == {"cadena": "v1", "agendas": {}}
         assert not ws.closed
-    correr(escenario, con_cadenas)
+    correr(escenario, con_cadenas, dataclasses.replace(AJUSTES, entre_cadenas=0))     # acá no importa lo seguido
     assert "cadena inválida" in caplog.text and "agenda inválida" in caplog.text
 
 
-def test_falla_del_almacen_no_corta_la_conexion(caplog):
+@pytest.mark.parametrize("que", ["cadena", "agenda"])
+def test_falla_del_almacen_corta_el_control_y_la_bienvenida_pone_al_dia(caplog, que):
+    """Guardar falló (no es un mensaje inválido): se corta el control, la PC reconecta y, como la bienvenida le dice lo
+    que el sitio de verdad tiene, vuelve a mandarlo."""
     class Roto(AlmacenMemoria):
         async def reemplazar_cadena(self, *args):
+            if que == "cadena":
+                raise OSError("se cayó la base")
+            await super().reemplazar_cadena(*args)
+
+        async def guardar_agenda(self, *args):
             raise OSError("se cayó la base")
 
     def con_base_rota(almacen, cuentas):
@@ -454,12 +464,43 @@ def test_falla_del_almacen_no_corta_la_conexion(caplog):
         cuenta, _, token = await m.cuenta("ana")
         ws = await m.pc_en_linea(token)
         await ws.send_json(cadena("v1", emisora("Rock")))
-        await ws.send_json(estado_pc_simple())              # el estado que sigue se atiende igual
-        assert await esperar(lambda: m.receptores.de_cuenta(cuenta.id)[0].estado is not None)
-        assert not ws.closed
+        if que == "agenda":
+            await ws.send_json(agenda("Rock", "a1"))
+        assert await se_cierra(ws)
+        ws = await m.conectar("/casa/control", token)
+        await ws.send_json({"tipo": "hola", "protocolo": 2, "calidades": [96]})
+        bienvenida = await recibir(ws, "bienvenida")
+        assert (bienvenida["cadena"], bienvenida["agendas"]) == (None if que == "cadena" else "v1", {})
+        await ws.close()
     caplog.set_level(logging.ERROR, logger="cassette_relay")
     correr(escenario, con_base_rota)
     assert "se cayó la base" in caplog.text
+
+
+def test_cadena_muy_seguida_corta_el_control(caplog):
+    """Una PC que manda cadenas más seguido que `entre_cadenas` (un bucle, un error) se corta: reconecta con su espera y
+    la bienvenida la pone al día. La cadena de más no se guarda."""
+    async def escenario(m):
+        cuenta, _, token = await m.cuenta("ana")
+        ws = await m.pc_en_linea(token)
+        await ws.send_json(cadena("v1", emisora("Rock")))
+        assert await esperar(lambda: m.cadenas.versiones(cuenta.id)["cadena"] == "v1")
+        await ws.send_json(cadena("v2", emisora("Jazz")))
+        assert await se_cierra(ws)
+        assert m.cadenas.versiones(cuenta.id)["cadena"] == "v1" and m.cadenas.nombres_de(cuenta.id) == ["Rock"]
+        await asyncio.sleep(0.3)                                # pasado el plazo, la misma cadena vale
+        ws = await m.pc_en_linea(token)
+        await ws.send_json(cadena("v2", emisora("Jazz")))
+        assert await esperar(lambda: m.cadenas.versiones(cuenta.id)["cadena"] == "v2")
+        assert not ws.closed
+        await ws.close()
+    caplog.set_level(logging.WARNING, logger="cassette_relay")
+    correr(escenario, con_cadenas, dataclasses.replace(AJUSTES, entre_cadenas=0.3))
+    assert "cadenas cada menos de" in caplog.text
+
+
+def test_entre_cadenas_por_defecto_son_10_segundos():
+    assert Ajustes(codigo_grupo="x" * 8, clave_admin="y" * 8).entre_cadenas == 10.0
 
 
 def test_reconexion_no_resube_lo_que_no_cambio():

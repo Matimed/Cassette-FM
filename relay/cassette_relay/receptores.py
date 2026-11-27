@@ -110,6 +110,7 @@ class Receptor:
         self._pedidos: dict[str, tuple[str, float]] = {}   # emisora → (versión pedida, cuándo)
         self._ordenes: dict[str, asyncio.Future] = {}
         self._ids = itertools.count(1)
+        self._ultima_cadena: float | None = None     # cuándo se guardó la última cadena que mandó (con `reloj`)
 
     @property
     def en_linea(self) -> bool:
@@ -220,26 +221,39 @@ class Receptor:
             if futuro is not None and not futuro.done():
                 futuro.set_result(mensaje)
         elif tipo in ("cadena", "agenda"):
-            await self._publicacion(tipo, mensaje)
+            await self._publicacion(conexion, tipo, mensaje)
         elif tipo == "latido":
             pass
         else:
             _log.warning("PC %d: tipo de mensaje desconocido %r; se ignora", self.pc.id, str(tipo)[:40])
 
-    async def _publicacion(self, tipo: str, mensaje: dict) -> None:
+    async def _publicacion(self, conexion: _Control, tipo: str, mensaje: dict) -> None:
         """`cadena` o `agenda` de la PC. Solo vale la de una PC que publica; lo que no sirve se ignora con un aviso,
-        sin cortar la conexión (la PC puede estar equivocada, pero el resto de lo que dice sigue valiendo)."""
+        sin cortar la conexión (la PC puede estar equivocada, pero el resto de lo que dice sigue valiendo).
+
+        Se corta el control (la PC reconecta con su espera y la bienvenida le dice lo que el sitio tiene de verdad) si
+        no se pudo guardar, o si manda cadenas más seguido que `entre_cadenas` (cada una cuesta reescribir la base)."""
         if not self.pc.publica:
             _log.warning("PC %d: manda %s pero no publica; se ignora", self.pc.id, tipo)
+            return
+        if (tipo == "cadena" and self._ultima_cadena is not None
+                and self._reloj() - self._ultima_cadena < self._a.entre_cadenas):
+            _log.warning("PC %d: manda cadenas cada menos de %g s; se corta el control", self.pc.id,
+                         self._a.entre_cadenas)
+            await conexion.cerrar()
             return
         guardar = self._cadenas.publicar if tipo == "cadena" else self._cadenas.agenda
         try:
             guardado = await guardar(self.pc.cuenta_id, mensaje)
         except Exception:
-            _log.exception("PC %d: no se pudo guardar la %s", self.pc.id, tipo)
+            _log.exception("PC %d: no se pudo guardar la %s; se corta el control para que reconecte y se ponga al día",
+                           self.pc.id, tipo)
+            await conexion.cerrar()
             return
         if not guardado:
             _log.warning("PC %d: %s inválida (o de algo que ya no está); se ignora", self.pc.id, tipo)
+        elif tipo == "cadena":
+            self._ultima_cadena = self._reloj()
 
     async def _hola(self, conexion: _Control, mensaje: dict) -> None:
         if mensaje.get("protocolo") != PROTOCOLO:
