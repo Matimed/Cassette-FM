@@ -1,0 +1,477 @@
+import asyncio
+import copy
+import logging
+
+import pytest
+
+from cassette_relay.almacen import AlmacenMemoria
+from cassette_relay.cadenas import Cadenas, validar_agenda, validar_cadena
+from test_relay_receptores import PNG, Mundo, correr, esperar, recibir
+
+URI = "spotify:track:" + "a" * 22
+
+
+def tema(uri=URI, **cambios):
+    return {"uri": uri, "duracion": 200.5, "titulo": "Artista - Canción", "artista": "Artista", "cancion": "Canción",
+            "album": "Álbum", "isrc": "USRC17607839", **cambios}
+
+
+def emisora(nombre="Rock", **cambios):
+    return {"nombre": nombre, "dj": {"voz": "es-AR-TomasNeural", "idioma": "es"}, "temas": [tema()], **cambios}
+
+
+def cadena(version="v1", *emisoras):
+    return {"tipo": "cadena", "version": version, "emisoras": list(emisoras) or [emisora()]}
+
+
+def agenda(nombre="Rock", version="a1", **cambios):
+    return {"tipo": "agenda", "emisora": nombre, "version": version, "corrimiento": 12.5,
+            "pedidos": [{"inicio": 30, "tema": tema()}], **cambios}
+
+
+def nueva(almacen=None, existe=None):
+    almacen = almacen or AlmacenMemoria()
+    return almacen, Cadenas(almacen, existe)
+
+
+def correr_cadenas(escenario, existe=None):
+    async def principal():
+        almacen, cadenas = nueva(existe=existe)
+        await cadenas.cargar()
+        return await escenario(almacen, cadenas)
+    return asyncio.run(principal())
+
+
+# --- validación ---
+
+def test_validar_cadena_deja_solo_lo_conocido():
+    sucio = cadena("v1", emisora(extra="x", dj={"voz": "v", "idioma": "es", "mas": 1},
+                                 temas=[tema(otro=1), tema(cancion=None, album=None, isrc=None, artista=None)]))
+    sucio["basura"] = 1
+    [e] = validar_cadena(sucio)
+    assert e["nombre"] == "Rock"
+    assert e["catalogo"]["dj"] == {"voz": "v", "idioma": "es"}
+    assert e["catalogo"]["temas"][0] == tema()
+    assert e["catalogo"]["temas"][1]["isrc"] is None and e["catalogo"]["temas"][1]["artista"] is None
+    assert set(e) == {"nombre", "catalogo"}
+
+
+def test_validar_cadena_admite_cadena_vacia():
+    assert validar_cadena(cadena("v1", )) is not None
+    assert validar_cadena({"version": "v1", "emisoras": []}) == []
+
+
+@pytest.mark.parametrize("malo", [
+    None, [], "x", 3,
+    {"emisoras": []},
+    {"version": "", "emisoras": []},
+    {"version": 3, "emisoras": []},
+    {"version": "v" * 201, "emisoras": []},
+    {"version": "v", "emisoras": "no"},
+    {"version": "v", "emisoras": [emisora(nombre=str(i)) for i in range(101)]},
+    {"version": "v", "emisoras": [emisora("A"), emisora("A")]},
+    {"version": "v", "emisoras": [emisora("")]},
+    {"version": "v", "emisoras": [emisora("x" * 101)]},
+    {"version": "v", "emisoras": [emisora(3)]},
+    {"version": "v", "emisoras": ["no es un dict"]},
+    {"version": "v", "emisoras": [emisora(dj="no")]},
+    {"version": "v", "emisoras": [emisora(dj={"voz": "v"})]},
+    {"version": "v", "emisoras": [emisora(dj={"voz": "v" * 51, "idioma": "es"})]},
+    {"version": "v", "emisoras": [emisora(dj={"voz": "v", "idioma": 3})]},
+    {"version": "v", "emisoras": [emisora(temas="no")]},
+    {"version": "v", "emisoras": [emisora(temas=[tema()] * 10001)]},
+    {"version": "v", "emisoras": [emisora(temas=["no"])]},
+    {"version": "v", "emisoras": [emisora(temas=[tema(uri="spotify:episode:" + "a" * 22)])]},
+    {"version": "v", "emisoras": [emisora(temas=[tema(uri="http://x.com/" + "a" * 22)])]},
+    {"version": "v", "emisoras": [emisora(temas=[tema(uri=URI + "\n")])]},
+    {"version": "v", "emisoras": [emisora(temas=[tema(uri="spotify:track:corta")])]},
+    {"version": "v", "emisoras": [emisora(temas=[tema(duracion=0)])]},
+    {"version": "v", "emisoras": [emisora(temas=[tema(duracion=-3)])]},
+    {"version": "v", "emisoras": [emisora(temas=[tema(duracion=float("nan"))])]},
+    {"version": "v", "emisoras": [emisora(temas=[tema(duracion=float("inf"))])]},
+    {"version": "v", "emisoras": [emisora(temas=[tema(duracion=True)])]},
+    {"version": "v", "emisoras": [emisora(temas=[tema(duracion="200")])]},
+    {"version": "v", "emisoras": [emisora(temas=[tema(titulo=None)])]},
+    {"version": "v", "emisoras": [emisora(temas=[tema(titulo="t" * 301)])]},
+    {"version": "v", "emisoras": [emisora(temas=[tema(artista="t" * 301)])]},
+    {"version": "v", "emisoras": [emisora(temas=[tema(cancion="t" * 301)])]},
+    {"version": "v", "emisoras": [emisora(temas=[tema(album="t" * 301)])]},
+    {"version": "v", "emisoras": [emisora(temas=[tema(isrc="I" * 21)])]},
+    {"version": "v", "emisoras": [emisora(temas=[tema(isrc=5)])]},
+    {"version": "v", "emisoras": [emisora(temas=[{k: v for k, v in tema().items() if k != "uri"}])]},
+])
+def test_validar_cadena_rechaza(malo):
+    assert validar_cadena(malo) is None
+
+
+def test_validar_agenda_deja_solo_lo_conocido():
+    sucia = agenda(extra=1)
+    sucia["pedidos"][0]["otro"] = 2
+    assert validar_agenda(sucia) == {"emisora": "Rock", "version": "a1", "corrimiento": 12.5,
+                                     "pedidos": [{"inicio": 30, "tema": tema()}]}
+    assert validar_agenda(agenda(pedidos=[]))["pedidos"] == []
+
+
+@pytest.mark.parametrize("mala", [
+    None, [], "x",
+    agenda(nombre=""), agenda(nombre=3), agenda(nombre="x" * 101),
+    agenda(version=""), agenda(version=3),
+    agenda(corrimiento="3"), agenda(corrimiento=True), agenda(corrimiento=float("nan")),
+    agenda(corrimiento=float("inf")),
+    agenda(pedidos="no"), agenda(pedidos=["no"]), agenda(pedidos=[{"inicio": 1}]),
+    agenda(pedidos=[{"inicio": "1", "tema": tema()}]), agenda(pedidos=[{"inicio": float("nan"), "tema": tema()}]),
+    agenda(pedidos=[{"inicio": True, "tema": tema()}]),
+    agenda(pedidos=[{"inicio": 1, "tema": tema(duracion=0)}]),
+    agenda(pedidos=[{"inicio": 1, "tema": tema(uri="otra cosa")}]),
+    agenda(pedidos=[{"inicio": i, "tema": tema()} for i in range(51)]),
+])
+def test_validar_agenda_rechaza(mala):
+    assert validar_agenda(mala) is None
+
+
+def test_validar_no_modifica_lo_que_recibe():
+    mensaje = cadena("v1", emisora(extra="x"))
+    antes = copy.deepcopy(mensaje)
+    validar_cadena(mensaje)
+    assert mensaje == antes
+
+
+# --- Cadenas ---
+
+def test_publicar_guarda_y_sobrevive_a_un_cargar_nuevo():
+    async def escenario():
+        almacen, cadenas = nueva()
+        await almacen.crear_cuenta("ana", "Ana")
+        await cadenas.cargar()
+        assert cadenas.versiones(1) == {"cadena": None, "agendas": {}}
+        assert await cadenas.publicar(1, cadena("v1", emisora("Rock"), emisora("Jazz")))
+        assert await cadenas.agenda(1, agenda("Jazz", "a7"))
+        assert await cadenas.poner_icono(1, "Rock", "i1", "image/png", PNG)
+        assert cadenas.versiones(1) == {"cadena": "v1", "agendas": {"Jazz": "a7"}}
+        assert cadenas.nombres_de(1) == ["Rock", "Jazz"]
+        assert cadenas.icono(1, "Rock") == ("i1", "image/png", PNG)
+        assert cadenas.icono_version(1, "Rock") == "i1" and cadenas.icono_version(1, "Jazz") is None
+        antes = cadenas.emisoras_de(1)
+
+        otra = Cadenas(almacen)                 # como después de un reinicio del sitio
+        await otra.cargar()
+        assert otra.versiones(1) == cadenas.versiones(1)
+        assert otra.nombres_de(1) == ["Rock", "Jazz"]
+        assert otra.icono(1, "Rock") == ("i1", "image/png", PNG)
+        assert otra.emisoras_de(1) == antes
+        jazz = otra.emisoras_de(1)[1]
+        assert jazz.agenda == {"corrimiento": 12.5, "pedidos": [{"inicio": 30, "tema": tema()}]}
+        assert jazz.catalogo == {"dj": {"voz": "es-AR-TomasNeural", "idioma": "es"}, "temas": [tema()]}
+    asyncio.run(escenario())
+
+
+def test_cadena_vacia_se_recuerda_tras_cargar():
+    async def escenario():
+        almacen, cadenas = nueva()
+        await almacen.crear_cuenta("ana", "Ana")
+        await cadenas.cargar()
+        assert await cadenas.publicar(1, {"version": "vacia", "emisoras": []})
+        otra = Cadenas(almacen)
+        await otra.cargar()
+        assert otra.versiones(1) == {"cadena": "vacia", "agendas": {}}
+        assert otra.nombres_de(1) == []
+    asyncio.run(escenario())
+
+
+def test_publicar_de_nuevo_conserva_agenda_e_icono_de_las_que_siguen():
+    async def escenario(almacen, cadenas):
+        await almacen.crear_cuenta("ana", "Ana")
+        await cadenas.publicar(1, cadena("v1", emisora("Rock"), emisora("Jazz")))
+        await cadenas.agenda(1, agenda("Rock", "a1"))
+        await cadenas.agenda(1, agenda("Jazz", "a2"))
+        await cadenas.poner_icono(1, "Rock", "i1", "image/png", PNG)
+        await cadenas.poner_icono(1, "Jazz", "i2", "image/png", PNG)
+        await cadenas.publicar(1, cadena("v2", emisora("Pop"), emisora("Rock", temas=[tema(duracion=99)])))
+        assert cadenas.nombres_de(1) == ["Pop", "Rock"]                      # el orden es el de la cadena nueva
+        assert cadenas.versiones(1) == {"cadena": "v2", "agendas": {"Rock": "a1"}}
+        assert cadenas.icono_version(1, "Rock") == "i1" and cadenas.icono_version(1, "Jazz") is None
+        assert cadenas.emisoras_de(1)[1].catalogo["temas"][0]["duracion"] == 99
+        # y lo mismo después de recargar
+        otra = Cadenas(almacen)
+        await otra.cargar()
+        assert otra.emisoras_de(1) == cadenas.emisoras_de(1)
+    correr_cadenas(escenario)
+
+
+@pytest.mark.parametrize("mala", [
+    cadena("v2", emisora(temas=[tema(uri="spotify:episode:" + "a" * 22)])),
+    {"version": "v2", "emisoras": [emisora(f"E{i}") for i in range(101)]},
+    cadena("v2", emisora("Rock"), emisora("Rock")),
+    cadena("v2", emisora(temas=[tema(duracion=0)])),
+    "no es un dict",
+], ids=["uri-no-spotify", "101-emisoras", "nombre-repetido", "duracion-cero", "no-dict"])
+def test_cadena_invalida_no_toca_lo_guardado(mala):
+    async def escenario(almacen, cadenas):
+        await almacen.crear_cuenta("ana", "Ana")
+        assert await cadenas.publicar(1, cadena("v1", emisora("Rock")))
+        await cadenas.agenda(1, agenda("Rock", "a1"))
+        antes = cadenas.emisoras_de(1)
+        assert not await cadenas.publicar(1, mala)
+        assert cadenas.versiones(1) == {"cadena": "v1", "agendas": {"Rock": "a1"}}
+        assert cadenas.emisoras_de(1) == antes
+        assert await almacen.version_cadena(1) == "v1"
+        assert [e.nombre for e in await almacen.emisoras()] == ["Rock"]
+    correr_cadenas(escenario)
+
+
+def test_agenda_de_emisora_que_no_esta():
+    async def escenario(almacen, cadenas):
+        await almacen.crear_cuenta("ana", "Ana")
+        assert not await cadenas.agenda(1, agenda("Rock"))              # sin cadena
+        await cadenas.publicar(1, cadena("v1", emisora("Rock")))
+        assert not await cadenas.agenda(1, agenda("Jazz"))
+        assert not await cadenas.agenda(1, agenda("Rock", corrimiento="x"))   # inválida
+        assert cadenas.versiones(1)["agendas"] == {}
+        assert all(e.agenda is None for e in await almacen.emisoras())
+        assert await cadenas.agenda(1, agenda("Rock", "a9"))
+        assert cadenas.versiones(1)["agendas"] == {"Rock": "a9"}
+    correr_cadenas(escenario)
+
+
+def test_icono_solo_de_emisoras_de_la_cadena():
+    async def escenario(almacen, cadenas):
+        await almacen.crear_cuenta("ana", "Ana")
+        await almacen.crear_cuenta("beto", "Beto")
+        assert not await cadenas.poner_icono(1, "Rock", "i1", "image/png", PNG)      # sin cadena
+        await cadenas.publicar(1, cadena("v1", emisora("Rock")))
+        assert not await cadenas.poner_icono(1, "Jazz", "i1", "image/png", PNG)
+        assert not await cadenas.poner_icono(2, "Rock", "i1", "image/png", PNG)      # es de la cuenta 1
+        assert cadenas.icono(1, "Jazz") is None and cadenas.icono(2, "Rock") is None
+        assert all(e.icono is None for e in await almacen.emisoras())
+        assert await cadenas.poner_icono(1, "Rock", "i1", "image/png", PNG)
+        assert cadenas.icono(1, "Rock") == ("i1", "image/png", PNG)
+    correr_cadenas(escenario)
+
+
+def test_cada_cuenta_tiene_su_cadena():
+    async def escenario(almacen, cadenas):
+        await almacen.crear_cuenta("ana", "Ana")
+        await almacen.crear_cuenta("beto", "Beto")
+        await cadenas.publicar(1, cadena("va", emisora("Rock")))
+        await cadenas.publicar(2, cadena("vb", emisora("Rock"), emisora("Jazz")))
+        assert cadenas.nombres_de(1) == ["Rock"] and cadenas.nombres_de(2) == ["Rock", "Jazz"]
+        assert cadenas.versiones(1)["cadena"] == "va" and cadenas.versiones(2)["cadena"] == "vb"
+        assert cadenas.nombres_de(3) == [] and cadenas.versiones(3) == {"cadena": None, "agendas": {}}
+    correr_cadenas(escenario)
+
+
+def test_leer_no_consulta_la_base():
+    class Prohibido(AlmacenMemoria):
+        async def emisoras(self):
+            raise AssertionError("leer no tiene que ir a la base")
+
+        async def version_cadena(self, cuenta_id):
+            raise AssertionError("leer no tiene que ir a la base")
+
+    async def escenario():
+        almacen = Prohibido()
+        await almacen.crear_cuenta("ana", "Ana")
+        cadenas = Cadenas(almacen)                      # sin cargar: no hay nada, y leer no falla
+        assert cadenas.versiones(1)["cadena"] is None
+        await cadenas.publicar(1, cadena())
+        cadenas.versiones(1), cadenas.nombres_de(1), cadenas.icono(1, "Rock"), cadenas.emisoras_de(1)
+    asyncio.run(escenario())
+
+
+def test_cuenta_borrada_en_pleno_publicar_no_revive_en_memoria():
+    class Lento(AlmacenMemoria):
+        """Deja pasar el tiempo dentro de cada escritura, como una base de verdad."""
+        def __init__(self):
+            super().__init__()
+            self.suelta = asyncio.Event()
+
+        async def reemplazar_cadena(self, *args):
+            await self.suelta.wait()
+            await super().reemplazar_cadena(*args)
+
+        async def guardar_agenda(self, *args):
+            await self.suelta.wait()
+            await super().guardar_agenda(*args)
+
+        async def guardar_icono(self, *args):
+            await self.suelta.wait()
+            await super().guardar_icono(*args)
+
+    async def escenario():
+        almacen = Lento()
+        vivas = {1}
+        cadenas = Cadenas(almacen, lambda cuenta_id: cuenta_id in vivas)
+        await almacen.crear_cuenta("ana", "Ana")
+
+        tarea = asyncio.create_task(cadenas.publicar(1, cadena("v1", emisora("Rock"))))
+        await asyncio.sleep(0.01)
+        vivas.clear()                                   # se borra la cuenta con la publicación en vuelo
+        cadenas.olvidar(1)
+        almacen.suelta.set()
+        assert await tarea is False
+        assert cadenas.versiones(1) == {"cadena": None, "agendas": {}}
+        assert cadenas.nombres_de(1) == [] and cadenas.emisoras_de(1) == []
+
+        # lo mismo para la agenda y el logo: la cuenta existía al empezar y se borra en el medio
+        vivas.add(1)
+        almacen.suelta.set()
+        assert await cadenas.publicar(1, cadena("v1", emisora("Rock")))
+        almacen.suelta.clear()
+        tareas = [asyncio.create_task(cadenas.agenda(1, agenda("Rock"))),
+                  asyncio.create_task(cadenas.poner_icono(1, "Rock", "i", "image/png", PNG))]
+        await asyncio.sleep(0.01)
+        vivas.clear()
+        cadenas.olvidar(1)
+        almacen.suelta.set()
+        assert await asyncio.gather(*tareas) == [False, False]
+        assert cadenas.nombres_de(1) == [] and cadenas.icono(1, "Rock") is None
+    asyncio.run(escenario())
+
+
+def test_cuenta_que_no_existe_no_publica():
+    async def escenario(almacen, cadenas):
+        assert not await cadenas.publicar(7, cadena())
+        assert cadenas.versiones(7)["cadena"] is None and await almacen.version_cadena(7) is None
+    correr_cadenas(escenario, existe=lambda cuenta_id: False)
+
+
+def test_olvidar_suelta_la_cuenta_de_memoria():
+    async def escenario(almacen, cadenas):
+        await almacen.crear_cuenta("ana", "Ana")
+        await cadenas.publicar(1, cadena())
+        cadenas.olvidar(1)
+        cadenas.olvidar(1)                              # dos veces no pasa nada
+        assert cadenas.nombres_de(1) == [] and cadenas.versiones(1)["cadena"] is None
+    correr_cadenas(escenario)
+
+
+def test_dos_publicaciones_seguidas_quedan_en_orden():
+    async def escenario(almacen, cadenas):
+        await almacen.crear_cuenta("ana", "Ana")
+        await asyncio.gather(cadenas.publicar(1, cadena("v1", emisora("A"))),
+                             cadenas.publicar(1, cadena("v2", emisora("B"))))
+        assert cadenas.versiones(1)["cadena"] == "v2" and cadenas.nombres_de(1) == ["B"]
+        assert await almacen.version_cadena(1) == "v2"
+    correr_cadenas(escenario)
+
+
+# --- por los receptores ---
+
+def con_cadenas(almacen, cuentas):
+    return Cadenas(almacen, lambda cuenta_id: cuentas.cuenta(cuenta_id) is not None)
+
+
+def test_pc_publica_su_cadena_y_la_agenda_por_el_control():
+    async def escenario(m):
+        cuenta, _, token = await m.cuenta("ana")
+        ws = await m.pc_en_linea(token)
+        await ws.send_json(cadena("v1", emisora("Rock"), emisora("Jazz")))
+        assert await esperar(lambda: m.cadenas.versiones(cuenta.id)["cadena"] == "v1")
+        await ws.send_json(agenda("Jazz", "a3"))
+        assert await esperar(lambda: m.cadenas.versiones(cuenta.id)["agendas"] == {"Jazz": "a3"})
+        assert not ws.closed
+    correr(escenario, con_cadenas)
+
+
+def test_pc_que_no_publica_no_cambia_la_cadena(caplog):
+    caplog.set_level(logging.WARNING, logger="cassette_relay")
+
+    async def escenario(m):
+        cuenta, _, token_duena = await m.cuenta("ana")
+        _, token = await m.otra_pc(cuenta)
+        duena = await m.pc_en_linea(token_duena)
+        await duena.send_json(cadena("v1", emisora("Rock")))
+        assert await esperar(lambda: m.cadenas.versiones(cuenta.id)["cadena"] == "v1")
+
+        ws = await m.pc_en_linea(token)                      # la otra PC no publica
+        await ws.send_json(cadena("v2", emisora("Otra")))
+        await ws.send_json(agenda("Rock", "a1"))
+        await ws.send_json(estado_pc_simple())
+        await asyncio.sleep(0.1)
+        assert m.cadenas.versiones(cuenta.id) == {"cadena": "v1", "agendas": {}}
+        assert m.cadenas.nombres_de(cuenta.id) == ["Rock"]
+        assert not ws.closed
+    correr(escenario, con_cadenas)
+    assert "no publica" in caplog.text
+
+
+def estado_pc_simple():
+    return {"tipo": "estado", "seq": 1, "encendida": True, "estacion": "Rock", "pista": "x", "estaciones": ["Rock"],
+            "fuente": "spotify", "segundo": 1.0, "oyentes": 0, "iconos": {}}
+
+
+def test_mensaje_invalido_se_ignora_sin_cortar(caplog):
+    caplog.set_level(logging.WARNING, logger="cassette_relay")
+
+    async def escenario(m):
+        cuenta, _, token = await m.cuenta("ana")
+        ws = await m.pc_en_linea(token)
+        await ws.send_json(cadena("v1", emisora("Rock")))
+        assert await esperar(lambda: m.cadenas.versiones(cuenta.id)["cadena"] == "v1")
+        await ws.send_json(cadena("v2", emisora(temas=[tema(duracion=0)])))
+        await ws.send_json(agenda("Rock", corrimiento="x"))
+        await ws.send_json({"tipo": "cadena"})
+        await ws.send_json(agenda("Jazz", "a1"))              # de una emisora que no está
+        await ws.send_json(estado_pc_simple())                # y la conexión sigue andando
+        assert await esperar(lambda: m.receptores.de_cuenta(cuenta.id)[0].estado is not None)
+        assert m.cadenas.versiones(cuenta.id) == {"cadena": "v1", "agendas": {}}
+        assert not ws.closed
+    correr(escenario, con_cadenas)
+    assert "cadena inválida" in caplog.text and "agenda inválida" in caplog.text
+
+
+def test_falla_del_almacen_no_corta_la_conexion(caplog):
+    class Roto(AlmacenMemoria):
+        async def reemplazar_cadena(self, *args):
+            raise OSError("se cayó la base")
+
+    def con_base_rota(almacen, cuentas):
+        return Cadenas(Roto(), lambda cuenta_id: cuentas.cuenta(cuenta_id) is not None)
+
+    async def escenario(m):
+        cuenta, _, token = await m.cuenta("ana")
+        ws = await m.pc_en_linea(token)
+        await ws.send_json(cadena("v1", emisora("Rock")))
+        await ws.send_json(estado_pc_simple())              # el estado que sigue se atiende igual
+        assert await esperar(lambda: m.receptores.de_cuenta(cuenta.id)[0].estado is not None)
+        assert not ws.closed
+    caplog.set_level(logging.ERROR, logger="cassette_relay")
+    correr(escenario, con_base_rota)
+    assert "se cayó la base" in caplog.text
+
+
+def test_reconexion_no_resube_lo_que_no_cambio():
+    async def escenario(m):
+        cuenta, _, token = await m.cuenta("ana")
+        ws = await m.pc_en_linea(token)
+        await ws.send_json(cadena("v1", emisora("Rock"), emisora("Jazz")))
+        await ws.send_json(agenda("Rock", "a1"))
+        await ws.send_json(agenda("Jazz", "a2"))
+        assert await esperar(lambda: m.cadenas.versiones(cuenta.id)["agendas"] == {"Rock": "a1", "Jazz": "a2"})
+        await ws.close()
+
+        ws = await m.conectar("/casa/control", token)         # la PC vuelve (o el sitio se reinició)
+        await ws.send_json({"tipo": "hola", "protocolo": 2, "calidades": [96]})
+        bienvenida = await recibir(ws, "bienvenida")
+        assert bienvenida["cadena"] == "v1"
+        assert bienvenida["agendas"] == {"Rock": "a1", "Jazz": "a2"}
+
+        # y tras un reinicio del sitio (otro Cadenas cargado de la misma base) pasa lo mismo
+        reiniciadas = Cadenas(m.almacen)
+        await reiniciadas.cargar()
+        assert reiniciadas.versiones(cuenta.id) == {"cadena": "v1", "agendas": {"Rock": "a1", "Jazz": "a2"}}
+    correr(escenario, con_cadenas)
+
+
+def test_logo_de_emisora_de_la_cadena_por_los_receptores():
+    async def escenario(m):
+        cuenta, _, token = await m.cuenta("ana")
+        ws = await m.pc_en_linea(token)
+        await ws.send_json(cadena("v1", emisora("Rock")))
+        assert await esperar(lambda: m.cadenas.nombres_de(cuenta.id) == ["Rock"])
+        async with m.subir("Rock", token, v="i1") as r:
+            assert r.status == 204
+        async with m.subir("Jazz", token, v="i1") as r:
+            assert r.status == 400
+        assert m.cadenas.icono(cuenta.id, "Rock") == ("i1", "image/png", PNG)
+    correr(escenario, con_cadenas)

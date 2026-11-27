@@ -41,6 +41,12 @@ class Cadenas(Protocol):
     async def poner_icono(self, cuenta_id: int, nombre: str, version: str, tipo: str, datos: bytes) -> bool:
         """Guarda el logo; False si no se pudo (la emisora ya no está en la cadena)."""
 
+    async def publicar(self, cuenta_id: int, mensaje: dict) -> bool:
+        """Guarda la cadena que mandó la PC; False si el mensaje no vale (no se toca nada)."""
+
+    async def agenda(self, cuenta_id: int, mensaje: dict) -> bool:
+        """Guarda la agenda de una emisora de la cadena; False si no vale o la emisora no está."""
+
 
 def nombre_en_ruta(request: web.Request, prefijo: str) -> str:
     """El nombre de la emisora tal como vino en la ruta (url-encoded, puede tener `/` y `?` codificados)."""
@@ -193,10 +199,27 @@ class Receptor:
             futuro = self._ordenes.get(str(mensaje.get("id")))
             if futuro is not None and not futuro.done():
                 futuro.set_result(mensaje)
+        elif tipo in ("cadena", "agenda"):
+            await self._publicacion(tipo, mensaje)
         elif tipo == "latido":
             pass
         else:
             _log.warning("PC %d: tipo de mensaje desconocido %r; se ignora", self.pc.id, str(tipo)[:40])
+
+    async def _publicacion(self, tipo: str, mensaje: dict) -> None:
+        """`cadena` o `agenda` de la PC. Solo vale la de una PC que publica; lo que no sirve se ignora con un aviso,
+        sin cortar la conexión (la PC puede estar equivocada, pero el resto de lo que dice sigue valiendo)."""
+        if not self.pc.publica:
+            _log.warning("PC %d: manda %s pero no publica; se ignora", self.pc.id, tipo)
+            return
+        guardar = self._cadenas.publicar if tipo == "cadena" else self._cadenas.agenda
+        try:
+            guardado = await guardar(self.pc.cuenta_id, mensaje)
+        except Exception:
+            _log.exception("PC %d: no se pudo guardar la %s", self.pc.id, tipo)
+            return
+        if not guardado:
+            _log.warning("PC %d: %s inválida (o de algo que ya no está); se ignora", self.pc.id, tipo)
 
     async def _hola(self, conexion: _Control, mensaje: dict) -> None:
         if mensaje.get("protocolo") != PROTOCOLO:

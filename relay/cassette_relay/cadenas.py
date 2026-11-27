@@ -1,0 +1,223 @@
+"""Las cadenas publicadas: lo que cada PC le cuenta al sitio de sus emisoras (catálogo, agenda y logo).
+
+La PC es la única fuente, pero el sitio no se fía de ella: `validar_cadena` y `validar_agenda` revisan todo lo que
+llega (tipos, largos, números finitos, URIs de Spotify) y devuelven una copia con solo las claves conocidas, o None.
+
+`Cadenas` guarda además todo en memoria (leer no consulta la base) y lo mantiene igual que el almacén: cada cambio va
+primero a la base y recién si salió bien, a la memoria."""
+import asyncio
+import dataclasses
+import math
+import re
+from collections.abc import Callable
+
+from .almacen import Almacen, EmisoraGuardada
+
+MAX_EMISORAS = 100
+MAX_TEMAS = 10_000
+MAX_PEDIDOS = 50
+_MAX_NOMBRE = 100
+_MAX_TEXTO = 300             # titulo, artista, cancion y album
+_MAX_ISRC = 20
+_MAX_DJ = 50                 # voz e idioma
+_MAX_VERSION = 200
+_URI = re.compile(r"spotify:track:[A-Za-z0-9]{22}")
+
+
+def _texto(valor: object, maximo: int, *, vacio: bool = True, nulo: bool = False) -> bool:
+    if valor is None:
+        return nulo
+    return isinstance(valor, str) and len(valor) <= maximo and (vacio or bool(valor))
+
+
+def _numero(valor: object) -> bool:
+    """Un número de verdad: ni bool, ni nan, ni infinito."""
+    return isinstance(valor, (int, float)) and not isinstance(valor, bool) and math.isfinite(valor)
+
+
+def _tema(t: object) -> dict | None:
+    if not isinstance(t, dict):
+        return None
+    uri, duracion = t.get("uri"), t.get("duracion")
+    if not (isinstance(uri, str) and _URI.fullmatch(uri)) or not _numero(duracion) or duracion <= 0:
+        return None
+    # el artista también puede faltar: `CatalogoSpotify` lo deja en None si la pista no trae artistas
+    if (not _texto(t.get("titulo"), _MAX_TEXTO) or not _texto(t.get("artista"), _MAX_TEXTO, nulo=True)
+            or not _texto(t.get("cancion"), _MAX_TEXTO, nulo=True) or not _texto(t.get("album"), _MAX_TEXTO, nulo=True)
+            or not _texto(t.get("isrc"), _MAX_ISRC, nulo=True)):
+        return None
+    return {"uri": uri, "duracion": duracion, "titulo": t["titulo"], "artista": t.get("artista"),
+            "cancion": t.get("cancion"), "album": t.get("album"), "isrc": t.get("isrc")}
+
+
+def _emisora(e: object) -> dict | None:
+    if not isinstance(e, dict) or not _texto(e.get("nombre"), _MAX_NOMBRE, vacio=False):
+        return None
+    dj, temas = e.get("dj"), e.get("temas")
+    if not isinstance(dj, dict) or not _texto(dj.get("voz"), _MAX_DJ) or not _texto(dj.get("idioma"), _MAX_DJ):
+        return None
+    if not isinstance(temas, list) or len(temas) > MAX_TEMAS:
+        return None
+    limpios = [_tema(t) for t in temas]
+    if None in limpios:
+        return None
+    return {"nombre": e["nombre"],
+            "catalogo": {"dj": {"voz": dj["voz"], "idioma": dj["idioma"]}, "temas": limpios}}
+
+
+def validar_cadena(mensaje: object) -> list[dict] | None:
+    """Las emisoras como `{"nombre", "catalogo": {"dj", "temas"}}` (lo que guarda el almacén), o None si algo no
+    cumple. Una cadena sin emisoras es válida: es lo que queda cuando se borran todas."""
+    if not isinstance(mensaje, dict) or not _texto(mensaje.get("version"), _MAX_VERSION, vacio=False):
+        return None
+    emisoras = mensaje.get("emisoras")
+    if not isinstance(emisoras, list) or len(emisoras) > MAX_EMISORAS:
+        return None
+    limpias = [_emisora(e) for e in emisoras]
+    if None in limpias or len({e["nombre"] for e in limpias}) != len(limpias):
+        return None
+    return limpias
+
+
+def validar_agenda(mensaje: object) -> dict | None:
+    """`{"emisora", "version", "corrimiento", "pedidos"}` limpio, o None."""
+    if (not isinstance(mensaje, dict) or not _texto(mensaje.get("emisora"), _MAX_NOMBRE, vacio=False)
+            or not _texto(mensaje.get("version"), _MAX_VERSION, vacio=False) or not _numero(mensaje.get("corrimiento"))):
+        return None
+    pedidos = mensaje.get("pedidos")
+    if not isinstance(pedidos, list) or len(pedidos) > MAX_PEDIDOS:
+        return None
+    limpios = []
+    for p in pedidos:
+        tema = _tema(p.get("tema")) if isinstance(p, dict) else None
+        if tema is None or not _numero(p.get("inicio")):
+            return None
+        limpios.append({"inicio": p["inicio"], "tema": tema})
+    return {"emisora": mensaje["emisora"], "version": mensaje["version"], "corrimiento": mensaje["corrimiento"],
+            "pedidos": limpios}
+
+
+class Cadenas:
+    """Las cadenas de todas las cuentas, en memoria y en el almacén.
+
+    `cuenta_existe(cuenta_id)` dice si la cuenta sigue viva (se la pasa quien arma el sitio, con `Cuentas.cuenta`):
+    después de cada `await` al almacén se vuelve a mirar, para que una cuenta que se borró mientras se publicaba no
+    reaparezca en la memoria. Quien borra una cuenta tiene que llamar a `olvidar` después de `Cuentas.borrar`.
+
+    Las escrituras de una misma cuenta van de a una (un lock por cuenta), así la memoria queda en el mismo orden
+    que la base. Lo que devuelven `emisoras_de` y `icono` es lo guardado en memoria: no se modifica."""
+
+    def __init__(self, almacen: Almacen, cuenta_existe: Callable[[int], bool] | None = None):
+        self._almacen = almacen
+        self._existe = cuenta_existe or (lambda cuenta_id: True)
+        self._versiones: dict[int, str] = {}
+        self._emisoras: dict[int, dict[str, EmisoraGuardada]] = {}      # cuenta -> nombre -> emisora, en orden
+        self._locks: dict[int, asyncio.Lock] = {}
+
+    async def cargar(self) -> None:
+        """Trae todo de la base (al arrancar el sitio)."""
+        versiones: dict[int, str] = {}
+        for cuenta in await self._almacen.cuentas():
+            version = await self._almacen.version_cadena(cuenta.id)
+            if version is not None:
+                versiones[cuenta.id] = version
+        emisoras: dict[int, dict[str, EmisoraGuardada]] = {}
+        for e in await self._almacen.emisoras():
+            emisoras.setdefault(e.cuenta_id, {})[e.nombre] = e
+        self._versiones, self._emisoras = versiones, emisoras
+
+    def olvidar(self, cuenta_id: int) -> None:
+        """Saca a la cuenta de la memoria (se borró)."""
+        self._versiones.pop(cuenta_id, None)
+        self._emisoras.pop(cuenta_id, None)
+        self._locks.pop(cuenta_id, None)
+
+    # --- lectura (solo memoria) ---
+
+    def versiones(self, cuenta_id: int) -> dict:
+        """`{"cadena": versión o None, "agendas": {emisora: versión}}`: lo que va en la `bienvenida`."""
+        return {"cadena": self._versiones.get(cuenta_id),
+                "agendas": {e.nombre: e.agenda_version for e in self.emisoras_de(cuenta_id)
+                            if e.agenda_version is not None}}
+
+    def emisoras_de(self, cuenta_id: int) -> list[EmisoraGuardada]:
+        return list(self._emisoras.get(cuenta_id, {}).values())
+
+    def nombres_de(self, cuenta_id: int) -> list[str]:
+        return list(self._emisoras.get(cuenta_id, {}))
+
+    def icono(self, cuenta_id: int, nombre: str) -> tuple[str, str, bytes] | None:
+        emisora = self._emisoras.get(cuenta_id, {}).get(nombre)
+        return emisora.icono if emisora is not None else None
+
+    def icono_version(self, cuenta_id: int, nombre: str) -> str | None:
+        icono = self.icono(cuenta_id, nombre)
+        return icono[0] if icono is not None else None
+
+    # --- escritura ---
+
+    def _lock(self, cuenta_id: int) -> asyncio.Lock:
+        return self._locks.setdefault(cuenta_id, asyncio.Lock())
+
+    async def publicar(self, cuenta_id: int, mensaje: object) -> bool:
+        """Reemplaza la cadena de la cuenta. False si el mensaje no vale o la cuenta ya no existe (no se toca nada)."""
+        emisoras = validar_cadena(mensaje)
+        if emisoras is None or not self._existe(cuenta_id):
+            return False
+        version = mensaje["version"]
+        async with self._lock(cuenta_id):
+            if not await self._escribir(cuenta_id, self._almacen.reemplazar_cadena(cuenta_id, version, emisoras)):
+                return False
+            previas = self._emisoras.get(cuenta_id, {})
+            nuevas = {}
+            for e in emisoras:
+                vieja = previas.get(e["nombre"])
+                nuevas[e["nombre"]] = EmisoraGuardada(
+                    cuenta_id, e["nombre"], version, e["catalogo"],
+                    vieja.agenda if vieja else None, vieja.agenda_version if vieja else None,
+                    vieja.icono if vieja else None)
+            self._emisoras[cuenta_id] = nuevas
+            self._versiones[cuenta_id] = version
+        return True
+
+    async def agenda(self, cuenta_id: int, mensaje: object) -> bool:
+        """Guarda la agenda de una emisora de la cadena. False si no vale o la emisora no está."""
+        limpia = validar_agenda(mensaje)
+        if limpia is None:
+            return False
+        nombre = limpia["emisora"]
+        agenda = {"corrimiento": limpia["corrimiento"], "pedidos": limpia["pedidos"]}
+        async with self._lock(cuenta_id):
+            if not self._existe(cuenta_id) or nombre not in self._emisoras.get(cuenta_id, {}):
+                return False
+            if not await self._escribir(
+                    cuenta_id, self._almacen.guardar_agenda(cuenta_id, nombre, agenda, limpia["version"])):
+                return False
+            self._reemplazar(cuenta_id, nombre, agenda=agenda, agenda_version=limpia["version"])
+        return True
+
+    async def poner_icono(self, cuenta_id: int, nombre: str, version: str, tipo: str, datos: bytes) -> bool:
+        """Guarda el logo de una emisora de la cadena. False si la emisora no está (o la cuenta ya no existe)."""
+        async with self._lock(cuenta_id):
+            if not self._existe(cuenta_id) or nombre not in self._emisoras.get(cuenta_id, {}):
+                return False
+            if not await self._escribir(cuenta_id, self._almacen.guardar_icono(cuenta_id, nombre, version, tipo, datos)):
+                return False
+            self._reemplazar(cuenta_id, nombre, icono=(version, tipo, datos))
+        return True
+
+    async def _escribir(self, cuenta_id: int, escritura) -> bool:
+        """Espera la escritura en el almacén. False si, mientras tanto, la cuenta dejó de existir (no hay que tocar la
+        memoria); si falló por otra cosa, el error sigue su camino."""
+        try:
+            await escritura
+        except Exception:
+            if not self._existe(cuenta_id):          # la base la rechazó porque ya no está
+                return False
+            raise
+        return self._existe(cuenta_id)
+
+    def _reemplazar(self, cuenta_id: int, nombre: str, **campos) -> None:
+        por_nombre = self._emisoras.get(cuenta_id, {})
+        if nombre in por_nombre:
+            por_nombre[nombre] = dataclasses.replace(por_nombre[nombre], **campos)
