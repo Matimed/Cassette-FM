@@ -65,8 +65,11 @@ matimed/cassette-relay:dev` desde el worktree, y en Render *Manual Deploy* → *
 
 ## C. La instancia de desarrollo en esta PC
 
-La arma Claude (hacen falta dos cambios chicos en la rama: elegir el nombre del sink de audio y apagar MPRIS y las teclas
-multimedia en la instancia de desarrollo, para que no choque con la de siempre). Queda así:
+Ya está armada (27/11): carpetas en `~/.local/share/cassette-fm/dev/` (copia de tus emisoras, logos y la API key de
+Soloist; config sin `[nube]`, con `puerto = 7711`, `bus_nombre = "radio_dev"`, `mpris = false`, `[lan]` apagada y Soloist en
+el 9788 como "cassette-fm dev"), las unidades `cassette-fm-dev` y `cassette-soloist-dev` (sin habilitar: no arrancan solas
+al prender la PC) y el comando `cassette-dev`, que es `cassette` apuntando a todo eso. `cassette-dev start`/`stop` solo
+tocan las dos unidades de desarrollo, nunca la radio de siempre, el DJ ni Ollama.
 
 | | Radio de siempre | Desarrollo |
 |---|---|---|
@@ -80,16 +83,37 @@ multimedia en la instancia de desarrollo, para que no choque con la de siempre).
 | Comando | `cassette` | `cassette-dev` |
 | Sitio | `cassette-fm.onrender.com` (protocolo viejo) | `cassette-fm-dev.onrender.com` |
 
-Pasos que vas a tener que hacer vos en esa parte (los dos abren el navegador o piden algo tuyo):
+Lo que falta te toca a vos (piden tu celular o tu navegador), en este orden:
 
-1. `cassette-dev spotify login` — darle permiso a la instancia de desarrollo en tu cuenta de Spotify (su propio token: no
-   comparte el de la radio de siempre, así no se invalidan entre sí).
-2. Emparejar su Soloist con tu cuenta (como cuando instalaste Spotify: el script lo guía).
-3. `cassette-dev registrar https://cassette-fm-dev.onrender.com` — te pide el código del grupo (el de `sitio-dev.env`) y
-   tu nombre de usuario para el sitio. Después, `systemctl --user restart cassette-fm-dev`.
+1. **Emparejar el Soloist de desarrollo** (una sola vez). Abrí Spotify en el celular, en la misma Wi-Fi, y corré:
+
+   ```fish
+   ~/.local/share/cassette-fm/soloist/bin/soloist -n "cassette-fm dev" \
+       -k (cat ~/.local/share/cassette-fm/dev/config/cassette-fm/soloist.key) \
+       -D ~/.local/share/cassette-fm/dev/soloist/datos -C ~/.local/share/cassette-fm/dev/cache/cassette-fm/soloist --pair
+   ```
+
+   En el celular, tocá el ícono de dispositivos y elegí **«cassette-fm dev»**. Cuando diga que quedó emparejado, cortalo con
+   Ctrl+C si no termina solo.
+2. **Darle permiso de Spotify** a la instancia de desarrollo (se abre el navegador; su token es propio):
+
+   ```fish
+   cassette-dev spotify login
+   ```
+
+3. **Levantarla**: `cassette-dev start`, y `cassette-dev list` tiene que mostrar tus emisoras.
+4. **Con el sitio de la parte B andando, registrarla**:
+
+   ```fish
+   cassette-dev registrar https://cassette-fm-dev.onrender.com
+   systemctl --user restart cassette-fm-dev
+   ```
+
+   Te pide el código del grupo (el de `sitio-dev.env`) y tu nombre de usuario para el sitio.
 
 **Ojo:** las dos instancias usan tu misma cuenta de Spotify, que suena en un dispositivo a la vez. Cuando sintonices en la
-de desarrollo, la de siempre se calla y avisa, y al revés. Pueden estar levantadas las dos, no sonando las dos.
+de desarrollo, la de siempre se calla y avisa, y al revés. Pueden estar levantadas las dos, no sonando las dos. Para
+escuchar la de desarrollo en esta PC: `cassette-dev on` (su volumen es aparte: `cassette-dev vol 50`).
 
 ## D. La prueba
 
