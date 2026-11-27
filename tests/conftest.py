@@ -240,6 +240,9 @@ class _AudioRouterInerte:
     """Con `bus_audio` prendido por defecto, ningún test debe tocar el audio real de quien lo corre."""
     local_monitor_enabled = False
 
+    def __init__(self, sink="radio_virtual"):
+        self.sink = sink
+
     def create_bus(self): pass
     def env(self): return None
     def set_local_volume(self, percent): pass

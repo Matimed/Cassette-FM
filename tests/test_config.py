@@ -467,3 +467,55 @@ def test_segundos_hasta_dormir_invalido(tmp_path, malo):
     archivo.write_text(f"segundos_hasta_dormir = {malo}\n")
     with pytest.raises(ErrorConfig, match="segundos_hasta_dormir"):
         cargar_config(archivo)
+
+
+# --- instancia de desarrollo al lado de la de siempre (docs/prueba-sitio-dev.md) ---
+
+def test_bus_nombre_y_mpris_por_defecto(tmp_path):
+    c = cargar_config(tmp_path / "no-existe.toml")
+    assert c.bus_nombre == "radio_virtual"
+    assert c.mpris is True
+
+
+def test_bus_nombre_y_mpris_se_leen_del_toml(tmp_path):
+    archivo = tmp_path / "config.toml"
+    archivo.write_text('bus_nombre = "radio_dev"\nmpris = false\n')
+    c = cargar_config(archivo)
+    assert c.bus_nombre == "radio_dev"
+    assert c.mpris is False
+
+
+@pytest.mark.parametrize("valor", ['""', '"radio dev"', '"radio.dev"', '"r;rm"', "3", '"' + "x" * 41 + '"'])
+def test_bus_nombre_invalido(tmp_path, valor):
+    archivo = tmp_path / "config.toml"
+    archivo.write_text(f"bus_nombre = {valor}\n")
+    with pytest.raises(ErrorConfig, match="bus_nombre"):
+        cargar_config(archivo)
+
+
+def test_mpris_tiene_que_ser_booleano(tmp_path):
+    archivo = tmp_path / "config.toml"
+    archivo.write_text('mpris = "no"\n')
+    with pytest.raises(ErrorConfig, match="mpris"):
+        cargar_config(archivo)
+
+
+def test_la_instancia_separa_la_carpeta_de_sockets(monkeypatch, tmp_path):
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "r"))
+    monkeypatch.setenv("CASSETTE_INSTANCIA", "dev")
+    assert rutas().runtime == tmp_path / "r" / "cassette-fm-dev"
+    monkeypatch.delenv("XDG_RUNTIME_DIR")
+    assert rutas().runtime == Path(f"/tmp/cassette-fm-dev-{os.getuid()}")
+
+
+@pytest.mark.parametrize("valor", ["Dev", "../x", "a b", "x" * 21])
+def test_instancia_invalida(monkeypatch, valor):
+    monkeypatch.setenv("CASSETTE_INSTANCIA", valor)
+    with pytest.raises(ErrorConfig, match="CASSETTE_INSTANCIA"):
+        rutas()
+
+
+def test_instancia_vacia_es_la_de_siempre(monkeypatch, tmp_path):
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "r"))
+    monkeypatch.setenv("CASSETTE_INSTANCIA", "")
+    assert rutas().runtime == tmp_path / "r" / "cassette-fm"

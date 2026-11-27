@@ -90,6 +90,8 @@ class Config:
     normalizar: bool = True   # filtro dynaudnorm de mpv: parejiza el volumen entre temas
     ajuste_volumen_db: float = 0.0   # nivel de las emisoras locales (y la estática) frente a la voz y Spotify, en el bus
     segundos_hasta_dormir: float = 60.0   # sin oyentes tanto tiempo, la radio se duerme sola (ver vigilante.py)
+    bus_nombre: str = "radio_virtual"      # el sink del bus de audio; otro nombre deja convivir dos instancias
+    mpris: bool = True                     # anunciarse por MPRIS y pedir las teclas multimedia (no en la de desarrollo)
     dj: ConfigDJ = ConfigDJ()
     estaciones_dj: Mapping[str, ConfigDJ] = field(default_factory=dict)   # overrides ya fusionados
     spotify: ConfigSpotify = ConfigSpotify()
@@ -178,17 +180,30 @@ def _xdg(variable: str, por_defecto: Path) -> Path:
     return Path(valor) if valor else por_defecto
 
 
+def _instancia() -> str:
+    """El sufijo de la carpeta de sockets: `CASSETTE_INSTANCIA=dev` deja correr una instancia de desarrollo al lado de la
+    de siempre sin compartir los sockets de mpv (docs/prueba-sitio-dev.md). Vacía o sin definir: la de siempre."""
+    valor = os.environ.get("CASSETTE_INSTANCIA", "")
+    if valor and not _NOMBRE_INSTANCIA.fullmatch(valor):
+        raise ErrorConfig("CASSETTE_INSTANCIA tiene que ser de 1 a 20 minúsculas, números o '-' (p. ej. dev)")
+    return f"cassette-fm-{valor}" if valor else "cassette-fm"
+
+
 def rutas() -> Rutas:
     home = Path.home()
     runtime = os.environ.get("XDG_RUNTIME_DIR")
+    instancia = _instancia()
     return Rutas(
         config=_xdg("XDG_CONFIG_HOME", home / ".config") / "cassette-fm" / "config.toml",
         estado=_xdg("XDG_STATE_HOME", home / ".local" / "state") / "cassette-fm" / "estado.json",
         cache=_xdg("XDG_CACHE_HOME", home / ".cache") / "cassette-fm" / "duraciones.json",
-        runtime=(Path(runtime) / "cassette-fm" if runtime
-                 else Path(f"/tmp/cassette-fm-{os.getuid()}")),
+        runtime=(Path(runtime) / instancia if runtime
+                 else Path(f"/tmp/{instancia}-{os.getuid()}")),
     )
 
+
+_NOMBRE_BUS = re.compile(r"[A-Za-z0-9_-]{1,40}")
+_NOMBRE_INSTANCIA = re.compile(r"[a-z0-9-]{1,20}")
 
 _NOMBRE_TIPO = {str: "un texto", int: "un número entero", bool: "true o false"}
 
@@ -207,7 +222,7 @@ def cargar_config(archivo: Path) -> Config:
     if "nube" in datos:
         raise ErrorConfig(f"{archivo}: la sección [nube] ya no existe: borrala de config.toml y registrá esta PC con `cassette registrar`")
     conocidas = {"raiz_musica", "puerto", "avisos", "normalizar", "bus_audio", "ajuste_volumen_db",
-                 "segundos_hasta_dormir"}
+                 "segundos_hasta_dormir", "bus_nombre", "mpris"}
     datos = {k: v for k, v in datos.items() if k in conocidas}
     if "ajuste_volumen_db" in datos:
         datos["ajuste_volumen_db"] = _numero(archivo, "ajuste_volumen_db", datos["ajuste_volumen_db"])
@@ -219,9 +234,12 @@ def cargar_config(archivo: Path) -> Config:
             raise ErrorConfig(f"{archivo}: 'segundos_hasta_dormir' tiene que ser mayor que 0")
     for clave, valor in datos.items():
         tipo = {"raiz_musica": str, "puerto": int, "avisos": bool, "normalizar": bool,
-                "bus_audio": bool, "ajuste_volumen_db": float, "segundos_hasta_dormir": float}[clave]
+                "bus_audio": bool, "ajuste_volumen_db": float, "segundos_hasta_dormir": float,
+                "bus_nombre": str, "mpris": bool}[clave]
         if not isinstance(valor, tipo) or (tipo is int and isinstance(valor, bool)):
             raise ErrorConfig(f"{archivo}: '{clave}' tiene que ser {_NOMBRE_TIPO[tipo]}")
+    if "bus_nombre" in datos and not _NOMBRE_BUS.fullmatch(datos["bus_nombre"]):
+        raise ErrorConfig(f"{archivo}: 'bus_nombre' tiene que ser de 1 a 40 letras, números, '_' o '-' (p. ej. \"radio_dev\")")
     if "puerto" in datos and not 1 <= datos["puerto"] <= 65535:
         raise ErrorConfig(f"{archivo}: 'puerto' tiene que estar entre 1 y 65535")
     if "raiz_musica" in datos:

@@ -527,7 +527,8 @@ def test_servir_sin_bus_igual_arranca(tmp_path, dir_corto, caplog):
 class RouterDeServicioFalso:
     instancias = []
 
-    def __init__(self):
+    def __init__(self, sink="radio_virtual"):
+        self.sink = sink
         self.llamadas = []
         self.local_monitor_enabled = False
         RouterDeServicioFalso.instancias.append(self)
@@ -589,6 +590,36 @@ def test_servir_sin_pactl_arranca_igual_sin_bus(tmp_path, dir_corto, crear_mp3, 
     finally:
         parar.set()
         hilo.join(3)
+
+
+def test_servir_de_desarrollo_usa_su_bus_y_no_se_anuncia_por_mpris(tmp_path, dir_corto, crear_mp3, monkeypatch):
+    """La instancia de desarrollo convive con la de siempre: otro sink y sin MPRIS ni teclas multimedia."""
+    RouterDeServicioFalso.instancias.clear()
+    monkeypatch.setattr(servicio, "AudioRouter", RouterDeServicioFalso)
+
+    class MprisProhibido:
+        def __init__(self, *a, **kw):
+            raise AssertionError("con mpris = false no se crea el servicio MPRIS")
+
+    monkeypatch.setattr(servicio, "ServicioMpris", MprisProhibido)
+    musica = tmp_path / "musica"
+    crear_mp3(musica / "A" / "a.mp3", 30, titulo="Tema A")
+    rutas = Rutas(config=tmp_path / "config.toml", estado=tmp_path / "st" / "estado.json",
+                  cache=tmp_path / "cache" / "d.json", runtime=dir_corto)
+    puerto = puerto_libre()
+    parar = threading.Event()
+    hilo = threading.Thread(target=servir, kwargs=dict(
+        config=Config(raiz_musica=musica, puerto=puerto, avisos=False, bus_audio=True, bus_nombre="radio_dev",
+                      mpris=False), rutas=rutas, parar=parar, extra_args_mpv=["--ao=null"]), daemon=True)
+    hilo.start()
+    try:
+        assert esperar_servicio(puerto)["estaciones"] == ["A"]
+    finally:
+        parar.set()
+        hilo.join(3)
+    assert not hilo.is_alive()
+    (router,) = RouterDeServicioFalso.instancias
+    assert router.sink == "radio_dev"
 
 
 # --- radio por la LAN ---

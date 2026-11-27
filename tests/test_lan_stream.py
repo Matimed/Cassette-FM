@@ -365,3 +365,18 @@ def test_un_al_conectarse_que_falla_no_impide_el_stream(banco, caplog):
     cola = d.suscribir()
     assert cola is not None and d.cantidad_oyentes() == 1
     assert "sin emisoras" in caplog.text
+
+
+def test_el_difusor_lee_el_monitor_del_bus_que_le_digan():
+    lanzados = []
+
+    def lanzar(comando):
+        lanzados.append(comando)
+        return ProcesoFalso(comando)
+
+    d = Difusor(lambda: FUENTE_MONITOR, lanzar=lanzar, arranque_segundos=0, dispositivo="radio_dev.monitor")
+    try:
+        d.suscribir()
+        assert "device=radio_dev.monitor" in lanzados[0]
+    finally:
+        d.cerrar()

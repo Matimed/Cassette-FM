@@ -197,7 +197,7 @@ def servir(config: Config, rutas: Rutas, avisar: Callable[[str, str], None] | No
     router = env_audio = None
     if config.bus_audio:
         try:
-            router = AudioRouter()
+            router = AudioRouter(sink=config.bus_nombre)
             router.create_bus()
             env_audio = router.env()
             # mpv en PipeWire usa por defecto su salida nativa, que ignora PULSE_SINK; los args del usuario van después
@@ -240,10 +240,13 @@ def servir(config: Config, rutas: Rutas, avisar: Callable[[str, str], None] | No
     radio = Radio(reproductor, estaciones, estado,
                   guardar=lambda e: guardar_estado(rutas.estado, e),
                   escanear=escanear, avisar=avisar, iconos=catalogo.iconos, router=router, **extra_radio)
-    # teclas multimedia y botones del parlante; sin bus de sesión la radio anda igual
-    mpris = ServicioMpris(radio, direccion=bus_mpris)
-    radio.al_cambiar = mpris.cambio
-    mpris.iniciar()
+    # teclas multimedia y botones del parlante; sin bus de sesión la radio anda igual. La instancia de desarrollo
+    # (`mpris = false`) no se anuncia, así no le saca las teclas a la de siempre
+    mpris = None
+    if config.mpris:
+        mpris = ServicioMpris(radio, direccion=bus_mpris)
+        radio.al_cambiar = mpris.cambio
+        mpris.iniciar()
     preparar_recuperacion(radio, rutas, soloist)
     if planificador is not None:
         planificador.iniciar()
@@ -252,7 +255,8 @@ def servir(config: Config, rutas: Rutas, avisar: Callable[[str, str], None] | No
     if router is not None and (config.lan.activo or rutas.cuenta.exists()):
         # un codificador por calidad, compartido por la LAN y el sitio central
         difusores = Difusores(lambda: FUENTE_MONITOR if radio.encendida else FUENTE_ESTATICA,
-                              max_oyentes=config.lan.max_oyentes, al_conectarse=radio.despertar_para_red)
+                              max_oyentes=config.lan.max_oyentes, al_conectarse=radio.despertar_para_red,
+                              dispositivo=f"{router.sink}.monitor")
     radio.oyentes_red = difusores.total_oyentes if difusores is not None else (lambda: 0)
     try:
         cerrar_lan = iniciar_lan(config, rutas, radio, router, difusores=difusores)
@@ -290,7 +294,7 @@ def servir(config: Config, rutas: Rutas, avisar: Callable[[str, str], None] | No
         pasos = [paso for paso in (sitio[0] if sitio is not None else None, cerrar_lan) if paso is not None]
         if difusores is not None:               # después del sitio y la LAN, que son sus oyentes
             pasos.append(lambda: (parar_difusores.set(), difusores.cerrar()))
-        pasos += [servidor.shutdown, servidor.server_close, mpris.cerrar]
+        pasos += [servidor.shutdown, servidor.server_close] + ([mpris.cerrar] if mpris else [])
         if vigilante is not None:
             pasos.append(vigilante.cerrar)        # antes de apagar la radio: que no la duerma él mientras se cierra
         if planificador is not None:

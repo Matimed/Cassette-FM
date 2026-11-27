@@ -64,8 +64,9 @@ class Difusor:
                  max_oyentes: int = 4, gracia_segundos: float = 5.0, cola_max: int = 25,
                  estabilidad_segundos: float = 2.0, reloj: Callable[[], float] = time.monotonic,
                  arranque_segundos: float = 1.0, kbps: int = 160,
-                 al_conectarse: Callable[[], None] | None = None):
+                 al_conectarse: Callable[[], None] | None = None, dispositivo: str = "radio_virtual.monitor"):
         self.kbps = kbps
+        self._dispositivo = dispositivo              # el monitor del bus de audio (otro nombre en la instancia de desarrollo)
         self._al_conectarse = al_conectarse     # aviso de cada conexión nueva (despierta a la radio)
         self._fuente_actual = fuente_actual
         self._lanzar = lanzar
@@ -153,7 +154,7 @@ class Difusor:
 
     def _arrancar(self) -> None:
         fuente = self._fuente_actual()
-        proceso = self._lanzar(comando_gst(fuente, kbps=self.kbps))
+        proceso = self._lanzar(comando_gst(fuente, self._dispositivo, kbps=self.kbps))
         self._proceso, self._fuente_en_uso, self._candidata = proceso, fuente, None
         self._listo, self._fallo = threading.Event(), None
         threading.Thread(target=self._leer, args=(proceso, self._listo), daemon=True, name="lan-codificador").start()
@@ -196,7 +197,7 @@ class Difusor:
                 return f"el codificador terminó al arrancar: {lineas[-1][:200]}"
         except (AttributeError, OSError, ValueError):
             pass
-        return "el codificador terminó al arrancar (¿está el bus radio_virtual?)"
+        return "el codificador terminó al arrancar (¿está el bus de audio?)"
 
     def _leer(self, proceso, listo: threading.Event) -> None:
         leer = getattr(proceso.stdout, "read1", proceso.stdout.read)
