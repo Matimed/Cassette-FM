@@ -1,22 +1,33 @@
-"""La API privada de los oyentes (`/api/…`): acceso, estado, órdenes, logos y el audio en vivo."""
+"""La API del sitio central: registro y cuenta desde la PC (`/api/registro`, `/api/asociar`, `/casa/…`), la web con
+su sesión (`/entrar/<link>`, `/api/…`) y la administración (`/admin/…`).
+
+Credenciales: la web entra con la cookie firmada de `Cuentas`; la PC, con su token (`Authorization: Bearer`); la
+administración, con `ADMIN_PASSWORD` en el mismo encabezado. Ninguna aparece en los logs."""
 import asyncio
+import hmac
 import json
 import logging
 import socket
+import urllib.parse
 
 from aiohttp import web
 
-from .acceso import DURACION_SESION, Acceso, Identidad
-from .casa import Casa, nombre_en_ruta
+from .almacen import Cuenta, Pc
+from .cadenas import Cadenas
 from .config import CALIDADES, Ajustes
-from .oyentes import Oyentes
+from .cuentas import DURACION_SESION, Cuentas, ErrorCuenta
+from .receptores import Receptor, Receptores
+from .trafico import Trafico
 
 _log = logging.getLogger("cassette_relay.api")
 
 COOKIE = "sesion"
-IDENTIDAD = web.RequestKey("identidad", Identidad)    # la identidad con que se entró, en cada pedido a /api/
-_MAX_CUERPO = 4 * 1024          # los pedidos JSON de los oyentes son chicos
+CUENTA = web.RequestKey("cuenta", Cuenta)    # la cuenta de la sesión, en cada pedido a /api/ que la pide
+_SIN_SESION = ("/api/registro", "/api/asociar")
+_MAX_CUERPO = 4 * 1024          # los pedidos JSON son chicos
 _SNDBUF_OYENTE = 16 * 1024     # chico: que el atraso de un oyente lento se vea en su cola y no en el kernel
+_BLOQUEADO = "demasiados intentos: probá de nuevo en un minuto"
+_FUERA_DE_LINEA = "la radio está fuera de línea"
 
 
 def _error(status: int, texto: str) -> web.Response:
@@ -24,7 +35,7 @@ def _error(status: int, texto: str) -> web.Response:
 
 
 async def _leer_acotado(request: web.Request, maximo: int) -> bytes | None:
-    """El cuerpo, o None si pasa de `maximo` (sin leer más de eso: `entrar` no pide clave antes de leer)."""
+    """El cuerpo, o None si pasa de `maximo` (sin leer más de eso: el registro no pide credencial antes de leer)."""
     if (request.content_length or 0) > maximo:
         return None
     datos = bytearray()
@@ -37,81 +48,191 @@ async def _leer_acotado(request: web.Request, maximo: int) -> bytes | None:
             return None
 
 
+async def _json(request: web.Request) -> tuple[dict | None, web.Response | None]:
+    """El cuerpo JSON (un objeto; vacío da `{}`), o una respuesta de error: 415 si no es JSON, 413 si pasa de 4 KB,
+    400 si está roto o no es un objeto."""
+    if request.content_type != "application/json":
+        return None, _error(415, "el pedido tiene que ser JSON")
+    crudo = await _leer_acotado(request, _MAX_CUERPO)
+    if crudo is None:
+        return None, _error(413, "pedido demasiado grande")
+    if not crudo:
+        return {}, None
+    try:
+        cuerpo = json.loads(crudo)
+    except ValueError:
+        return None, _error(400, "JSON roto")
+    if not isinstance(cuerpo, dict):
+        return None, _error(400, "el pedido tiene que ser un objeto JSON")
+    return cuerpo, None
+
+
 def _bearer(request: web.Request) -> str | None:
     encabezado = request.headers.get("Authorization", "")
     return encabezado[len("Bearer "):] if encabezado.startswith("Bearer ") else None
 
 
+def _esquema(request: web.Request) -> str:
+    """`http` o `https` tal como lo ve quien pidió: detrás del proxy de Render viene en X-Forwarded-Proto."""
+    return request.headers.get("X-Forwarded-Proto", "").split(",", 1)[0].strip().lower() or request.scheme
+
+
+def _sitio(request: web.Request) -> str:
+    return f"{_esquema(request)}://{request.host}"
+
+
+def _a_la_pagina(destino: str) -> web.Response:
+    """303 a la página; sin cache ni referer, que la URL de donde se viene lleva el link."""
+    return web.Response(status=303, headers={"Location": destino, "Cache-Control": "no-store",
+                                             "Referrer-Policy": "no-referrer"})
+
+
+def _pc_json(pc: Pc) -> dict:
+    return {"id": pc.id, "nombre": pc.nombre, "publica": pc.publica}
+
+
 class Api:
-    def __init__(self, ajustes: Ajustes, casa: Casa, oyentes: Oyentes, acceso: Acceso):
+    def __init__(self, ajustes: Ajustes, cuentas: Cuentas, cadenas: Cadenas, receptores: Receptores,
+                 trafico: Trafico):
         self._a = ajustes
-        self._casa = casa
-        self._oyentes = oyentes
-        self._acceso = acceso
+        self._cuentas = cuentas
+        self._cadenas = cadenas
+        self._receptores = receptores
+        self._trafico = trafico
 
     def rutas(self, app: web.Application) -> None:
         app.middlewares.append(self._middleware)
-        app.router.add_post("/api/entrar", self.entrar)
-        app.router.add_post("/api/salir", self.salir)
-        app.router.add_get("/api/estado", self.estado)
-        app.router.add_post("/api/sintonizar", self.sintonizar)
-        app.router.add_post("/api/siguiente", self.siguiente)
-        app.router.add_post("/api/anterior", self.anterior)
-        app.router.add_get("/api/escuchar", self.escuchar)
-        app.router.add_get("/api/icono/{nombre:.+}", self.icono)
+        r = app.router
+        r.add_post("/api/registro", self.registro)
+        r.add_post("/api/asociar", self.asociar)
+        r.add_get("/entrar/{link}", self.entrar)
+        r.add_post("/api/salir", self.salir)
+        r.add_get("/api/estado", self.estado)
+        r.add_post("/api/sintonizar", self.sintonizar)
+        r.add_post("/api/siguiente", self.siguiente)
+        r.add_post("/api/anterior", self.anterior)
+        r.add_get("/api/escuchar", self.escuchar)
+        r.add_get("/api/icono/{resto:.+}", self.icono)
+        r.add_post("/api/links/pc", self.link_pc)
+        r.add_delete("/api/pcs/{id}", self.desasociar)
+        r.add_post("/casa/link-web", self.link_web)
+        r.add_get("/casa/cuenta", self.cuenta_de_pc)
+        r.add_post("/casa/cerrar-sesiones", self.cerrar_sesiones)
+        r.add_delete("/casa/cuenta", self.borrar_desde_pc)
+        r.add_get("/admin/cuentas", self.admin_cuentas)
+        r.add_delete("/admin/cuentas/{usuario}", self.admin_borrar)
+        r.add_post("/admin/cuentas/{usuario}/link-pc", self.admin_link_pc)
 
-    # --- acceso ---
+    # --- credenciales ---
 
     @web.middleware
     async def _middleware(self, request: web.Request, handler):
-        if not request.path.startswith("/api/") or request.path == "/api/entrar":
-            return await handler(request)
-        identidad = self._acceso.identidad_de_sesion(request.cookies.get(COOKIE))
-        if identidad is not None:
-            request[IDENTIDAD] = identidad
-            return await handler(request)
+        ruta = request.path
+        if ruta.startswith("/api/") and ruta not in _SIN_SESION:
+            cuenta = self._cuentas.cuenta_de_sesion(request.cookies.get(COOKIE))
+            if cuenta is None:
+                return _error(401, "hace falta entrar con el link que te da tu PC")
+            request[CUENTA] = cuenta
+        elif ruta.startswith("/admin/"):
+            if (rechazo := self._rechazo_admin(request)) is not None:
+                return rechazo
+        return await handler(request)
+
+    def _rechazo_admin(self, request: web.Request) -> web.Response | None:
+        """None si la clave de administración es la correcta; si no, el 401 (que cuenta como intento fallido) o el
+        429 mientras dure el bloqueo, aunque la clave sea la buena."""
+        intentos = self._cuentas.intentos
+        if intentos.bloqueado():
+            return _error(429, _BLOQUEADO)
         clave = _bearer(request)
-        if clave is None:
-            return _error(401, "hace falta entrar con la clave")
-        resultado, identidad = self._acceso.probar(clave)
-        if resultado == "ok":
-            request[IDENTIDAD] = identidad
-            return await handler(request)
-        if resultado == "bloqueado":
-            return _error(429, "demasiados intentos: probá de nuevo en un minuto")
-        _log.warning("clave incorrecta (encabezado Authorization)")
-        return _error(401, "clave incorrecta")
+        esperada = self._a.clave_admin.encode("utf-8", "surrogatepass")
+        if clave is None or not hmac.compare_digest(clave.encode("utf-8", "surrogatepass"), esperada):
+            intentos.fallo()
+            _log.warning("administración: clave incorrecta")
+            return _error(401, "clave de administración incorrecta")
+        return None
 
-    async def _json(self, request: web.Request):
-        """El cuerpo JSON, o una respuesta de error (415 si no es JSON, 400 si está roto)."""
-        if request.content_type != "application/json":
-            return None, _error(415, "el pedido tiene que ser JSON")
-        crudo = await _leer_acotado(request, _MAX_CUERPO)
-        if crudo is None:
-            return None, _error(413, "pedido demasiado grande")
-        if not crudo:
-            return {}, None
-        try:
-            return json.loads(crudo), None
-        except ValueError:
-            return None, _error(400, "JSON roto")
+    def _pc(self, request: web.Request) -> Pc | None:
+        return self._cuentas.pc_de_token(_bearer(request))
 
-    async def entrar(self, request: web.Request) -> web.Response:
-        cuerpo, error = await self._json(request)
+    # --- registro y PCs ---
+
+    async def registro(self, request: web.Request) -> web.Response:
+        cuerpo, error = await _json(request)
         if error is not None:
             return error
-        clave = cuerpo.get("clave") if isinstance(cuerpo, dict) else None
-        resultado, identidad = self._acceso.probar(clave if isinstance(clave, str) else None)
-        if resultado == "bloqueado":
-            return _error(429, "demasiados intentos: probá de nuevo en un minuto")
-        if resultado != "ok":
-            _log.warning("intento de entrar con una clave incorrecta")
+        try:
+            cuenta, pc, token = await self._cuentas.registrar(cuerpo.get("codigo"), cuerpo.get("usuario"),
+                                                             cuerpo.get("nombre"), cuerpo.get("pc"))
+        except ErrorCuenta as e:
+            return _error(e.status, e.texto)
+        _log.info("cuenta nueva: %s (PC %d)", cuenta.usuario, pc.id)
+        return web.json_response({"token": token, "usuario": cuenta.usuario, "publica": True}, status=201)
+
+    async def asociar(self, request: web.Request) -> web.Response:
+        cuerpo, error = await _json(request)
+        if error is not None:
+            return error
+        try:
+            cuenta, pc, token = await self._cuentas.asociar(cuerpo.get("link"), cuerpo.get("pc"))
+        except ErrorCuenta as e:
+            return _error(e.status, e.texto)
+        _log.info("%s sumó la PC %d", cuenta.usuario, pc.id)
+        return web.json_response({"token": token, "usuario": cuenta.usuario, "publica": False}, status=201)
+
+    async def link_web(self, request: web.Request) -> web.Response:
+        pc = self._pc(request)
+        if pc is None:
             return _error(401, "clave incorrecta")
-        _log.info("entró %s (%s)", identidad.id, identidad.permiso)
-        respuesta = web.Response(status=204)
-        seguro = request.secure or request.headers.get("X-Forwarded-Proto", "").lower() == "https"
-        respuesta.set_cookie(COOKIE, self._acceso.nueva_sesion(identidad), max_age=DURACION_SESION, path="/",
-                             httponly=True, samesite="Lax", secure=seguro)
+        try:
+            token = await self._cuentas.link("web", pc.cuenta_id)
+        except ErrorCuenta as e:
+            return _error(e.status, e.texto)
+        return web.json_response({"url": f"{_sitio(request)}/entrar/{token}"})
+
+    async def cuenta_de_pc(self, request: web.Request) -> web.Response:
+        pc = self._pc(request)
+        cuenta = self._cuentas.cuenta(pc.cuenta_id) if pc is not None else None
+        if cuenta is None:
+            return _error(401, "clave incorrecta")
+        return web.json_response({"usuario": cuenta.usuario, "nombre": cuenta.nombre, "pc": pc.id,
+                                  "publica": pc.publica,
+                                  "pcs": [_pc_json(p) for p in self._cuentas.pcs_de(cuenta.id)]})
+
+    async def cerrar_sesiones(self, request: web.Request) -> web.Response:
+        pc = self._pc(request)
+        if pc is None:
+            return _error(401, "clave incorrecta")
+        await self._cuentas.cerrar_sesiones(pc.cuenta_id)
+        return web.Response(status=204)
+
+    async def borrar_desde_pc(self, request: web.Request) -> web.Response:
+        pc = self._pc(request)
+        if pc is None:
+            return _error(401, "clave incorrecta")
+        await self._borrar_cuenta(pc.cuenta_id)
+        return web.Response(status=204)
+
+    async def _borrar_cuenta(self, cuenta_id: int) -> None:
+        """Borra la cuenta (sus PCs se cortan en el acto, vía las bajas de `Cuentas`) y lo que publicó."""
+        await self._cuentas.borrar(cuenta_id)
+        self._cadenas.olvidar(cuenta_id)
+        _log.info("se borró la cuenta %d", cuenta_id)
+
+    # --- entrar a la web ---
+
+    async def entrar(self, request: web.Request) -> web.Response:
+        """El link web de un solo uso: pone la cookie y manda a la página. Nunca se registra el link."""
+        if self._cuentas.intentos.bloqueado():
+            return _a_la_pagina("/?entrar=bloqueado")
+        cuenta = await self._cuentas.entrar(request.match_info["link"])
+        if cuenta is None:
+            _log.warning("intento de entrar con un link que no vale o ya venció")
+            return _a_la_pagina("/?entrar=vencido")
+        _log.info("%s entró a la web", cuenta.usuario)
+        respuesta = _a_la_pagina("/")
+        respuesta.set_cookie(COOKIE, self._cuentas.sesion(cuenta), max_age=DURACION_SESION, path="/",
+                             httponly=True, samesite="Lax", secure=request.secure or _esquema(request) == "https")
         return respuesta
 
     async def salir(self, request: web.Request) -> web.Response:
@@ -119,56 +240,116 @@ class Api:
         respuesta.del_cookie(COOKIE, path="/")
         return respuesta
 
-    # --- estado y órdenes ---
-
-    async def estado(self, request: web.Request) -> web.Response:
-        return web.json_response({"en_linea": self._casa.en_linea, "visto_hace": self._casa.visto_hace(),
-                                  "calidades": list(CALIDADES), "radio": self._casa.radio(),
-                                  "permiso": request[IDENTIDAD].permiso})
-
-    async def _orden(self, request: web.Request, tipo: str, **campos) -> web.Response:
-        status, cuerpo = await self._casa.orden(tipo, **campos)
-        return web.json_response(cuerpo, status=status)
-
-    @staticmethod
-    def _sin_permiso(request: web.Request) -> web.Response | None:
-        """403 si la clave es solo de escucha: se decide antes de leer el cuerpo y de hablar con la PC."""
-        if request[IDENTIDAD].permiso != "completa":
-            return _error(403, "esta clave es solo para escuchar")
-        return None
-
-    async def sintonizar(self, request: web.Request) -> web.Response:
-        if (prohibido := self._sin_permiso(request)) is not None:
-            return prohibido
-        cuerpo, error = await self._json(request)
+    async def link_pc(self, request: web.Request) -> web.Response:
+        _, error = await _json(request)
         if error is not None:
             return error
-        estacion = cuerpo.get("estacion") if isinstance(cuerpo, dict) else None
+        return await self._link_pc(request, request[CUENTA].id)
+
+    async def _link_pc(self, request: web.Request, cuenta_id: int) -> web.Response:
+        try:
+            token = await self._cuentas.link("pc", cuenta_id)
+        except ErrorCuenta as e:
+            return _error(e.status, e.texto)
+        return web.json_response({"url": f"{_sitio(request)}/asociar/{token}"})
+
+    async def desasociar(self, request: web.Request) -> web.Response:
+        cuenta = request[CUENTA]
+        try:
+            pc_id = int(request.match_info["id"])
+        except ValueError:
+            pc_id = None
+        if pc_id is None or all(p.id != pc_id for p in self._cuentas.pcs_de(cuenta.id)):
+            return _error(404, "esa PC no es de tu cuenta")
+        await self._cuentas.borrar_pc(pc_id)
+        _log.info("%s desasoció la PC %d", cuenta.usuario, pc_id)
+        return web.Response(status=204)
+
+    # --- estado y órdenes ---
+
+    def _receptor(self, request: web.Request) -> Receptor | web.Response | None:
+        """El receptor al que va el pedido: el de `?pc=<id>` (de la cuenta) o el elegido; None si no hay ninguno en
+        línea. Con un `?pc=` que no sirve, la respuesta de error."""
+        cuenta = request[CUENTA]
+        crudo = request.query.get("pc")
+        if crudo is None:
+            return self._receptores.elegido(cuenta.id)
+        try:
+            pc_id = int(crudo)
+        except ValueError:
+            return _error(400, "pc: el número de una PC")
+        if all(p.id != pc_id for p in self._cuentas.pcs_de(cuenta.id)):
+            return _error(404, "esa PC no es de tu cuenta")
+        receptor = next((r for r in self._receptores.de_cuenta(cuenta.id) if r.pc.id == pc_id), None)
+        return receptor if receptor is not None and receptor.en_linea else None
+
+    def _a_mostrar(self, cuenta_id: int) -> Receptor | None:
+        """El elegido; sin ninguno en línea, el último que se conectó (para mostrar lo último que sonó)."""
+        elegido = self._receptores.elegido(cuenta_id)
+        if elegido is not None:
+            return elegido
+        conocidos = self._receptores.de_cuenta(cuenta_id)
+        return max(conocidos, key=lambda r: r.conectado_desde) if conocidos else None
+
+    async def estado(self, request: web.Request) -> web.Response:
+        cuenta = request[CUENTA]
+        receptor = self._a_mostrar(cuenta.id)
+        conocidos = {r.pc.id: r for r in self._receptores.de_cuenta(cuenta.id)}
+        receptores = []
+        for pc in self._cuentas.pcs_de(cuenta.id):
+            r = conocidos.get(pc.id)
+            receptores.append({"pc": pc.id, "nombre": pc.nombre, "publica": pc.publica,
+                               "en_linea": r is not None and r.en_linea,
+                               "visto_hace": r.visto_hace() if r is not None else None})
+        return web.json_response({
+            "usuario": cuenta.usuario, "nombre": cuenta.nombre,
+            "receptor": None if receptor is None else {
+                "pc": receptor.pc.id, "nombre": receptor.pc.nombre, "en_linea": receptor.en_linea,
+                "visto_hace": receptor.visto_hace(),
+                "radio": dict(receptor.estado) if receptor.estado is not None else None},
+            "receptores": receptores, "calidades": list(CALIDADES), "trafico": self._trafico.estado()})
+
+    async def _orden(self, request: web.Request, tipo: str, **campos) -> web.Response:
+        receptor = self._receptor(request)
+        if isinstance(receptor, web.Response):
+            return receptor
+        if receptor is None:
+            return _error(503, _FUERA_DE_LINEA)
+        status, cuerpo = await receptor.orden(tipo, **campos)
+        return web.json_response(cuerpo, status=status)
+
+    async def sintonizar(self, request: web.Request) -> web.Response:
+        cuerpo, error = await _json(request)
+        if error is not None:
+            return error
+        estacion = cuerpo.get("estacion")
         if not isinstance(estacion, str) or not estacion.strip():
             return _error(400, "falta la emisora")
         return await self._orden(request, "sintonizar", estacion=estacion)
 
     async def siguiente(self, request: web.Request) -> web.Response:
-        if (prohibido := self._sin_permiso(request)) is not None:
-            return prohibido
-        _, error = await self._json(request)
+        _, error = await _json(request)
         return error or await self._orden(request, "siguiente")
 
     async def anterior(self, request: web.Request) -> web.Response:
-        if (prohibido := self._sin_permiso(request)) is not None:
-            return prohibido
-        _, error = await self._json(request)
+        _, error = await _json(request)
         return error or await self._orden(request, "anterior")
 
     # --- logos ---
 
     async def icono(self, request: web.Request) -> web.Response:
-        logo = self._casa.icono(nombre_en_ruta(request, "/api/icono/"))
+        """`/api/icono/<usuario>/<emisora>`: la emisora viene url-encoded y puede tener `/` y `?` codificados, así que
+        se parte la ruta cruda antes de decodificar."""
+        crudo = request.raw_path.split("?", 1)[0][len("/api/icono/"):]
+        usuario, barra, nombre = crudo.partition("/")
+        cuenta = self._cuentas.por_usuario(urllib.parse.unquote(usuario)) if barra and nombre else None
+        logo = self._cadenas.icono(cuenta.id, urllib.parse.unquote(nombre)) if cuenta is not None else None
         if logo is None:
             return _error(404, "no hay logo para esa emisora")
         version, tipo, datos = logo
         cache = ("private, max-age=31536000, immutable" if version and request.query.get("v") == version
                  else "no-cache")
+        self._trafico.sumar(len(datos))
         return web.Response(body=datos, content_type=tipo, headers={"Cache-Control": cache})
 
     # --- audio ---
@@ -180,8 +361,13 @@ class Api:
             kbps = 0
         if kbps not in CALIDADES:
             return _error(400, f"calidad: una de {list(CALIDADES)}")
-        if not self._casa.en_linea:
-            return _error(503, "la radio está fuera de línea")
+        if self._trafico.cortado():
+            return _error(503, "se terminó el audio de este mes")
+        receptor = self._receptor(request)
+        if isinstance(receptor, web.Response):
+            return receptor
+        if receptor is None:
+            return _error(503, _FUERA_DE_LINEA)
         encabezados = {"Content-Type": "audio/mpeg", "Cache-Control": "no-store"}
         if request.method == "HEAD":               # reproductores que prueban la URL: ni oyente ni audio
             return web.Response(headers=encabezados)
@@ -193,13 +379,17 @@ class Api:
                 sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, _SNDBUF_OYENTE)
             except OSError:
                 pass
-        oyente = self._oyentes.agregar(kbps, request[IDENTIDAD].id)
+        oyentes = receptor.oyentes
+        oyente = oyentes.agregar(kbps, request[CUENTA].id)
         loop = asyncio.get_running_loop()
         ultimo_audio = loop.time()
         try:
             while not oyente.cerrado:
                 if request.transport is None or request.transport.is_closing():
                     break                                   # el oyente se fue
+                if self._trafico.cortado():
+                    _log.info("oyente de %d kbps: se terminó el tráfico del mes, se corta", kbps)
+                    break
                 datos = await oyente.tomar(0.5)
                 if datos is None:
                     if loop.time() - ultimo_audio >= self._a.sin_audio:
@@ -209,6 +399,7 @@ class Api:
                 if not datos:
                     break
                 ultimo_audio = loop.time()
+                self._trafico.sumar(len(datos))           # antes de escribir: lo que sale se cuenta aunque se corte
                 try:
                     await asyncio.wait_for(respuesta.write(datos), self._a.trabado)
                 except TimeoutError:
@@ -219,6 +410,29 @@ class Api:
         except (ConnectionError, RuntimeError):
             pass                                            # el oyente cortó en medio de una escritura
         finally:
-            self._oyentes.quitar(oyente)
+            oyentes.quitar(oyente)
             oyente.cerrar()
         return respuesta
+
+    # --- administración ---
+
+    async def admin_cuentas(self, request: web.Request) -> web.Response:
+        cuentas = sorted(self._cuentas.todas(), key=lambda c: c.usuario)
+        return web.json_response([{"usuario": c.usuario, "nombre": c.nombre,
+                                   "pcs": [_pc_json(p) for p in self._cuentas.pcs_de(c.id)]} for c in cuentas])
+
+    def _cuenta_de_ruta(self, request: web.Request) -> Cuenta | None:
+        return self._cuentas.por_usuario(request.match_info["usuario"])
+
+    async def admin_borrar(self, request: web.Request) -> web.Response:
+        cuenta = self._cuenta_de_ruta(request)
+        if cuenta is None:
+            return _error(404, "ese usuario no existe")
+        await self._borrar_cuenta(cuenta.id)
+        return web.Response(status=204)
+
+    async def admin_link_pc(self, request: web.Request) -> web.Response:
+        cuenta = self._cuenta_de_ruta(request)
+        if cuenta is None:
+            return _error(404, "ese usuario no existe")
+        return await self._link_pc(request, cuenta.id)

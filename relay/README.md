@@ -1,58 +1,69 @@
-# Relay en la nube de cassette-fm
+# Sitio central de cassette-fm
 
-Punto de encuentro entre la radio de casa y quien la escucha desde cualquier red. La PC se conecta **hacia afuera** a
-este relay (el puente, `[nube]` en `config.toml`) y el relay atiende a los oyentes: les reparte el audio, les muestra
-el estado y le pasa a la PC las órdenes (sintonizar, siguiente, anterior). La PC sube cada calidad una sola vez, y
-solo mientras alguien la escucha.
+El sitio donde se encuentran las radios de todos. Cada PC se registra con una cuenta y se conecta **hacia afuera** al
+sitio con su token (el puente, protocolo 2); el sitio le pasa las órdenes de la web (sintonizar, siguiente, anterior),
+reparte el audio de cada PC a los oyentes de su cuenta, guarda la cadena que publica cada una (catálogo, agenda y logo
+de cada emisora de Spotify) y cuenta el tráfico del mes para cortar el audio antes del límite del hosting. La PC sube
+cada calidad una sola vez, y solo mientras alguien la escucha.
 
-Diseño: [`docs/superpowers/specs/2026-11-19-relay-nube-design.md`](../docs/superpowers/specs/2026-11-19-relay-nube-design.md).
+Diseño: [`docs/superpowers/specs/2026-11-26-plataforma-social-design.md`](../docs/superpowers/specs/2026-11-26-plataforma-social-design.md).
 
 ## Variables
 
 | Variable | Qué es |
 |---|---|
-| `INGEST_TOKEN` | La clave de la PC: el contenido de `~/.config/cassette-fm/nube.token` (la muestra `cassette nube`). |
-| `MASTER_PASSWORD` | La clave maestra: siempre escucha y maneja la radio, y funciona aunque la PC esté apagada (al menos 8 caracteres). Cambiarla cierra todas las sesiones. Es la única clave de oyentes que queda en el entorno: las demás se crean desde la PC (ver «Claves»). |
+| `CODIGO_GRUPO` | El código que escribe quien se une al grupo para registrar su PC (al menos 8 caracteres). Cambiarlo no afecta a las cuentas que ya existen. |
+| `ADMIN_PASSWORD` | La clave de la administración del sitio (al menos 8 caracteres). Ver «Administración». |
+| `DATABASE_URL` | La base Postgres donde se guardan cuentas, PCs, cadenas, logos y el tráfico del mes. Sin ella, el sitio arranca igual pero **todo queda en memoria y se pierde al reiniciar** (lo avisa en el log). |
 | `PORT` | Puerto donde escucha (Render la pone sola). Por defecto 8080. |
+| `LIMITE_TRAFICO_GB` | Tráfico de salida por mes que da el hosting, en GB (10⁹ bytes). Por defecto 5 (el de Render gratis). |
+| `CORTE_TRAFICO` | Fracción del límite a la que se corta el audio (todo lo demás sigue andando). Por defecto 0.95. |
+| `AVISO_TRAFICO` | Fracción del límite a la que la web avisa. Por defecto 0.80; tiene que ser menor que `CORTE_TRAFICO`. |
 
-Si `cassette nube regenerar` cambia la clave de la PC, hay que actualizar `INGEST_TOKEN` en el relay.
+Ni las claves ni la URL de la base aparecen en el log, tampoco cuando la base no contesta.
+
+### La base: Neon
+
+Una base Postgres gratis que **se despierta sola**: Neon suspende la base sin uso y la despierta con la próxima consulta
+(Supabase gratis, en cambio, se pausa hasta que alguien la despierte a mano). El sitio lee todo al arrancar y lo tiene en
+memoria, así que casi no la consulta.
+
+1. Crear un proyecto en [neon.tech](https://neon.tech) (región cerca de la de Render).
+2. En *Connection Details*, copiar la cadena de conexión (la directa o la del pooler: el sitio anda con las dos) y cargarla como `DATABASE_URL`.
+   Tiene que terminar en `?sslmode=require`:
+   `postgresql://<usuario>:<clave>@<host>.neon.tech/<base>?sslmode=require`
+
+Las tablas se crean solas la primera vez.
 
 ## Probarlo en esta PC
 
-Los comandos son de fish (la shell de esta PC). La clave se toma del archivo y va por el entorno, así no queda en la
-línea de comandos de ningún proceso.
+Los comandos son de fish (la shell de esta PC). Las claves van por el entorno, así no quedan en la línea de comandos de
+ningún proceso.
 
-Con Docker:
-
-```fish
-docker build -t cassette-relay relay/
-begin
-    set -lx INGEST_TOKEN (cat ~/.config/cassette-fm/nube.token)
-    set -lx MASTER_PASSWORD 'una-clave-maestra'
-    docker run --rm -p 8080:8080 -e INGEST_TOKEN -e MASTER_PASSWORD cassette-relay
-end
-```
-
-Sin Docker (con el venv del proyecto):
+Con una base Postgres descartable en Docker (`scripts/postgres-de-prueba.sh` la levanta, o reusa, en
+`127.0.0.1:55432` y muestra su DSN):
 
 ```fish
 begin
-    set -lx INGEST_TOKEN (cat ~/.config/cassette-fm/nube.token)
-    set -lx MASTER_PASSWORD 'una-clave-maestra'
+    set -lx CODIGO_GRUPO 'un-codigo-de-prueba'
+    set -lx ADMIN_PASSWORD 'una-clave-de-admin'
+    set -lx DATABASE_URL (scripts/postgres-de-prueba.sh)
     cd relay; ../.venv/bin/python -m cassette_relay
 end
 ```
 
-Después, en `~/.config/cassette-fm/config.toml`:
+Sin `DATABASE_URL` anda igual, en memoria. Con Docker:
 
-```toml
-[nube]
-activo = true
-url = "ws://127.0.0.1:8080"
+```fish
+docker build -t cassette-relay relay/
+begin
+    set -lx CODIGO_GRUPO 'un-codigo-de-prueba'
+    set -lx ADMIN_PASSWORD 'una-clave-de-admin'
+    docker run --rm -p 8080:8080 -e CODIGO_GRUPO -e ADMIN_PASSWORD cassette-relay
+end
 ```
 
-`systemctl --user restart cassette-fm`. `cassette nube` dice si conectó. La página de prueba está en
-`http://127.0.0.1:8080/`; desde el teléfono en el wifi de casa, `http://<IP de esta PC>:8080/`.
+La página está en `http://127.0.0.1:8080/`; desde el teléfono en el wifi de casa, `http://<IP de esta PC>:8080/`.
 
 ## Publicar la imagen en Docker Hub
 
@@ -68,87 +79,102 @@ docker push <usuario>/cassette-relay:latest
 
 1. *New* → *Web Service* → *Existing Image*, con `docker.io/<usuario>/cassette-relay:latest`.
 2. *Instance type*: **Free**.
-3. *Environment*: `INGEST_TOKEN` y `MASTER_PASSWORD` (no hace falta `PORT`).
+3. *Environment*: `CODIGO_GRUPO`, `ADMIN_PASSWORD` y `DATABASE_URL` (no hace falta `PORT`).
 4. *Advanced* → *Health Check Path*: `/salud`.
 5. Crear. La URL queda como `https://<servicio>.onrender.com`.
 
 Después de cada `docker push`: *Manual Deploy* → *Deploy latest reference*.
 
-En la PC:
-
-```toml
-[nube]
-activo = true
-url = "wss://<servicio>.onrender.com"
-```
-
-`systemctl --user restart cassette-fm` y `cassette nube` para ver que conectó. Desde el teléfono:
-`https://<servicio>.onrender.com/`.
-
 ## Qué esperar del plan gratis
 
-- **Se duerme sin la PC.** Render apaga el servicio tras 15 min sin tráfico entrante. Con la PC prendida no pasa,
-  porque el puente manda un `latido` cada 2 min. Con la PC apagada se duerme, y el primero que abre la página lo
-  despierta en alrededor de un minuto y ve "fuera de línea".
+- **Se duerme sin PCs conectadas.** Render apaga el servicio tras 15 min sin tráfico entrante. Con una PC conectada no
+  pasa, porque el puente manda un `latido` cada 2 min. Si se durmió, el primero que abre la página lo despierta en
+  alrededor de un minuto.
 - **Corte a los 100 min.** Render corta un pedido HTTP a los 100 min, y el audio es un pedido HTTP. La página reabre
   el audio sola, con un hueco de 1 o 2 segundos.
-- **Todo en memoria.** Si Render reinicia el relay, la PC se reconecta sola y vuelve a mandar el estado y los logos.
+- **5 GB de salida por mes.** Pasarse suspende todos los servicios gratis de la cuenta hasta fin de mes, así que el sitio
+  cuenta lo que sirve (audio y logos) y corta el audio al 95 % (`CORTE_TRAFICO`). El contador vive en la base: sobrevive
+  a los reinicios.
+- **Reinicios.** Cuentas, cadenas y logos están en la base; cada PC se reconecta sola y no vuelve a subir lo que no cambió.
 - **750 horas por mes**, justo para un servicio prendido todo el mes.
 
 ## Instalarla como app (Android)
 
 Abrí `https://<servicio>.onrender.com/` en Chrome y, desde el menú ⋮ de la propia página, tocá *Instalar app* (también está en el
 menú de Chrome). Queda con su ícono, sin la barra de Chrome y con
-el splash oscuro; la reproducción sigue con la pantalla apagada y se maneja desde las notificaciones. Si antes habías creado un
-acceso directo ("Agregar a la pantalla principal" sin manifest), borralo y volvé a instalar.
+el splash oscuro; la reproducción sigue con la pantalla apagada y se maneja desde las notificaciones.
 
-## Claves
+## Cuentas y credenciales
 
-La maestra (`MASTER_PASSWORD`) es la única en el entorno. Las otras se manejan desde la PC, sin tocar el relay:
+- **La PC** se registra con el código del grupo (`POST /api/registro`) y recibe un token que guarda ella; el sitio solo
+  guarda su huella. Con ese token abre el control y el audio (`/casa/control`, `/casa/audio`), sube logos y maneja la
+  cuenta (`/casa/…`). La primera PC de la cuenta es la que publica la cadena; las que se suman después son receptores.
+- **La web** entra con un link de un solo uso que pide la PC (`POST /casa/link-web`), que vence a los 10 minutos. Al
+  abrirlo queda la cookie de sesión por 180 días. La PC puede cerrar todas las sesiones de la cuenta.
+- **Otra PC** (o una reinstalada) se suma con un link de un solo uso para asociar, que se pide desde la web
+  (`POST /api/links/pc`) o desde la administración.
+- Después de 5 intentos fallidos en un minuto (código del grupo, links, clave de administración, todos juntos), esas
+  tres puertas quedan bloqueadas un minuto, también con lo correcto. Las sesiones y los tokens ya emitidos siguen.
+
+## Rutas
+
+| Ruta | Quién | Qué hace |
+|---|---|---|
+| `POST /api/registro` `{codigo, usuario, nombre, pc}` | cualquiera | Cuenta nueva con su primera PC: 201 `{token, usuario, publica: true}`. |
+| `POST /api/asociar` `{link, pc}` | cualquiera | Suma una PC con el link: 201 `{token, usuario, publica: false}`. |
+| `GET /entrar/<link>` | cualquiera | Pone la cookie y manda a `/`; si el link no vale, a `/?entrar=vencido` (o `/?entrar=bloqueado`). |
+| `POST /api/salir` | sesión | Borra la cookie. |
+| `GET /api/estado` | sesión | `{usuario, nombre, receptor, receptores, calidades, trafico}`. |
+| `POST /api/sintonizar` `{estacion}` | sesión | Orden al receptor elegido (o al de `?pc=<id>`); también `/api/siguiente` y `/api/anterior`. 503 sin receptor en línea. |
+| `GET /api/escuchar?calidad=64` | sesión | El MP3 en vivo del receptor (32, 64, 96 o 160 kbps). 503 si se terminó el tráfico del mes. |
+| `GET /api/icono/<usuario>/<emisora>?v=<versión>` | sesión | El logo publicado de una emisora. |
+| `POST /api/links/pc` | sesión | `{url}` para asociar otra PC a la cuenta. |
+| `DELETE /api/pcs/<id>` | sesión | Desasocia una PC de la cuenta (se corta en el acto). |
+| `POST /casa/link-web` | token de la PC | `{url}` para entrar a la web. |
+| `GET /casa/cuenta` | token de la PC | `{usuario, nombre, pc, publica, pcs}`. |
+| `POST /casa/cerrar-sesiones` | token de la PC | Cierra todas las sesiones de la web de la cuenta. |
+| `DELETE /casa/cuenta` | token de la PC | Borra la cuenta con lo que publicó y corta sus PCs. |
+| `GET /admin/cuentas` | administración | `[{usuario, nombre, pcs}]`. |
+| `DELETE /admin/cuentas/<usuario>` | administración | Borra una cuenta. |
+| `POST /admin/cuentas/<usuario>/link-pc` | administración | `{url}` para asociar una PC nueva a esa cuenta. |
+| `GET /salud` | cualquiera | `ok`. |
+
+El *receptor elegido* es, entre las PCs de la cuenta conectadas, la que ya tiene oyentes (o la última que se conectó).
+Los pedidos JSON van con `Content-Type: application/json` y hasta 4 KB.
+
+## Administración
+
+Con la clave de `ADMIN_PASSWORD` en el encabezado. Para no dejarla en el historial ni en la línea de comandos, se lee
+con `read -s` y va por un archivo de encabezados de curl:
 
 ```fish
-cassette claves nueva Mamá              # solo escuchar; muestra la clave una sola vez
-cassette claves nueva Papá --completa   # escuchar y cambiar de emisora
-cassette claves                         # lista (nombre, permiso, fecha)
-cassette claves borrar Mamá             # quien la usaba queda afuera en segundos
+read -s -P 'clave de administración: ' clave
+printf 'Authorization: Bearer %s\n' $clave > /tmp/admin.h; chmod 600 /tmp/admin.h; set -e clave
+
+# las cuentas, con sus PCs
+curl -s -H @/tmp/admin.h https://<servicio>.onrender.com/admin/cuentas
+
+# borrar una cuenta (un usuario malintencionado, o una perdida sin sesión en ningún lado)
+curl -s -X DELETE -H @/tmp/admin.h https://<servicio>.onrender.com/admin/cuentas/<usuario>
+
+# link para asociar una PC nueva a una cuenta cuyo dueño ya no tiene ninguna sesión
+curl -s -X POST -H @/tmp/admin.h https://<servicio>.onrender.com/admin/cuentas/<usuario>/link-pc
+
+rm /tmp/admin.h
 ```
 
-La PC guarda solo la huella de cada clave (`~/.config/cassette-fm/claves.json`) y le manda al relay la lista (sin
-nombres) por el puente, al conectar y cada vez que cambia. El relay la tiene en memoria. Por eso:
-
-- Una clave recién creada entra a los pocos segundos; borrarla corta su audio en el acto.
-- Si la PC está apagada, el relay conserva la última lista, pero solo la maestra puede entrar con clave; las sesiones
-  ya abiertas siguen.
-- Si el relay se reinicia (Render lo duerme), hasta que la PC reconecte y mande la lista valen las sesiones abiertas
-  con el permiso que tenían, y entra solo la maestra con clave.
-
-## API de los oyentes
-
-Todas las rutas de `/api/` piden la cookie de sesión (la pone `POST /api/entrar`, dura 180 días) o
-`Authorization: Bearer <clave>` (la maestra o una clave de la PC). Después de 5 claves equivocadas en un minuto,
-probar una clave queda bloqueado un minuto (también con el encabezado); quien ya entró con la cookie sigue.
-Las claves de solo escucha reciben **403** al sintonizar, ir al siguiente o al anterior.
-
-| Ruta | Qué hace |
-|---|---|
-| `POST /api/entrar` `{"clave": "…"}` | Pone la cookie de sesión. |
-| `POST /api/salir` | Borra la cookie. |
-| `GET /api/estado` | `{"en_linea", "visto_hace", "calidades", "radio", "permiso"}` (`radio`: lo último que mandó la PC; `permiso`: `escucha` o `completa`). |
-| `POST /api/sintonizar` `{"estacion": "…"}` | Cambia de emisora (también `/api/siguiente` y `/api/anterior`). |
-| `GET /api/escuchar?calidad=64` | El MP3 en vivo (32, 64, 96 o 160 kbps; 32 es "ahorro de datos", mono a 22,05 kHz, ~14 MB por hora). La PC y el relay se actualizan juntos: un relay nuevo con una PC vieja no recibe audio a 32. |
-| `GET /api/icono/<emisora>?v=<versión>` | El logo de una emisora. |
-| `GET /salud` | `ok` (sin clave). |
-
-Fuera de la página, mpv puede escuchar con la clave en un encabezado (queda en su línea de comandos, así que solo en
-un equipo propio):
-
-```fish
-mpv --loop=inf --http-header-fields="Authorization: Bearer <clave>" "https://<servicio>.onrender.com/api/escuchar?calidad=96"
-```
-
-VLC no puede mandar ese encabezado: desde VLC, mejor la página.
+Una clave equivocada cuenta como intento fallido (ver «Cuentas y credenciales»): tras el quinto, 429 por un minuto.
 
 ## Tests
 
-Corren con el pytest del repo (`.venv/bin/pytest relay/tests`). Incluyen pruebas de punta a punta con el puente real
-de la PC.
+Corren con el pytest del repo:
+
+```fish
+.venv/bin/pytest relay/tests
+```
+
+Los del almacén y del arranque con base también corren contra Postgres si está `CASSETTE_TEST_PG`:
+
+```fish
+env CASSETTE_TEST_PG=(scripts/postgres-de-prueba.sh) .venv/bin/pytest relay/tests
+```

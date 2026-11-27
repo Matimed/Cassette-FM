@@ -99,6 +99,7 @@ class Receptor:
         self.pc = pc
         self.estado: dict | None = None
         self.conectado_desde = 0.0                   # cuándo abrió el control vigente (con `reloj`)
+        self.desconectado_desde: float | None = None  # cuándo se cortó su último control (con `reloj`)
         self.oyentes = Oyentes(self._mandar_demanda, gracia=ajustes.gracia, cola_segundos=ajustes.cola_segundos)
         self._a = ajustes
         self._cuentas = cuentas
@@ -113,6 +114,12 @@ class Receptor:
     @property
     def en_linea(self) -> bool:
         return self._control is not None and self._control.saludo
+
+    def visto_hace(self) -> int | None:
+        """Segundos desde que se desconectó; None si está en línea o nunca se desconectó."""
+        if self.en_linea or self.desconectado_desde is None:
+            return None
+        return int(self._reloj() - self.desconectado_desde)
 
     async def orden(self, tipo: str, **campos) -> tuple[int, dict]:
         if not self.en_linea:
@@ -174,6 +181,7 @@ class Receptor:
                 if conexion.saludo:
                     _log.info("PC %d: se desconectó", self.pc.id)
                 self._control = None
+                self.desconectado_desde = self._reloj()
                 self._fallar_ordenes()
 
     def _fallar_ordenes(self) -> None:

@@ -190,6 +190,9 @@ class Cuentas:
     def cuenta(self, cuenta_id: int) -> Cuenta | None:
         return self._cuentas.get(cuenta_id)
 
+    def todas(self) -> list[Cuenta]:
+        return list(self._cuentas.values())
+
     def por_usuario(self, usuario: str) -> Cuenta | None:
         cuenta_id = self._por_usuario.get(usuario)
         return self._cuentas.get(cuenta_id) if cuenta_id is not None else None

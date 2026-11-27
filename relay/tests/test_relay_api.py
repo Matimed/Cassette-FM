@@ -1,3 +1,5 @@
+"""La API del sitio central contra el sitio de verdad en un hilo: registro, links, sesiones, receptor elegido, audio,
+logos, tráfico y administración."""
 import http.client
 import json
 import socket
@@ -7,23 +9,23 @@ import urllib.parse
 
 import pytest
 
-from ayudas_relay import (AJUSTES_RAPIDOS, CASA, CLAVE, OYENTES, TOKEN, RelayEnHilo, casa, esperar, pc_en_linea,
-                          recibir_tipo)
+from ayudas_relay import (ADMIN, AJUSTES_RAPIDOS, CADENAS, CODIGO, CUENTAS, RECEPTORES, TRAFICO, RelayEnHilo, bearer,
+                          casa, cookie_de, entrar, esperar, pc_en_linea, recibir_tipo, registrar)
 
-BEARER = {"Authorization": f"Bearer {CLAVE}"}
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x01" * 50
+ADMIN_BEARER = bearer(ADMIN)
 
 
-def _cookie(headers):
-    crudo = headers.get("Set-Cookie", "")
-    return crudo, crudo.split(";", 1)[0]          # ("sesion=…; HttpOnly; …", "sesion=…")
+def _json(respuesta):
+    return json.loads(respuesta[2])
 
 
-def _entrar(relay, clave=CLAVE, headers=None):
-    return relay.pedir("POST", "/api/entrar", {"clave": clave}, headers)
+def _cuenta_id(relay, usuario):
+    return relay.en_loop(lambda: relay.app[CUENTAS].por_usuario(usuario).id)
 
 
 def _contestar(ws, tipo, ok=True, error=None):
+    """Un hilo que contesta como la PC la próxima orden `tipo` (y la guarda en `hilo.recibido`)."""
     def hilo():
         m = recibir_tipo(ws, tipo)
         r = {"tipo": "resultado", "id": m["id"], "ok": ok}
@@ -33,304 +35,84 @@ def _contestar(ws, tipo, ok=True, error=None):
         hilo.recibido = m
     t = threading.Thread(target=hilo, daemon=True)
     t.start()
+    hilo.hilo = t
     return hilo
 
 
-def test_api_sin_acceso_401(relay):
-    status, _, cuerpo = relay.pedir("GET", "/api/estado")
-    assert status == 401 and "error" in json.loads(cuerpo)
+def _link_pc(relay, sesion):
+    status, _, cuerpo = relay.pedir("POST", "/api/links/pc", {}, sesion)
+    assert status == 200, cuerpo
+    return json.loads(cuerpo)["url"]
 
 
-def test_entrar_pone_cookie(relay):
-    status, headers, _ = _entrar(relay)
-    assert status == 204
-    crudo, cookie = _cookie(headers)
-    assert cookie.startswith("sesion=") and len(cookie) > 20
-    assert "HttpOnly" in crudo and "SameSite=Lax" in crudo and "Max-Age=15552000" in crudo and "Path=/" in crudo
-    assert "Secure" not in crudo
-    assert relay.pedir("GET", "/api/estado", headers={"Cookie": cookie})[0] == 200
+def _asociar(relay, url, nombre_pc="notebook"):
+    token_link = urllib.parse.urlsplit(url).path.rsplit("/", 1)[1]
+    return relay.pedir("POST", "/api/asociar", {"link": token_link, "pc": nombre_pc})
 
 
-def test_cookie_secure_detras_del_proxy(relay):
-    _, headers, _ = _entrar(relay, headers={"X-Forwarded-Proto": "https"})
-    assert "Secure" in _cookie(headers)[0]
-
-
-def test_cookie_adulterada_401(relay):
-    assert relay.pedir("GET", "/api/estado", headers={"Cookie": "sesion=99999999999.abc"})[0] == 401
-
-
-@pytest.mark.parametrize("valor", ["1.escucha.\u00b23.ab", "abcd1234.escucha." + "9" * 5000 + ".x", "a.b.c.d.e"])
-def test_cookie_con_basura_da_401_no_500(relay, valor):
-    assert relay.pedir("GET", "/api/estado", headers={"Cookie": f"sesion={valor}"})[0] == 401
-
-
-def test_bearer_correcto_y_malo(relay):
-    assert relay.pedir("GET", "/api/estado", headers=BEARER)[0] == 200
-    assert relay.pedir("GET", "/api/estado", headers={"Authorization": "Bearer otra"})[0] == 401
-
-
-def test_entrar_clave_mala_y_bloqueo(relay):
-    _, headers, _ = _entrar(relay)
-    cookie = _cookie(headers)[1]
-    for _ in range(5):
-        assert _entrar(relay, "mala-clave")[0] == 401
-    assert _entrar(relay)[0] == 429
-    assert relay.pedir("GET", "/api/estado", headers=BEARER)[0] == 429
-    assert relay.pedir("GET", "/api/estado", headers={"Cookie": cookie})[0] == 200
-
-
-def test_entrar_exige_json(relay):
-    status, _, _ = relay.pedir("POST", "/api/entrar", json.dumps({"clave": CLAVE}).encode(),
-                               {"Content-Type": "text/plain"})
-    assert status == 415
-    assert relay.pedir("POST", "/api/entrar", b"{roto", {"Content-Type": "application/json"})[0] == 400
-
-
-def test_salir_borra_la_cookie(relay):
-    _, headers, _ = _entrar(relay)
-    status, headers, _ = relay.pedir("POST", "/api/salir", {}, {"Cookie": _cookie(headers)[1]})
-    assert status == 204
-    crudo, cookie = _cookie(headers)
-    assert cookie in ("sesion=", 'sesion=""') and "Max-Age=0" in crudo
-
-
-def test_estado_fuera_de_linea(relay):
-    status, _, cuerpo = relay.pedir("GET", "/api/estado", headers=BEARER)
-    assert json.loads(cuerpo) == {"en_linea": False, "visto_hace": None, "calidades": [32, 64, 96, 160], "radio": None,
-                               "permiso": "completa"}
-
-
-def test_estado_en_linea(relay):
-    pc_en_linea(relay)
-    e = json.loads(relay.pedir("GET", "/api/estado", headers=BEARER)[2])
-    assert e["en_linea"] is True and e["visto_hace"] is None
-    assert e["radio"]["estacion"] == "A" and "tipo" not in e["radio"] and "seq" not in e["radio"]
-
-
-def test_estado_conserva_lo_ultimo_al_irse_la_pc(relay):
-    pc_en_linea(relay).close()
-    assert esperar(lambda: not relay.en_loop(lambda: relay.app[CASA].en_linea))
-    e = json.loads(relay.pedir("GET", "/api/estado", headers=BEARER)[2])
-    assert e["en_linea"] is False and e["visto_hace"] >= 0 and e["radio"]["estacion"] == "A"
-
-
-def test_sintonizar(relay):
-    ws = pc_en_linea(relay)
-    hilo = _contestar(ws, "sintonizar")
-    status, _, cuerpo = relay.pedir("POST", "/api/sintonizar", {"estacion": "a/b?c"}, BEARER)
-    assert (status, json.loads(cuerpo)) == (200, {"ok": True}) and hilo.recibido["estacion"] == "a/b?c"
-
-
-def test_sintonizar_rechazado(relay):
-    ws = pc_en_linea(relay)
-    _contestar(ws, "sintonizar", ok=False, error="esa emisora no existe")
-    status, _, cuerpo = relay.pedir("POST", "/api/sintonizar", {"estacion": "Z"}, BEARER)
-    assert (status, json.loads(cuerpo)) == (409, {"error": "esa emisora no existe"})
-
-
-@pytest.mark.parametrize("cuerpo", [{"estacion": ""}, {"estacion": 3}, {}, ["A"]])
-def test_sintonizar_invalido(relay, cuerpo):
-    pc_en_linea(relay)
-    assert relay.pedir("POST", "/api/sintonizar", cuerpo, BEARER)[0] == 400
-
-
-def test_ordenes_exigen_json(relay):
-    pc_en_linea(relay)
-    headers = {**BEARER, "Content-Type": "text/plain"}
-    assert relay.pedir("POST", "/api/sintonizar", b'{"estacion": "A"}', headers)[0] == 415
-    assert relay.pedir("POST", "/api/siguiente", b"", headers)[0] == 415
-
-
-def test_siguiente_y_anterior(relay):
-    ws = pc_en_linea(relay)
-    for tipo in ("siguiente", "anterior"):
-        _contestar(ws, tipo)
-        assert relay.pedir("POST", f"/api/{tipo}", {}, BEARER)[0] == 200
-
-
-def test_siguiente_fuera_de_linea(relay):
-    status, _, cuerpo = relay.pedir("POST", "/api/siguiente", {}, BEARER)
-    assert (status, json.loads(cuerpo)) == (503, {"error": "la radio está fuera de línea"})
-
-
-def test_icono(relay):
-    nombre = "Más Gasolina F.M."
-    pc_en_linea(relay, iconos={nombre: "v1"})
-    ruta = "/api/icono/" + urllib.parse.quote(nombre, safe="")
-    assert relay.pedir("PUT", ruta.replace("/api/", "/casa/") + "?v=v1", PNG,
-                       {"Content-Type": "image/png", "Authorization": f"Bearer {TOKEN}"})[0] == 204
-    status, headers, datos = relay.pedir("GET", ruta + "?v=v1", headers=BEARER)
-    assert status == 200 and datos == PNG and headers["Content-Type"] == "image/png"
-    assert "immutable" in headers["Cache-Control"]
-    assert relay.pedir("GET", ruta, headers=BEARER)[1]["Cache-Control"] == "no-cache"
-    assert relay.pedir("GET", "/api/icono/desconocida", headers=BEARER)[0] == 404
-    assert relay.pedir("GET", ruta)[0] == 401
-
-
-def test_escuchar_fuera_de_linea_503(relay):
-    assert relay.pedir("GET", "/api/escuchar?calidad=64", headers=BEARER)[0] == 503
-
-
-def test_escuchar_acepta_la_calidad_de_ahorro_de_datos(relay):
-    pc_en_linea(relay)
-    status, headers, _ = relay.pedir("HEAD", "/api/escuchar?calidad=32", headers=BEARER)
-    assert status == 200 and headers["Content-Type"] == "audio/mpeg"
-
-
-@pytest.mark.parametrize("calidad", ["128", "abc", "24"])
-def test_escuchar_calidad_invalida_400(relay, calidad):
-    pc_en_linea(relay)
-    assert relay.pedir("GET", f"/api/escuchar?calidad={calidad}", headers=BEARER)[0] == 400
-
-
-def _escuchar(relay, calidad=64, headers=BEARER):
+def _escuchar(relay, sesion, calidad=64, extra=""):
     conexion = http.client.HTTPConnection("127.0.0.1", relay.puerto, timeout=5)
-    conexion.request("GET", f"/api/escuchar?calidad={calidad}", headers=headers)
+    conexion.request("GET", f"/api/escuchar?calidad={calidad}{extra}", headers=sesion)
     return conexion, conexion.getresponse()
 
 
-def test_escuchar_recibe_audio(relay):
-    ws = pc_en_linea(relay)
-    conexion, r = _escuchar(relay)
-    assert r.status == 200 and r.headers["Content-Type"] == "audio/mpeg" and r.headers["Cache-Control"] == "no-store"
-    assert recibir_tipo(ws, "demanda") == {"tipo": "demanda", "calidades": [64]}
-    audio = casa(relay, "/casa/audio?calidad=64")
-    audio.send(b"x" * 1000)
-    assert r.read(1000) == b"x" * 1000
-    conexion.close()
+def _publicar(ws, relay, usuario, nombres):
+    ws.send(json.dumps({"tipo": "cadena", "version": "v1", "emisoras": [
+        {"nombre": n, "dj": {"voz": "dora", "idioma": "es"}, "temas": []} for n in nombres]}))
+    cuenta_id = _cuenta_id(relay, usuario)
+    assert esperar(lambda: relay.en_loop(lambda: relay.app[CADENAS].nombres_de(cuenta_id)) == list(nombres))
 
 
-def test_escuchar_con_cookie(relay):
-    pc_en_linea(relay)
-    cookie = _cookie(_entrar(relay)[1])[1]
-    conexion, r = _escuchar(relay, 96, {"Cookie": cookie})
-    assert r.status == 200
-    conexion.close()
+# --- registro y cuenta desde la PC ---
+
+def test_registro_y_cuenta_desde_la_pc(relay):
+    status, _, cuerpo = relay.pedir("POST", "/api/registro", {"codigo": CODIGO, "usuario": "ana", "nombre": "Ana",
+                                                              "pc": "escritorio"})
+    assert status == 201
+    r = json.loads(cuerpo)
+    assert r["usuario"] == "ana" and r["publica"] is True and len(r["token"]) >= 40
+    status, _, cuerpo = relay.pedir("GET", "/casa/cuenta", headers=bearer(r["token"]))
+    c = json.loads(cuerpo)
+    assert status == 200
+    assert (c["usuario"], c["nombre"], c["publica"]) == ("ana", "Ana", True) and isinstance(c["pc"], int)
+    assert c["pcs"] == [{"id": c["pc"], "nombre": "escritorio", "publica": True}]
+    assert relay.pedir("GET", "/casa/cuenta", headers=bearer("otro-token"))[0] == 401
+    assert relay.pedir("GET", "/casa/cuenta")[0] == 401
 
 
-@pytest.fixture
-def relay_paciente():
-    """Con 10 s de tolerancia sin audio: que el oyente salga por irse, no por el corte de sin_audio."""
-    r = RelayEnHilo(**{**AJUSTES_RAPIDOS, "sin_audio": 10.0})
-    yield r
-    r.cerrar()
+@pytest.mark.parametrize("cuerpo, status", [
+    ({"codigo": "otro-codigo", "usuario": "beto", "nombre": "Beto", "pc": "pc"}, 401),
+    ({"codigo": CODIGO, "usuario": "API", "nombre": "Beto", "pc": "pc"}, 400),
+    ({"codigo": CODIGO, "usuario": "admin", "nombre": "Beto", "pc": "pc"}, 400),
+    ({"codigo": CODIGO, "usuario": "beto", "nombre": "", "pc": "pc"}, 400),
+    (["no", "es", "objeto"], 400),
+])
+def test_registro_invalido(relay, cuerpo, status):
+    r = relay.pedir("POST", "/api/registro", cuerpo)
+    assert r[0] == status and "error" in _json(r)
 
 
-def test_oyente_que_se_va_sin_audio_sale_de_la_cuenta(relay_paciente):
-    relay = relay_paciente
-    ws = pc_en_linea(relay)
-    conexion, r = _escuchar(relay)
-    assert r.status == 200
-    recibir_tipo(ws, "demanda")
-    conexion.close()
-    r.close()
-    assert esperar(lambda: relay.en_loop(lambda: relay.app[OYENTES].cuantos(64)) == 0, timeout=3)
-    assert recibir_tipo(ws, "demanda") == {"tipo": "demanda", "calidades": []}
+def test_registro_repetido_409_y_bloqueo_429(relay):
+    registrar(relay, "ana")
+    r = relay.pedir("POST", "/api/registro", {"codigo": CODIGO, "usuario": "ana", "nombre": "Ana", "pc": "pc"})
+    assert r[0] == 409 and _json(r)["error"]
+    for _ in range(5):
+        assert relay.pedir("POST", "/api/registro", {"codigo": "mal-codigo", "usuario": "beto", "nombre": "B",
+                                                     "pc": "pc"})[0] == 401
+    assert relay.pedir("POST", "/api/registro", {"codigo": CODIGO, "usuario": "beto", "nombre": "B", "pc": "pc"})[0] == 429
 
 
-def test_oyente_lento_no_frena_a_los_demas(relay):
-    ws = pc_en_linea(relay)
-    lento = socket.socket()
-    lento.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
-    lento.connect(("127.0.0.1", relay.puerto))
-    lento.sendall(f"GET /api/escuchar?calidad=64 HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {CLAVE}\r\n\r\n".encode())
-    conexion, rapido = _escuchar(relay)
-    assert esperar(lambda: relay.en_loop(lambda: relay.app[OYENTES].cuantos(64)) == 2)
-    recibir_tipo(ws, "demanda")
-    audio = casa(relay, "/casa/audio?calidad=64")
-    total = bytearray()
-    lector = threading.Thread(target=lambda: total.extend(rapido.read(400 * 1024)), daemon=True)
-    lector.start()
-    for i in range(100):
-        audio.send(bytes([i]) * 4096)
-        time.sleep(0.01)
-    lector.join(5)
-    assert bytes(total) == b"".join(bytes([i]) * 4096 for i in range(100))
-    assert esperar(lambda: relay.en_loop(lambda: relay.app[OYENTES].cuantos(64)) == 1, timeout=3)
-    lento.close()
-    conexion.close()
-
-
-def test_oyente_sin_audio_se_corta(relay):
-    pc_en_linea(relay)
-    conexion, r = _escuchar(relay)
-    inicio = time.monotonic()
-    assert r.read() == b""
-    assert time.monotonic() - inicio < 2.5
-    conexion.close()
-
-
-def test_pagina_publica(relay):
-    status, headers, cuerpo = relay.pedir("GET", "/")
-    assert status == 200 and headers["Content-Type"].startswith("text/html")
-    assert b"/api/entrar" in cuerpo and b"/api/escuchar" in cuerpo
-
-
-def test_iconos_de_la_pagina_son_publicos(relay):
-    for ruta in ["/web/favicon-32.png", "/web/apple-touch-icon.png", "/web/casete-color.png", "/favicon.ico"]:
-        status, headers, cuerpo = relay.pedir("GET", ruta)
-        assert status == 200 and headers["Content-Type"].startswith("image/png") and cuerpo[:4] == b"\x89PNG", ruta
-    pagina = relay.pedir("GET", "/")[2]
-    assert b'href="/web/favicon-32.png"' in pagina and b'href="/web/apple-touch-icon.png"' in pagina
-
-
-def test_manifest_para_instalar_como_app(relay):
-    import json as _json
-    status, headers, cuerpo = relay.pedir("GET", "/manifest.webmanifest")
-    assert status == 200 and headers["Content-Type"].startswith("application/manifest+json")
-    m = _json.loads(cuerpo)
-    assert m["display"] == "standalone" and m["start_url"] == "/" and m["scope"] == "/"
-    assert m["name"] and m["short_name"]
-    assert m["background_color"] == m["theme_color"] == "#0e0e13"          # el splash y la barra, oscuros como el ícono
-    tamanos = {(i["sizes"], i.get("purpose", "any")) for i in m["icons"]}
-    assert {("192x192", "any"), ("512x512", "any"), ("512x512", "maskable")} <= tamanos
-    for icono in m["icons"]:                                                # todos los íconos existen, sin iniciar sesión
-        status, headers, cuerpo = relay.pedir("GET", icono["src"])
-        assert status == 200 and headers["Content-Type"].startswith("image/png") and cuerpo[:4] == b"\x89PNG", icono["src"]
-    pagina = relay.pedir("GET", "/")[2]
-    assert b'rel="manifest" href="/manifest.webmanifest"' in pagina and b'serviceWorker.register("/sw.js")' in pagina
-
-
-def test_pagina_ofrece_la_calidad_de_ahorro_de_datos(relay):
-    pagina = relay.pedir("GET", "/")[2]
-    assert b'32: "Ahorro de datos' in pagina and b'64: "Baja' in pagina and b'["32", "64", "96", "160"]' in pagina and b"[32, 64, 96, 160]" in pagina
-
-
-def test_menu_ofrece_instalar_la_app_solo_si_chrome_la_ofrece(relay):
-    pagina = relay.pedir("GET", "/")[2]
-    assert b'id="bloque-instalar" hidden' in pagina            # escondido hasta que Chrome avise que se puede instalar
-    assert b"beforeinstallprompt" in pagina and b"appinstalled" in pagina and b".prompt()" in pagina
-
-
-def test_service_worker_minimo_en_la_raiz(relay):
-    status, headers, cuerpo = relay.pedir("GET", "/sw.js")
-    assert status == 200 and "javascript" in headers["Content-Type"] and headers["Cache-Control"] == "no-cache"
-    assert b"respondWith" not in cuerpo       # no intercepta nada: el audio en vivo no puede pasar por un service worker
-
-
-def test_pagina_tapa_el_silencio_del_cambio_con_estatica(relay):
-    cuerpo = relay.pedir("GET", "/")[2]
-    assert b"empezarEstatica" in cuerpo and b"pararEstatica" in cuerpo and b"esperandoAudio" in cuerpo
-
-
-def test_head_de_escuchar_no_suma_oyente(relay):
-    ws = pc_en_linea(relay)
-    status, headers, cuerpo = relay.pedir("HEAD", "/api/escuchar?calidad=64", headers=BEARER)
-    assert status == 200 and headers["Content-Type"] == "audio/mpeg" and cuerpo == b""
-    assert relay.en_loop(lambda: relay.app[OYENTES].cuantos(64)) == 0
-    with pytest.raises(AssertionError):
-        recibir_tipo(ws, "demanda", timeout=0.5)
-
-
-def test_cuerpo_grande_sin_clave_413(relay):
-    grande = json.dumps({"clave": "x" * 10_000}).encode()
-    assert relay.pedir("POST", "/api/entrar", grande, {"Content-Type": "application/json"})[0] == 413
+def test_registro_exige_json_chico(relay):
+    crudo = json.dumps({"codigo": CODIGO, "usuario": "ana", "nombre": "Ana", "pc": "pc"}).encode()
+    assert relay.pedir("POST", "/api/registro", crudo, {"Content-Type": "text/plain"})[0] == 415
+    assert relay.pedir("POST", "/api/registro", b"{roto", {"Content-Type": "application/json"})[0] == 400
+    grande = {"codigo": CODIGO, "usuario": "ana", "nombre": "x" * 10_000, "pc": "pc"}
+    assert relay.pedir("POST", "/api/registro", grande)[0] == 413
 
 
 def test_cuerpo_grande_en_trozos_413(relay):
     s = socket.create_connection(("127.0.0.1", relay.puerto), timeout=5)
-    s.sendall(b"POST /api/entrar HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n"
+    s.sendall(b"POST /api/registro HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n"
               b"Transfer-Encoding: chunked\r\n\r\n")
     for _ in range(10):
         s.sendall(b"400\r\n" + b"x" * 1024 + b"\r\n")
@@ -339,151 +121,442 @@ def test_cuerpo_grande_en_trozos_413(relay):
     s.close()
 
 
-# --- claves: corte del audio de las claves borradas ---
+# --- entrar a la web ---
 
-from ayudas_relay import ACCESO  # noqa: E402
-from cassette_relay.acceso import huella  # noqa: E402
-
-GENERADA = "k7qm-abcd-2345-6789"
-BEARER_GENERADA = {"Authorization": f"Bearer {GENERADA}"}
-
-
-def _lista(permiso="escucha", ident="abcd1234"):
-    return [{"id": ident, "permiso": permiso, "huella": huella(GENERADA)}]
-
-
-def _mandar_claves(ws, claves):
-    ws.send(json.dumps({"tipo": "claves", "claves": claves}))
-
-
-def _generada_entra(relay):
-    return relay.pedir("POST", "/api/entrar", {"clave": GENERADA})[0]
-
-
-def test_la_clave_generada_entra_solo_despues_de_la_lista(relay):
-    ws = pc_en_linea(relay)
-    assert _generada_entra(relay) == 401
-    _mandar_claves(ws, _lista())
-    assert esperar(lambda: _generada_entra(relay) == 204)
+def test_entrar_por_link_pone_la_sesion(relay, caplog):
+    token = registrar(relay, "ana")
+    status, _, cuerpo = relay.pedir("POST", "/casa/link-web", headers={**bearer(token), "Host": "sitio.example",
+                                                                        "X-Forwarded-Proto": "https"})
+    url = json.loads(cuerpo)["url"]
+    assert status == 200 and url.startswith("https://sitio.example/entrar/")
+    ruta = urllib.parse.urlsplit(url).path
+    status, headers, _ = relay.pedir("GET", ruta, headers={"X-Forwarded-Proto": "https"})
+    assert status == 303 and headers["Location"] == "/"
+    crudo = headers["Set-Cookie"]
+    assert crudo.startswith("sesion=") and "HttpOnly" in crudo and "SameSite=Lax" in crudo
+    assert "Max-Age=15552000" in crudo and "Path=/" in crudo and "Secure" in crudo
+    sesion = {"Cookie": cookie_de(headers)}
+    assert relay.pedir("GET", "/api/estado", headers=sesion)[0] == 200
+    # el link es de un solo uso, y ni él ni el token de la PC quedan en el log
+    status, headers, _ = relay.pedir("GET", ruta)
+    assert (status, headers["Location"]) == (303, "/?entrar=vencido")
+    assert ruta.rsplit("/", 1)[1] not in caplog.text and token not in caplog.text
 
 
-def _audio_abierto(relay, ws, headers):
-    conexion, r = _escuchar(relay, 64, headers)
-    assert r.status == 200
-    assert esperar(lambda: relay.en_loop(lambda: relay.app[OYENTES].cuantos(64)) >= 1)
-    return conexion, r
+def test_cookie_sin_https_no_es_secure(relay):
+    token = registrar(relay, "ana")
+    ruta = urllib.parse.urlsplit(_json(relay.pedir("POST", "/casa/link-web", headers=bearer(token)))["url"]).path
+    assert "Secure" not in relay.pedir("GET", ruta)[1]["Set-Cookie"]
 
 
-@pytest.mark.parametrize("lista_nueva", [[], _lista(ident="0f0f0f0f")])
-def test_borrar_la_clave_corta_su_audio_y_no_el_de_la_maestra(relay, lista_nueva):
-    ws = pc_en_linea(relay)
-    _mandar_claves(ws, _lista())
-    assert esperar(lambda: _generada_entra(relay) == 204)
-    conexion, r = _audio_abierto(relay, ws, BEARER_GENERADA)
-    maestra, rm = _escuchar(relay, 64, BEARER)
-    assert esperar(lambda: relay.en_loop(lambda: relay.app[OYENTES].cuantos(64)) == 2)
-    _mandar_claves(ws, lista_nueva)
-    assert esperar(lambda: relay.en_loop(lambda: relay.app[OYENTES].cuantos(64)) == 1)
-    assert r.read() == b""                                        # el audio de la clave borrada terminó
-    audio = casa(relay, "/casa/audio?calidad=64")
-    audio.send(b"y" * 100)
-    assert rm.read(100) == b"y" * 100                             # el de la maestra sigue
-    conexion.close()
-    maestra.close()
+def test_link_vencido_redirige_con_aviso(relay):
+    token = registrar(relay, "ana")
+    ruta = urllib.parse.urlsplit(_json(relay.pedir("POST", "/casa/link-web", headers=bearer(token)))["url"]).path
+    cuentas = relay.app[CUENTAS]
+    reloj = cuentas._reloj
+    cuentas._reloj = lambda: reloj() + 601            # pasaron los 10 minutos
+    try:
+        status, headers, _ = relay.pedir("GET", ruta)
+    finally:
+        cuentas._reloj = reloj
+    assert (status, headers["Location"]) == (303, "/?entrar=vencido") and "Set-Cookie" not in headers
+    status, headers, _ = relay.pedir("GET", "/entrar/inventado")
+    assert (status, headers["Location"]) == (303, "/?entrar=vencido")
 
 
-def test_sesion_de_la_gracia_con_id_que_la_primera_lista_no_trae_se_corta(relay):
-    # el relay "recién despertó": nunca recibió una lista, y una cookie firmada con un id de clave todavía vale
-    acceso = relay.app[ACCESO]
-    from cassette_relay.acceso import Identidad
-    cookie = relay.en_loop(lambda: acceso.nueva_sesion(Identidad("abcd1234", "escucha")))
-    ws = pc_en_linea(relay)
-    conexion, r = _audio_abierto(relay, ws, {"Cookie": f"sesion={cookie}"})
-    _mandar_claves(ws, _lista(ident="0f0f0f0f"))
-    assert esperar(lambda: relay.en_loop(lambda: relay.app[OYENTES].cuantos(64)) == 0)
-    assert r.read() == b""
-    conexion.close()
+def test_links_malos_bloquean_y_redirige_con_aviso(relay):
+    token = registrar(relay, "ana")
+    ruta = urllib.parse.urlsplit(_json(relay.pedir("POST", "/casa/link-web", headers=bearer(token)))["url"]).path
+    for _ in range(5):
+        relay.pedir("GET", "/entrar/inventado")
+    status, headers, _ = relay.pedir("GET", ruta)      # el bueno tampoco entra mientras dura el bloqueo
+    assert (status, headers["Location"]) == (303, "/?entrar=bloqueado") and "Set-Cookie" not in headers
 
 
-# --- permisos ---
-
-BEARER_MAESTRA = BEARER
-
-
-def _con_clave(relay, ws, permiso):
-    _mandar_claves(ws, _lista(permiso))
-    assert esperar(lambda: _generada_entra(relay) == 204)
-
-
-def _cookie_de_generada(relay):
-    return _cookie(relay.pedir("POST", "/api/entrar", {"clave": GENERADA})[1])[1]
-
-
-@pytest.mark.parametrize("ruta,cuerpo", [("/api/sintonizar", {"estacion": "B"}), ("/api/siguiente", {}),
-                                         ("/api/anterior", {}), ("/api/sintonizar", None)])
-@pytest.mark.parametrize("como", ["bearer", "cookie"])
-def test_escucha_no_puede_dar_ordenes(relay, ruta, cuerpo, como):
-    ws = pc_en_linea(relay)
-    _con_clave(relay, ws, "escucha")
-    headers = BEARER_GENERADA if como == "bearer" else {"Cookie": _cookie_de_generada(relay)}
-    if cuerpo is None:                                               # ni siquiera se mira el cuerpo
-        status, _, datos = relay.pedir("POST", ruta, b"no es json", {**headers, "Content-Type": "text/plain"})
-    else:
-        status, _, datos = relay.pedir("POST", ruta, cuerpo, headers)
-    assert status == 403 and json.loads(datos) == {"error": "esta clave es solo para escuchar"}
-    assert not _ordenes_recibidas(ws)                                # la PC no se enteró de nada
-
-
-def _ordenes_recibidas(ws):
-    """Los mensajes que la PC (el control falso) recibió y son órdenes."""
-    salida = []
-    while True:
-        try:
-            m = json.loads(ws.recv(timeout=0.3))
-        except TimeoutError:
-            return salida
-        if m.get("tipo") in ("sintonizar", "siguiente", "anterior"):
-            salida.append(m)
-
-
-def test_completa_si_puede(relay):
-    ws = pc_en_linea(relay)
-    _con_clave(relay, ws, "completa")
-    _contestar(ws, "sintonizar")
-    status, _, datos = relay.pedir("POST", "/api/sintonizar", {"estacion": "B"}, BEARER_GENERADA)
-    assert (status, json.loads(datos)) == (200, {"ok": True})
-
-
-def test_estado_trae_el_permiso(relay):
-    ws = pc_en_linea(relay)
-    assert json.loads(relay.pedir("GET", "/api/estado", headers=BEARER)[2])["permiso"] == "completa"
-    _con_clave(relay, ws, "escucha")
-    e = json.loads(relay.pedir("GET", "/api/estado", headers=BEARER_GENERADA)[2])
-    assert e["permiso"] == "escucha" and e["radio"]["estacion"] == "A" and e["en_linea"] is True
-    conexion, r = _escuchar(relay, 64, BEARER_GENERADA)
-    assert r.status == 200                                            # escuchar sí puede
-    conexion.close()
-
-
-def test_logo_con_clave_de_escucha(relay):
-    ws = pc_en_linea(relay, iconos={"A": "v1"})
-    _con_clave(relay, ws, "escucha")
-    assert relay.pedir("GET", "/api/icono/A?v=v1", headers=BEARER_GENERADA)[0] in (200, 404)
-
-
-def test_la_maestra_entra_con_la_pc_desconectada(relay):
-    status, headers, _ = _entrar(relay)
+def test_salir_borra_la_cookie(relay):
+    sesion = entrar(relay, registrar(relay, "ana"))
+    status, headers, _ = relay.pedir("POST", "/api/salir", {}, sesion)
     assert status == 204
-    e = json.loads(relay.pedir("GET", "/api/estado", headers={"Cookie": _cookie(headers)[1]})[2])
-    assert e["en_linea"] is False and e["permiso"] == "completa"
+    crudo = headers["Set-Cookie"]
+    assert cookie_de(headers) in ("sesion=", 'sesion=""') and "Max-Age=0" in crudo
 
 
-def test_pagina_usa_el_permiso(relay):
-    cuerpo = relay.pedir("GET", "/")[2]
-    assert b"permiso" in cuerpo and b"escucha" in cuerpo
+def test_cerrar_sesiones_desde_la_pc(relay):
+    token = registrar(relay, "ana")
+    sesion = entrar(relay, token)
+    assert relay.pedir("POST", "/casa/cerrar-sesiones", headers=bearer(token))[0] == 204
+    assert relay.pedir("GET", "/api/estado", headers=sesion)[0] == 401
+    assert relay.pedir("GET", "/api/estado", headers=entrar(relay, token))[0] == 200
+
+
+@pytest.mark.parametrize("metodo, ruta", [
+    ("GET", "/api/estado"), ("POST", "/api/sintonizar"), ("POST", "/api/siguiente"), ("POST", "/api/anterior"),
+    ("GET", "/api/escuchar?calidad=64"), ("GET", "/api/icono/ana/A"), ("POST", "/api/links/pc"),
+    ("DELETE", "/api/pcs/1"), ("POST", "/api/salir"),
+])
+def test_sin_sesion_401(relay, metodo, ruta):
+    token = registrar(relay, "ana")
+    for headers in ({}, {"Cookie": "sesion=1.2.3.abc"}, bearer(token), {"Cookie": "sesion=1.²3.ab"}):
+        r = relay.pedir(metodo, ruta, {} if metodo == "POST" else None, headers)
+        assert r[0] == 401 and "error" in _json(r), headers
 
 
 def test_bytes_no_utf8_dan_401_no_500(relay):
-    assert relay.pedir("GET", "/api/estado", headers={"Cookie": "sesion=abcd1234.escucha.99999999999.\xff\xff"})[0] == 401
-    assert relay.pedir("GET", "/api/estado", headers={"Authorization": "Bearer \xff\xfe"})[0] == 401
-    assert relay.pedir("POST", "/api/entrar", b'{"clave": "\\ud800"}', {"Content-Type": "application/json"})[0] == 401
+    assert relay.pedir("GET", "/api/estado", headers={"Cookie": "sesion=1.2.99999999999.\xff\xff"})[0] == 401
+    assert relay.pedir("GET", "/casa/cuenta", headers={"Authorization": "Bearer \xff\xfe"})[0] == 401
+    assert relay.pedir("GET", "/admin/cuentas", headers={"Authorization": "Bearer \xff\xfe"})[0] == 401
+
+
+# --- estado y órdenes ---
+
+def test_estado_sin_receptor(relay):
+    sesion = entrar(relay, registrar(relay, "ana", "escritorio"))
+    status, _, cuerpo = relay.pedir("GET", "/api/estado", headers=sesion)
+    e = json.loads(cuerpo)
+    assert status == 200
+    assert (e["usuario"], e["nombre"], e["receptor"], e["calidades"]) == ("ana", "Ana", None, [32, 64, 96, 160])
+    assert [(r["nombre"], r["en_linea"]) for r in e["receptores"]] == [("escritorio", False)]
+    assert e["trafico"] == {"usado": 0, "limite": 5_000_000_000, "aviso": False, "cortado": False}
+
+
+def test_estado_con_receptor_y_lo_ultimo_al_irse(relay):
+    token = registrar(relay, "ana", "escritorio")
+    sesion = entrar(relay, token)
+    ws = pc_en_linea(relay, token, estacion="B")
+    e = _json(relay.pedir("GET", "/api/estado", headers=sesion))
+    r = e["receptor"]
+    assert (r["nombre"], r["en_linea"], r["visto_hace"], r["radio"]["estacion"]) == ("escritorio", True, None, "B")
+    assert "tipo" not in r["radio"] and "seq" not in r["radio"]
+    assert e["receptores"][0]["en_linea"] is True and e["receptores"][0]["pc"] == r["pc"]
+    ws.close()
+    assert esperar(lambda: not _json(relay.pedir("GET", "/api/estado", headers=sesion))["receptor"]["en_linea"])
+    r = _json(relay.pedir("GET", "/api/estado", headers=sesion))["receptor"]
+    assert r["visto_hace"] >= 0 and r["radio"]["estacion"] == "B"
+
+
+def test_orden_va_al_receptor_elegido(relay):
+    token = registrar(relay, "ana", "escritorio")
+    sesion = entrar(relay, token)
+    _, _, cuerpo = _asociar(relay, _link_pc(relay, sesion))
+    token2 = json.loads(cuerpo)["token"]
+    ws1 = pc_en_linea(relay, token)
+    ws2 = pc_en_linea(relay, token2)                    # el último que se conectó, sin oyentes en ninguno
+    hilo = _contestar(ws2, "sintonizar")
+    status, _, cuerpo = relay.pedir("POST", "/api/sintonizar", {"estacion": "a/b?c"}, sesion)
+    assert (status, json.loads(cuerpo)) == (200, {"ok": True})
+    hilo.hilo.join(2)
+    assert hilo.recibido["estacion"] == "a/b?c"
+    # con `?pc=` va a esa
+    pc1 = relay.en_loop(lambda: relay.app[CUENTAS].pc_de_token(token)).id
+    hilo = _contestar(ws1, "siguiente")
+    assert relay.pedir("POST", f"/api/siguiente?pc={pc1}", {}, sesion)[0] == 200
+    hilo.hilo.join(2)
+    assert hilo.recibido["tipo"] == "siguiente"
+    # otra cuenta no le puede hablar a esa PC
+    otra = entrar(relay, registrar(relay, "beto"))
+    assert relay.pedir("POST", f"/api/siguiente?pc={pc1}", {}, otra)[0] == 404
+    assert relay.pedir("POST", "/api/siguiente", {}, otra)[0] == 503
+
+
+def test_orden_rechazada_e_invalida(relay):
+    token = registrar(relay, "ana")
+    sesion = entrar(relay, token)
+    ws = pc_en_linea(relay, token)
+    _contestar(ws, "sintonizar", ok=False, error="esa emisora no existe")
+    r = relay.pedir("POST", "/api/sintonizar", {"estacion": "Z"}, sesion)
+    assert (r[0], _json(r)) == (409, {"error": "esa emisora no existe"})
+    for cuerpo in ({"estacion": ""}, {"estacion": 3}, {}, ["A"]):
+        assert relay.pedir("POST", "/api/sintonizar", cuerpo, sesion)[0] == 400
+    headers = {**sesion, "Content-Type": "text/plain"}
+    assert relay.pedir("POST", "/api/sintonizar", b'{"estacion": "A"}', headers)[0] == 415
+    assert relay.pedir("POST", "/api/anterior", b"", headers)[0] == 415
+    assert relay.pedir("POST", "/api/anterior?pc=abc", {}, sesion)[0] == 400
+
+
+def test_orden_sin_receptor_503(relay):
+    sesion = entrar(relay, registrar(relay, "ana"))
+    r = relay.pedir("POST", "/api/siguiente", {}, sesion)
+    assert (r[0], _json(r)) == (503, {"error": "la radio está fuera de línea"})
+
+
+# --- audio y tráfico ---
+
+def test_escuchar_recibe_audio_y_suma_trafico(relay):
+    token = registrar(relay, "ana")
+    sesion = entrar(relay, token)
+    ws = pc_en_linea(relay, token)
+    conexion, r = _escuchar(relay, sesion)
+    assert r.status == 200 and r.headers["Content-Type"] == "audio/mpeg" and r.headers["Cache-Control"] == "no-store"
+    assert recibir_tipo(ws, "demanda") == {"tipo": "demanda", "calidades": [64]}
+    cuenta_id = _cuenta_id(relay, "ana")
+    receptor = relay.en_loop(lambda: relay.app[RECEPTORES].elegido(cuenta_id))
+    assert relay.en_loop(lambda: [o.id for o in receptor.oyentes._por_calidad[64]]) == [cuenta_id]
+    audio = casa(relay, "/casa/audio?calidad=64", token)
+    audio.send(b"x" * 1000)
+    assert r.read(1000) == b"x" * 1000
+    conexion.close()
+    audio.close()
+
+
+def test_escuchar_suma_trafico(relay):
+    token = registrar(relay, "ana")
+    sesion = entrar(relay, token)
+    pc_en_linea(relay, token)
+    antes = relay.en_loop(lambda: relay.app[TRAFICO].estado()["usado"])
+    conexion, r = _escuchar(relay, sesion)
+    audio = casa(relay, "/casa/audio?calidad=64", token)
+    for _ in range(3):
+        audio.send(b"y" * 1000)
+    assert r.read(3000) == b"y" * 3000
+    assert relay.en_loop(lambda: relay.app[TRAFICO].estado()["usado"]) - antes == 3000
+    conexion.close()
+    audio.close()
+
+
+@pytest.fixture
+def relay_chico():
+    """Un sitio con 10 kB de tráfico por mes: el corte (95 %) llega a los 9500 bytes."""
+    r = RelayEnHilo(**{**AJUSTES_RAPIDOS, "limite_trafico": 10_000})
+    yield r
+    r.cerrar()
+
+
+def test_escuchar_corta_con_el_trafico_cortado(relay_chico):
+    relay = relay_chico
+    token = registrar(relay, "ana")
+    sesion = entrar(relay, token)
+    pc_en_linea(relay, token)
+    conexion, r = _escuchar(relay, sesion)
+    audio = casa(relay, "/casa/audio?calidad=64", token)
+    audio.send(b"z" * 9600)                           # se le sirve y con eso pasa el corte: el oyente se corta
+    assert r.read() == b"z" * 9600
+    conexion.close()
+    e = _json(relay.pedir("GET", "/api/estado", headers=sesion))
+    assert e["trafico"]["cortado"] is True and e["trafico"]["aviso"] is True
+    status, _, cuerpo = relay.pedir("GET", "/api/escuchar?calidad=64", headers=sesion)
+    assert (status, json.loads(cuerpo)) == (503, {"error": "se terminó el audio de este mes"})
+    # todo lo demás sigue andando
+    assert relay.pedir("GET", "/api/estado", headers=sesion)[0] == 200
+    audio.close()
+
+
+def test_escuchar_sin_receptor_y_calidad_invalida(relay):
+    token = registrar(relay, "ana")
+    sesion = entrar(relay, token)
+    r = relay.pedir("GET", "/api/escuchar?calidad=64", headers=sesion)
+    assert (r[0], _json(r)) == (503, {"error": "la radio está fuera de línea"})
+    pc_en_linea(relay, token)
+    for calidad in ("128", "abc", "24"):
+        assert relay.pedir("GET", f"/api/escuchar?calidad={calidad}", headers=sesion)[0] == 400
+
+
+def test_head_de_escuchar_no_suma_oyente(relay):
+    token = registrar(relay, "ana")
+    sesion = entrar(relay, token)
+    ws = pc_en_linea(relay, token)
+    status, headers, cuerpo = relay.pedir("HEAD", "/api/escuchar?calidad=32", headers=sesion)
+    assert status == 200 and headers["Content-Type"] == "audio/mpeg" and cuerpo == b""
+    with pytest.raises(AssertionError):
+        recibir_tipo(ws, "demanda", timeout=0.5)
+
+
+def test_oyente_sin_audio_se_corta(relay):
+    token = registrar(relay, "ana")
+    sesion = entrar(relay, token)
+    pc_en_linea(relay, token)
+    conexion, r = _escuchar(relay, sesion)
+    inicio = time.monotonic()
+    assert r.read() == b""
+    assert time.monotonic() - inicio < 2.5
+    conexion.close()
+
+
+def test_oyente_lento_no_frena_a_los_demas(relay):
+    token = registrar(relay, "ana")
+    sesion = entrar(relay, token)
+    ws = pc_en_linea(relay, token)
+    lento = socket.socket()
+    lento.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+    lento.connect(("127.0.0.1", relay.puerto))
+    lento.sendall(f"GET /api/escuchar?calidad=64 HTTP/1.1\r\nHost: x\r\nCookie: {sesion['Cookie']}\r\n\r\n".encode())
+    conexion, rapido = _escuchar(relay, sesion)
+    cuenta_id = _cuenta_id(relay, "ana")
+    receptor = relay.en_loop(lambda: relay.app[RECEPTORES].elegido(cuenta_id))
+    assert esperar(lambda: relay.en_loop(lambda: receptor.oyentes.cuantos(64)) == 2)
+    recibir_tipo(ws, "demanda")
+    audio = casa(relay, "/casa/audio?calidad=64", token)
+    total = bytearray()
+    lector = threading.Thread(target=lambda: total.extend(rapido.read(400 * 1024)), daemon=True)
+    lector.start()
+    for i in range(100):
+        audio.send(bytes([i]) * 4096)
+        time.sleep(0.01)
+    lector.join(5)
+    assert bytes(total) == b"".join(bytes([i]) * 4096 for i in range(100))
+    assert esperar(lambda: relay.en_loop(lambda: receptor.oyentes.cuantos(64)) == 1, timeout=3)
+    lento.close()
+    conexion.close()
+    audio.close()
+
+
+# --- logos ---
+
+def test_icono_por_usuario_y_emisora(relay):
+    nombre = "Más Gasolina F.M. a/b?c"
+    token = registrar(relay, "ana")
+    sesion = entrar(relay, registrar(relay, "beto"))     # los logos publicados los ve cualquiera con sesión
+    ws = pc_en_linea(relay, token)
+    _publicar(ws, relay, "ana", [nombre])
+    quoted = urllib.parse.quote(nombre, safe="")
+    assert relay.pedir("PUT", f"/casa/icono/{quoted}?v=v1", PNG, {"Content-Type": "image/png", **bearer(token)})[0] == 204
+    antes = relay.en_loop(lambda: relay.app[TRAFICO].estado()["usado"])
+    status, headers, datos = relay.pedir("GET", f"/api/icono/ana/{quoted}?v=v1", headers=sesion)
+    assert status == 200 and datos == PNG and headers["Content-Type"] == "image/png"
+    assert headers["Cache-Control"] == "private, max-age=31536000, immutable"
+    assert relay.en_loop(lambda: relay.app[TRAFICO].estado()["usado"]) - antes == len(PNG)
+    assert relay.pedir("GET", f"/api/icono/ana/{quoted}", headers=sesion)[1]["Cache-Control"] == "no-cache"
+    assert relay.pedir("GET", "/api/icono/ana/desconocida", headers=sesion)[0] == 404
+    assert relay.pedir("GET", f"/api/icono/nadie/{quoted}", headers=sesion)[0] == 404
+    assert relay.pedir("GET", "/api/icono/ana", headers=sesion)[0] == 404
+    assert relay.pedir("GET", f"/api/icono/ana/{quoted}")[0] == 401
+
+
+# --- PCs de la cuenta ---
+
+def test_sumar_pc_con_link_de_la_web(relay):
+    token = registrar(relay, "ana", "escritorio")
+    sesion = entrar(relay, token)
+    url = _link_pc(relay, {**sesion, "Host": "sitio.example", "X-Forwarded-Proto": "https"})
+    assert url.startswith("https://sitio.example/asociar/")
+    status, _, cuerpo = _asociar(relay, url)
+    r = json.loads(cuerpo)
+    assert status == 201 and r["usuario"] == "ana" and r["publica"] is False and r["token"] != token
+    c = _json(relay.pedir("GET", "/casa/cuenta", headers=bearer(r["token"])))
+    assert c["publica"] is False and [p["nombre"] for p in c["pcs"]] == ["escritorio", "notebook"]
+    # el link ya se gastó
+    assert _asociar(relay, url)[0] == 401
+    assert [p["nombre"] for p in _json(relay.pedir("GET", "/api/estado", headers=sesion))["receptores"]] == [
+        "escritorio", "notebook"]
+
+
+def test_desasociar_pc_desde_la_web_la_corta(relay):
+    token = registrar(relay, "ana", "escritorio")
+    sesion = entrar(relay, token)
+    token2 = _json(_asociar(relay, _link_pc(relay, sesion)))["token"]
+    pc2 = relay.en_loop(lambda: relay.app[CUENTAS].pc_de_token(token2)).id
+    ws2 = pc_en_linea(relay, token2)
+    otra = entrar(relay, registrar(relay, "beto"))
+    assert relay.pedir("DELETE", f"/api/pcs/{pc2}", headers=otra)[0] == 404      # no es de su cuenta
+    assert relay.pedir("DELETE", "/api/pcs/abc", headers=sesion)[0] == 404
+    assert relay.pedir("DELETE", f"/api/pcs/{pc2}", headers=sesion)[0] == 204
+    with pytest.raises(Exception):
+        recibir_tipo(ws2, "nada", timeout=2)
+    assert relay.pedir("GET", "/casa/cuenta", headers=bearer(token2))[0] == 401
+    assert relay.pedir("GET", "/casa/cuenta", headers=bearer(token))[0] == 200
+
+
+def test_borrar_cuenta_corta_sus_pcs(relay):
+    token = registrar(relay, "ana")
+    sesion = entrar(relay, token)
+    ws = pc_en_linea(relay, token)
+    _publicar(ws, relay, "ana", ["A"])
+    cuenta_id = _cuenta_id(relay, "ana")
+    conexion, r = _escuchar(relay, sesion)
+    assert r.status == 200
+    assert relay.pedir("DELETE", "/casa/cuenta", headers=bearer(token))[0] == 204
+    assert r.read() == b""                            # el oyente se corta en el acto
+    conexion.close()
+    with pytest.raises(Exception):                    # el control también
+        recibir_tipo(ws, "nada", timeout=2)
+    assert relay.pedir("GET", "/casa/cuenta", headers=bearer(token))[0] == 401
+    assert relay.pedir("GET", "/api/estado", headers=sesion)[0] == 401
+    assert relay.en_loop(lambda: relay.app[CADENAS].nombres_de(cuenta_id)) == []
+    with pytest.raises(Exception):                    # no puede volver a entrar
+        pc_en_linea(relay, token)
+    # el usuario queda libre
+    registrar(relay, "ana")
+
+
+# --- administración ---
+
+def test_admin_borra_y_emite_link(relay):
+    token = registrar(relay, "ana", "escritorio")
+    registrar(relay, "beto")
+    ws = pc_en_linea(relay, token)
+    _publicar(ws, relay, "ana", ["A"])
+    cuenta_id = _cuenta_id(relay, "ana")
+    r = relay.pedir("GET", "/admin/cuentas", headers=ADMIN_BEARER)
+    assert r[0] == 200
+    lista = _json(r)
+    assert [(c["usuario"], c["nombre"]) for c in lista] == [("ana", "Ana"), ("beto", "Beto")]
+    assert [p["nombre"] for p in lista[0]["pcs"]] == ["escritorio"]
+    # link para asociar una PC nueva a una cuenta sin sesiones
+    r = relay.pedir("POST", "/admin/cuentas/beto/link-pc", headers={**ADMIN_BEARER, "Host": "sitio.example"})
+    url = _json(r)["url"]
+    assert r[0] == 200 and url.startswith("http://sitio.example/asociar/")
+    assert _json(_asociar(relay, url))["usuario"] == "beto"
+    assert relay.pedir("POST", "/admin/cuentas/nadie/link-pc", headers=ADMIN_BEARER)[0] == 404
+    # borrar una cuenta la corta
+    assert relay.pedir("DELETE", "/admin/cuentas/ana", headers=ADMIN_BEARER)[0] == 204
+    with pytest.raises(Exception):
+        recibir_tipo(ws, "nada", timeout=2)
+    assert relay.pedir("GET", "/casa/cuenta", headers=bearer(token))[0] == 401
+    assert relay.en_loop(lambda: relay.app[CADENAS].nombres_de(cuenta_id)) == []
+    assert relay.pedir("DELETE", "/admin/cuentas/ana", headers=ADMIN_BEARER)[0] == 404
+    assert [c["usuario"] for c in _json(relay.pedir("GET", "/admin/cuentas", headers=ADMIN_BEARER))] == ["beto"]
+
+
+def test_admin_con_otra_clave_401_y_bloqueo_429(relay):
+    assert relay.pedir("GET", "/admin/cuentas")[0] == 401          # sin clave también cuenta como fallo
+    for _ in range(3):
+        r = relay.pedir("GET", "/admin/cuentas", headers=bearer("otra-clave-cualquiera"))
+        assert r[0] == 401 and "error" in _json(r)
+    assert relay.pedir("GET", "/admin/cuentas", headers=ADMIN_BEARER)[0] == 200
+    relay.pedir("DELETE", "/admin/cuentas/ana", headers=bearer("otra-clave-cualquiera"))
+    r = relay.pedir("GET", "/admin/cuentas", headers=ADMIN_BEARER)       # bloqueado aunque la clave sea buena
+    assert r[0] == 429 and "error" in _json(r)
+    # el mismo límite vale para registrarse y para los links
+    assert relay.pedir("POST", "/api/registro", {"codigo": CODIGO, "usuario": "ana", "nombre": "A", "pc": "p"})[0] == 429
+
+
+# --- arranque y apagado ---
+
+def test_reinicio_sobre_el_mismo_almacen_conserva_cuentas_cadenas_y_trafico():
+    primero = RelayEnHilo(**AJUSTES_RAPIDOS)
+    try:
+        token = registrar(primero, "ana")
+        sesion = entrar(primero, token)
+        ws = pc_en_linea(primero, token)
+        _publicar(ws, primero, "ana", ["A", "B"])
+        primero.en_loop(lambda: primero.app[TRAFICO].sumar(1234))     # queda pendiente: se guarda al apagar
+        ws.close()
+    finally:
+        primero.cerrar()
+    segundo = RelayEnHilo(almacen=primero.almacen, **AJUSTES_RAPIDOS)
+    try:
+        assert segundo.pedir("GET", "/casa/cuenta", headers=bearer(token))[0] == 200
+        e = _json(segundo.pedir("GET", "/api/estado", headers=sesion))      # la llave de las sesiones es la misma
+        assert e["usuario"] == "ana" and e["trafico"]["usado"] == 1234
+        cuenta_id = _cuenta_id(segundo, "ana")
+        assert segundo.en_loop(lambda: segundo.app[CADENAS].nombres_de(cuenta_id)) == ["A", "B"]
+    finally:
+        segundo.cerrar()
+
+
+# --- página y salud ---
+
+def test_salud(relay):
+    status, _, cuerpo = relay.pedir("GET", "/salud")
+    assert (status, cuerpo) == (200, b"ok")
+
+
+def test_pagina_y_sus_archivos_son_publicos(relay):
+    status, headers, _ = relay.pedir("GET", "/")
+    assert status == 200 and headers["Content-Type"].startswith("text/html")
+    for ruta in ["/web/favicon-32.png", "/web/apple-touch-icon.png", "/favicon.ico"]:
+        status, headers, cuerpo = relay.pedir("GET", ruta)
+        assert status == 200 and headers["Content-Type"].startswith("image/png") and cuerpo[:4] == b"\x89PNG", ruta
+    status, headers, _ = relay.pedir("GET", "/manifest.webmanifest")
+    assert status == 200 and headers["Content-Type"].startswith("application/manifest+json")
+    status, headers, cuerpo = relay.pedir("GET", "/sw.js")
+    assert status == 200 and "javascript" in headers["Content-Type"] and b"respondWith" not in cuerpo

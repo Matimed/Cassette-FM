@@ -1,18 +1,23 @@
-"""La aplicación aiohttp: rutas de la PC (`/casa/…`), de los oyentes (`/api/…`), la página y `/salud`."""
+"""La aplicación aiohttp del sitio central: rutas de las PCs (`/casa/…`), de la web (`/api/…`, `/entrar/…`), de la
+administración (`/admin/…`), la página y `/salud`."""
 from pathlib import Path
 
 from aiohttp import web
 
-from .acceso import Acceso
+from .almacen import Almacen
 from .api import Api
-from .casa import MAX_LOGO, Casa
+from .cadenas import Cadenas
 from .config import Ajustes
-from .oyentes import Oyentes
+from .cuentas import Cuentas
+from .receptores import MAX_LOGO, Receptores
+from .trafico import Trafico
 
-CASA = web.AppKey("casa", Casa)
-OYENTES = web.AppKey("oyentes", Oyentes)
-ACCESO = web.AppKey("acceso", Acceso)
 AJUSTES = web.AppKey("ajustes", Ajustes)
+ALMACEN = web.AppKey("almacen", object)
+CUENTAS = web.AppKey("cuentas", Cuentas)
+CADENAS = web.AppKey("cadenas", Cadenas)
+RECEPTORES = web.AppKey("receptores", Receptores)
+TRAFICO = web.AppKey("trafico", Trafico)
 
 WEB_POR_DEFECTO = Path(__file__).resolve().parent.parent / "web"
 
@@ -21,32 +26,40 @@ async def _salud(request: web.Request) -> web.Response:
     return web.Response(text="ok")
 
 
-def crear_app(ajustes: Ajustes, web_dir: Path | None = None) -> web.Application:
+def crear_app(ajustes: Ajustes, almacen: Almacen, web_dir: Path | None = None) -> web.Application:
     app = web.Application(client_max_size=MAX_LOGO + 64 * 1024)
-    casa: Casa | None = None
-    oyentes = Oyentes(lambda calidades: casa.mandar_demanda(calidades), gracia=ajustes.gracia,
-                      cola_segundos=ajustes.cola_segundos)
-    acceso = Acceso(ajustes.clave_maestra)
-
-    def aplicar_claves(claves: list[dict]) -> None:
-        acceso.poner_claves(claves)
-        oyentes.cortar_fuera({c["id"] for c in claves})        # una clave borrada deja de escuchar en el acto
-
-    casa = Casa(ajustes, oyentes, al_recibir_claves=aplicar_claves)
-    app[CASA] = casa
-    app[OYENTES] = oyentes
-    app[ACCESO] = acceso
+    cuentas = Cuentas(almacen, ajustes)
+    cadenas = Cadenas(almacen, lambda cuenta_id: cuentas.cuenta(cuenta_id) is not None)
+    receptores = Receptores(ajustes, cuentas, cadenas)
+    trafico = Trafico(almacen, ajustes)
     app[AJUSTES] = ajustes
+    app[ALMACEN] = almacen
+    app[CUENTAS] = cuentas
+    app[CADENAS] = cadenas
+    app[RECEPTORES] = receptores
+    app[TRAFICO] = trafico
 
-    async def al_cerrar(app: web.Application) -> None:
-        await casa.cerrar()
-    app.on_shutdown.append(al_cerrar)
+    async def al_arrancar(app: web.Application) -> None:
+        await cuentas.cargar()
+        await cadenas.cargar()
+        await trafico.cargar()          # si la base no contesta, arranca contando desde 0 (no lanza)
+    app.on_startup.append(al_arrancar)
+
+    async def al_apagar(app: web.Application) -> None:
+        await receptores.cerrar()       # corta a las PCs y a los oyentes: ya no se sirve más audio
+    app.on_shutdown.append(al_apagar)
+
+    async def al_terminar(app: web.Application) -> None:
+        # en on_cleanup, cuando ya no queda ningún pedido en curso que pueda sumar tráfico o usar la base
+        await trafico.guardar()
+        await almacen.cerrar()
+    app.on_cleanup.append(al_terminar)
 
     app.router.add_get("/salud", _salud)
-    app.router.add_get("/casa/control", casa.control)
-    app.router.add_get("/casa/audio", casa.audio)
-    app.router.add_put("/casa/icono/{nombre:.+}", casa.subir_icono)
-    Api(ajustes, casa, oyentes, app[ACCESO]).rutas(app)
+    app.router.add_get("/casa/control", receptores.control)
+    app.router.add_get("/casa/audio", receptores.audio)
+    app.router.add_put("/casa/icono/{nombre:.+}", receptores.subir_icono)
+    Api(ajustes, cuentas, cadenas, receptores, trafico).rutas(app)
 
     carpeta = web_dir or WEB_POR_DEFECTO
 

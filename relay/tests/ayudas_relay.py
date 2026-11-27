@@ -4,16 +4,18 @@ import json
 import logging
 import threading
 import time
+import urllib.parse
 
 import pytest
 from aiohttp import web
 from websockets.sync.client import connect
 
-from cassette_relay.app import ACCESO, CASA, OYENTES, crear_app  # noqa: F401  (los usan los tests)
+from cassette_relay.almacen import AlmacenMemoria
+from cassette_relay.app import ALMACEN, CADENAS, CUENTAS, RECEPTORES, TRAFICO, crear_app  # noqa: F401  (los usan los tests)
 from cassette_relay.config import Ajustes
 
-TOKEN = "token-de-la-casa-" + "x" * 30
-CLAVE = "clave-de-oyentes"
+CODIGO = "codigo-del-grupo"
+ADMIN = "clave-de-la-administracion"
 
 
 def esperar(condicion, timeout=3.0):
@@ -26,10 +28,12 @@ def esperar(condicion, timeout=3.0):
 
 
 class RelayEnHilo:
-    """El relay de verdad (`crear_app`) en 127.0.0.1, con su loop en un hilo aparte."""
+    """El sitio de verdad (`crear_app`) en 127.0.0.1, con su loop en un hilo aparte. Sin `almacen`, uno nuevo en
+    memoria; pasando el mismo a otro `RelayEnHilo` se prueba un reinicio del sitio."""
 
-    def __init__(self, web_dir=None, **ajustes):
-        self.ajustes = Ajustes(ingest_token=TOKEN, clave_maestra=CLAVE, **ajustes)
+    def __init__(self, web_dir=None, almacen=None, **ajustes):
+        self.ajustes = Ajustes(codigo_grupo=CODIGO, clave_admin=ADMIN, **ajustes)
+        self.almacen = almacen if almacen is not None else AlmacenMemoria()
         self.loop = asyncio.new_event_loop()
         listo = threading.Event()
         self._hilo = threading.Thread(target=self._correr, args=(listo, web_dir), daemon=True, name="relay-test")
@@ -40,7 +44,7 @@ class RelayEnHilo:
 
     def _correr(self, listo, web_dir) -> None:
         asyncio.set_event_loop(self.loop)
-        self.app = crear_app(self.ajustes, web_dir)
+        self.app = crear_app(self.ajustes, self.almacen, web_dir)
         self.runner = web.AppRunner(self.app, access_log=None, shutdown_timeout=1)
         self.loop.run_until_complete(self.runner.setup())
         sitio = web.TCPSite(self.runner, "127.0.0.1", 0)
@@ -85,11 +89,42 @@ def relay(caplog):
     r = RelayEnHilo(**AJUSTES_RAPIDOS)
     yield r
     r.cerrar()
-    assert TOKEN not in caplog.text and CLAVE not in caplog.text
+    assert CODIGO not in caplog.text and ADMIN not in caplog.text
 
 
-def casa(relay, ruta="/casa/control", token=TOKEN):
-    headers = {"Authorization": f"Bearer {token}"} if token else {}
+# --- cuentas ---
+
+def bearer(token):
+    return {"Authorization": f"Bearer {token}"}
+
+
+def registrar(relay, usuario, nombre_pc="pc") -> str:
+    """Registra la cuenta `usuario` con su primera PC (la que publica) y devuelve el token de esa PC."""
+    status, _, cuerpo = relay.pedir("POST", "/api/registro", {"codigo": CODIGO, "usuario": usuario,
+                                                              "nombre": usuario.title(), "pc": nombre_pc})
+    assert status == 201, cuerpo
+    return json.loads(cuerpo)["token"]
+
+
+def cookie_de(headers) -> str:
+    """`sesion=…` del Set-Cookie de una respuesta."""
+    return headers.get("Set-Cookie", "").split(";", 1)[0]
+
+
+def entrar(relay, token) -> dict:
+    """Pide el link web con el token de la PC y lo abre como el navegador: devuelve el encabezado de la cookie."""
+    status, _, cuerpo = relay.pedir("POST", "/casa/link-web", headers=bearer(token))
+    assert status == 200, cuerpo
+    ruta = urllib.parse.urlsplit(json.loads(cuerpo)["url"]).path
+    status, headers, _ = relay.pedir("GET", ruta)
+    assert status == 303 and headers["Location"] == "/"
+    return {"Cookie": cookie_de(headers)}
+
+
+# --- la PC ---
+
+def casa(relay, ruta="/casa/control", token=None):
+    headers = bearer(token) if token else {}
     return connect(relay.ws + ruta, additional_headers=headers, open_timeout=3, compression=None, legacy=True)
 
 
@@ -106,17 +141,22 @@ def recibir_tipo(ws, tipo, timeout=3.0):
     raise AssertionError(f"no llegó un {tipo!r}")
 
 
-def estado(seq=1, estacion="A", iconos=None, estaciones=("A", "B", "Más Gasolina F.M.", "a/b?c")):
+def estado(seq=1, estacion="A", iconos=None, oyentes=0, estaciones=("A", "B", "Más Gasolina F.M.", "a/b?c")):
     return {"tipo": "estado", "seq": seq, "encendida": True, "estacion": estacion, "pista": "Artista - Tema",
-            "fuente": "local", "segundo": 12.5, "estaciones": list(estaciones), "iconos": iconos or {}}
+            "fuente": "local", "segundo": 12.5, "estaciones": list(estaciones), "iconos": iconos or {},
+            "oyentes": oyentes}
 
 
-def pc_en_linea(relay, iconos=None):
-    """Conecta el control como la PC: hola + un estado. Devuelve el WebSocket (ya consumida la primera demanda)."""
-    ws = casa(relay)
-    ws.send(json.dumps({"tipo": "hola", "protocolo": 1, "calidades": [64, 96, 160]}))
+def pc_en_linea(relay, token, **campos):
+    """Conecta el control como la PC (protocolo 2): hola, bienvenida y demanda, y un primer estado. Devuelve el
+    WebSocket cuando el sitio ya tiene ese estado."""
+    ws = casa(relay, token=token)
+    ws.send(json.dumps({"tipo": "hola", "protocolo": 2, "calidades": [32, 64, 96, 160]}))
+    recibir_tipo(ws, "bienvenida")
     recibir_tipo(ws, "demanda")
-    ws.send(json.dumps(estado(iconos=iconos)))
-    assert esperar(lambda: relay.en_loop(lambda: relay.app[CASA].radio()) is not None)
+    ws.send(json.dumps(estado(**campos)))
+    pc = relay.en_loop(lambda: relay.app[CUENTAS].pc_de_token(token))
+    assert esperar(lambda: relay.en_loop(lambda: any(
+        r.estado is not None and r.en_linea for r in relay.app[RECEPTORES].de_cuenta(pc.cuenta_id)
+        if r.pc.id == pc.id)))
     return ws
-

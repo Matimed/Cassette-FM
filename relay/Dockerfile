@@ -1,4 +1,4 @@
-# Relay en la nube de cassette-fm. Sin claves adentro: INGEST_TOKEN y MASTER_PASSWORD llegan por el entorno.
+# Sitio central de cassette-fm. Sin claves adentro: CODIGO_GRUPO, ADMIN_PASSWORD y DATABASE_URL llegan por el entorno.
 FROM python:3.12-slim
 
 ENV PYTHONUNBUFFERED=1 \
