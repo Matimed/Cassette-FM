@@ -93,8 +93,8 @@ Después de cada `docker push`: *Manual Deploy* → *Deploy latest reference*.
 - **Corte a los 100 min.** Render corta un pedido HTTP a los 100 min, y el audio es un pedido HTTP. La página reabre
   el audio sola, con un hueco de 1 o 2 segundos.
 - **5 GB de salida por mes.** Pasarse suspende todos los servicios gratis de la cuenta hasta fin de mes, así que el sitio
-  cuenta lo que sirve (audio y logos) y corta el audio al 95 % (`CORTE_TRAFICO`). El contador vive en la base: sobrevive
-  a los reinicios.
+  cuenta todo lo que sirve (el audio a medida que sale; cada otra respuesta, con su cuerpo y unos 300 bytes de
+  encabezados) y corta el audio al 95 % (`CORTE_TRAFICO`). El contador vive en la base: sobrevive a los reinicios.
 - **Reinicios.** Cuentas, cadenas y logos están en la base; cada PC se reconecta sola y no vuelve a subir lo que no cambió.
 - **750 horas por mes**, justo para un servicio prendido todo el mes.
 
