@@ -132,7 +132,9 @@ misma cadena a la vez.
 
 El relay (`relay/`) pasa a ser **de varios usuarios**. El modo de un solo usuario (`INGEST_TOKEN`, `MASTER_PASSWORD`, claves
 de solo escucha o completas, `cassette claves`) **se reemplaza** por las cuentas *(mi decisión: con cuentas, las claves por
-emisora ya no tienen sentido, y mantener los dos modos duplica el relay)*. El relay del amigo del usuario queda como está
+emisora ya no tienen sentido, y mantener los dos modos duplica el relay)*. **Sin compatibilidad ni migración** (decisión
+del usuario: casi no hay usuarios): el protocolo viejo, `[nube]`, `nube.token`, `cassette claves` y lo que dependa solo de
+ellos se borran, y quien tenga una instalación vieja se registra de cero. El relay del amigo del usuario queda como está
 hasta que él pase al sitio central.
 
 Guarda en **Postgres** lo que tiene que sobrevivir a un reinicio: cuentas, sesiones (o la llave para firmarlas), el último
@@ -187,8 +189,8 @@ pasar a subdominios, pero en Render una ruta sale gratis *(mi decisión)*.
 
 ### 3. Lo que publica cada PC
 
-El puente pasa a la **versión 2 del protocolo**, con el token de la cuenta. Cambia de forma incompatible (todos actualizan el
-programa). Cada PC publica:
+El puente pasa a la **versión 2 del protocolo**, con el token de la cuenta. Cambia de forma incompatible y la versión 1 se
+borra (todos actualizan el programa). Cada PC publica:
 
 - **Su cadena:** las emisoras de **Spotify** de `estaciones.json` (las de carpetas no se publican *(mi decisión)*: nadie más
   puede reproducir esos archivos). Por emisora: nombre, logo, la voz y el nombre del DJ (para la segunda entrega) y los temas
@@ -297,13 +299,18 @@ tráfico del sitio.
 - **El dial con cadenas** (decisión del usuario, a partir de los bocetos del 26/11): **una tira por cadena**, pero se ve
   **solo la tira actual**, del mismo tamaño que hoy. Al cambiar de cadena, las tiras **se deslizan en vertical**, como un
   rodillo: la que se va sale y la nueva entra (elegido con el prototipo del 27/11; se descartó que la tira se alejara para
-  mostrar las de alrededor). Al llegar a la primera o la última cadena, un rebote chico. Se abre en tu cadena, sintonizada
+  mostrar las de alrededor). Las cadenas **dan toda la vuelta**, igual que las emisoras dentro de una tira: de la última se
+  pasa a la primera deslizando en el mismo sentido, sin tope ni rebote (decisión del usuario). Se abre en tu cadena, sintonizada
   en lo que suena; el nombre de la cadena se ve junto a la tira *(mi decisión)*, y sobre cada logo, **quién más** la escucha:
   la presencia de los demás, nunca la tuya (decisión del usuario).
   Teclas, para probar: ◀ ▶ emisora, **▲ ▼ cadena** y el volumen pasa a **+ −** (o RePág y AvPág). **Si se hace raro** en
   el uso, el volumen vuelve a ▲ ▼ y la cadena se cambia con **Tab** o **Ctrl+Tab**, como pestañas del navegador. El resto
-  del dial (Espacio mutea, cierre a los 8 s, estática al cambiar) no cambia. El menú del applet tiene un submenú por
-  cadena *(mi decisión)*.
+  del dial (Espacio mutea, cierre a los 8 s, estática al cambiar) no cambia.
+- **El menú del applet muestra cadenas, no emisoras** (decisión del usuario, para que la lista no crezca): cada cadena,
+  empezando por la tuya, es un submenú con sus emisoras.
+- *Mi decisión, para preparar lo de "Hacia dónde va":* las rutas nuevas de la API local (cadenas, presencia, sintonizar una
+  emisora de cualquier cadena) tienen la **misma forma** que las del sitio, así un cliente (el applet, el dial, la web)
+  habla igual con su PC que con el sitio.
 
 ## Las entregas siguientes (a grandes rasgos)
 
@@ -315,13 +322,29 @@ tráfico del sitio.
 3. **Después**, en el orden que quiera el usuario: comentarios en vivo; pedidos compartidos con el nombre de quien pidió;
    perfiles con *follow*; reproducir en el navegador (B); crear emisoras desde la web.
 
+## Hacia dónde va: servicios modulares (no es de la primera entrega)
+
+Idea del usuario (27/11), para cuando sea pertinente: con la plataforma, distintos usuarios van a preferir instalaciones
+distintas, así que los servicios se reagrupan según lo que hace cada uno, y cada máquina tiene los que quiera:
+
+- **Publicador**: publica las emisoras de una cadena (lee las playlists y manda catálogo y agenda).
+- **Generador de intervenciones**: el DJ a demanda, para cualquier emisora, local o remota (la segunda entrega ya va en
+  esa dirección).
+- **Procesador**: Soloist y el bus; hace sonar la música con la cuenta de Spotify de su dueño y genera el audio.
+- **Dial / reproductor final**: lo que se ve y se oye (applet, dial, web); maneja un procesador y reproduce su audio.
+
+Todos se hablan por **APIs comunes entre lo local y la web**. Así un amigo puede escuchar sin publicar emisoras, publicar
+sin generar intervenciones, o escuchar y manejar el dial en una PC que no tiene nada más instalado. Lo único fijo por
+usuario es **una cuenta de Spotify asociada**, y para escuchar y para publicar emisoras hace falta **al menos un procesador**
+en alguna de sus máquinas. La primera entrega no separa los servicios, pero no debería trabar esta separación (ver la API
+local con la forma del sitio, §8).
+
 ## Qué queda para el constructor
 
 - El protocolo exacto de la versión 2 (mensajes, cómo pide un receptor el catálogo de una emisora ajena, cómo se le avisan
-  los cambios de agenda), con su compatibilidad hacia los tests actuales.
+  los cambios de agenda); los tests del protocolo viejo se reescriben o se borran.
 - El esquema de la base y la biblioteca de Postgres (con `asyncpg`, ojo con los poolers que no aceptan *prepared statements*).
 - Cómo se mide el desfase de reloj y cómo se mantiene la sincronía entre receptores.
 - Cómo se entera la web de la presencia.
 - Separar el estado local por (usuario, emisora) sin romper lo que ya guarda `Estado`.
-- Qué pasa con `[nube]`, `nube.token` y `cassette claves` al actualizar (migración o mensaje claro), y la documentación
-  temática (`setup.md`, `uso.md`, `configuracion.md`, `arquitectura.md`, el README del relay).
+- La documentación temática (`setup.md`, `uso.md`, `configuracion.md`, `arquitectura.md`, el README del relay).
