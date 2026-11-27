@@ -246,8 +246,10 @@ cassette-fm                                    Matías ▾
 ── Cadena de Juan ─────────────────────────────────────
   [logo] Rock Nacional    🎧 Juan, Caro
   [logo] Cumbia 2000      —
-  [logo] Indie            🎧 vos
+  [logo] Indie            —
 ```
+
+Como en el dial, la presencia muestra a los demás, no a vos mismo *(extendido del dial a la web, mi decisión)*.
 
 El diseño visual sigue el de la web actual; el boceto es solo la estructura.
 
@@ -293,9 +295,11 @@ tráfico del sitio.
   ajenas, así la notebook con el applet en modo remoto ve lo mismo escuchando a la PC por la LAN o Tailscale, sin pasar por
   el sitio.
 - **El dial con cadenas** (decisión del usuario, a partir de los bocetos del 26/11): **una tira por cadena**, pero se ve
-  **solo la tira actual**, del mismo tamaño que hoy. Al cambiar de cadena, una animación vertical deja ver que arriba y
-  abajo hay otras tiras (la que se va sale y la nueva entra deslizándose). Se abre en tu cadena, sintonizada en lo que
-  suena; el nombre de la cadena se ve junto a la tira *(mi decisión)*, y sobre cada logo, quién la escucha (la presencia).
+  **solo la tira actual**, del mismo tamaño que hoy. Al cambiar de cadena, las tiras **se deslizan en vertical**, como un
+  rodillo: la que se va sale y la nueva entra (elegido con el prototipo del 27/11; se descartó que la tira se alejara para
+  mostrar las de alrededor). Al llegar a la primera o la última cadena, un rebote chico. Se abre en tu cadena, sintonizada
+  en lo que suena; el nombre de la cadena se ve junto a la tira *(mi decisión)*, y sobre cada logo, **quién más** la escucha:
+  la presencia de los demás, nunca la tuya (decisión del usuario).
   Teclas, para probar: ◀ ▶ emisora, **▲ ▼ cadena** y el volumen pasa a **+ −** (o RePág y AvPág). **Si se hace raro** en
   el uso, el volumen vuelve a ▲ ▼ y la cadena se cambia con **Tab** o **Ctrl+Tab**, como pestañas del navegador. El resto
   del dial (Espacio mutea, cierre a los 8 s, estática al cambiar) no cambia. El menú del applet tiene un submenú por
