@@ -396,6 +396,8 @@ def _registrar(args, rutas) -> int:
         print("Publica las emisoras de Spotify de la cuenta.")
     elif _tiene_emisoras_de_spotify(rutas):
         print("Ojo: esta PC queda como receptor: sus emisoras no se publican (las publica otra PC de la cuenta).")
+    # el servicio que ya corre leyó la cuenta (o su falta) al arrancar: el puente al sitio recién conecta al reiniciarlo
+    print("Reiniciá el servicio para que se conecte al sitio: `systemctl --user restart cassette-fm`.")
     print("Para entrar a la web: `cassette web`.")
     return 0
 

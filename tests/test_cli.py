@@ -986,6 +986,18 @@ def test_registrar_con_link_receptor_sin_spotify_no_avisa(tmp_path, monkeypatch,
     assert "queda como receptor" not in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("argumentos", [["registrar", "https://radio.example.com", "--usuario", "mati", "--nombre", "M"],
+                                        ["registrar", "--link", "https://radio.example.com/asociar/abc"]])
+def test_registrar_dice_que_hay_que_reiniciar_el_servicio(tmp_path, monkeypatch, capsys, argumentos):
+    """El servicio que ya corre no ve la cuenta nueva hasta reiniciarse (no se reinicia solo: lo hace la persona)."""
+    import getpass
+    _rutas_lan(tmp_path, monkeypatch)
+    _cuenta_falsa(monkeypatch)
+    monkeypatch.setattr(getpass, "getpass", lambda prompt="": "codigo")
+    assert main(argumentos) == 0
+    assert "systemctl --user restart cassette-fm" in capsys.readouterr().out
+
+
 def test_registrar_sin_sitio_ni_link_es_error(tmp_path, monkeypatch, capsys):
     _rutas_lan(tmp_path, monkeypatch)
     _cuenta_falsa(monkeypatch)
