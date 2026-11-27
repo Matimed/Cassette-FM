@@ -107,6 +107,8 @@ documento temático que corresponda** (no el README) y dejá acá, como mucho, u
   `~/.claude/projects/-home-matimed-Descargas-radio-dj/79cf7bf7-b9b8-4c9c-beaf-e557bfd2507c.jsonl`
 - Material de la prueba fuera del repo (descartable): `~/Descargas/radio-dj/` (código de radio-dj, clips de voz).
   Imágenes y volúmenes de Docker: `radio-dj-test`, `radio-dj-kokoro`, `rdj-ollama` (modelo `qwen2.5:3b`), red `rdj-net`.
+- [`relevamiento/hosting-sitio-central.md`](relevamiento/hosting-sitio-central.md) — dónde alojar el sitio central
+  (26/11): Render por ahora (5 GB de tráfico por mes) y, cuando haga falta, OVHcloud VPS-1 (CASSETTE-FM-4iil).
 
 ## Decisiones tomadas
 
