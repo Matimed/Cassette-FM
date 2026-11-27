@@ -68,7 +68,7 @@ misma cadena a la vez.
   100 min y **5 GB de tráfico saliente por mes**; al pasarse sin tarjeta suspende todos los servicios gratuitos hasta fin de
   mes. 5 GB son ~116 horas de escucha por mes a 96 kbps **para todo el grupo**. El Postgres gratuito de Render vence a los
   30 días (verificar), así que la base va afuera.
-- **Desarrollo con TDD**, git en `main`, commits en español. El relay es un proyecto aparte en `relay/` que no importa nada
+- **Desarrollo con TDD**, en la rama `cadenas-compartidas`, commits en español. El relay es un proyecto aparte en `relay/` que no importa nada
   de `cassette_fm`; sus tests corren con el pytest del repo y pueden conectar el puente real contra el relay.
 
 ## Objetivos, no objetivos, anti-objetivos
