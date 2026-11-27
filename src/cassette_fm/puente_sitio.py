@@ -287,6 +287,7 @@ class PuenteSitio:
             seq += 1
             self._mandar(ws, mensaje_estado(self._radio.estado(), seq))
             ultimo = revisado = self._reloj()
+            oyentes = self._radio.oyentes()
             while not self._parar.is_set():
                 try:
                     crudo = ws.recv(timeout=_VUELTA_LECTURA)
@@ -308,6 +309,11 @@ class PuenteSitio:
                     if self._publicar(ws):
                         self._cambio.set()
                         ultimo = float("-inf")   # el estado sale ya: con la cadena nueva, el sitio pide sus logos
+                    # un oyente de la LAN que entra o sale no avisa como cambio de la radio, y el sitio elige por los
+                    # oyentes a qué receptor hablarle
+                    if (ahora_oyentes := self._radio.oyentes()) != oyentes:
+                        oyentes = ahora_oyentes
+                        self._cambio.set()
                 if self._cambio.is_set() and self._reloj() - ultimo >= self._intervalo_estado:
                     self._cambio.clear()
                     seq += 1

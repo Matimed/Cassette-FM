@@ -320,13 +320,13 @@ class Receptores:
         return [r for r in self._por_pc.values() if r.pc.cuenta_id == cuenta_id]
 
     def elegido(self, cuenta_id: int) -> Receptor | None:
-        """El receptor al que se le habla por la cuenta: entre los que tienen el control en línea, uno que ya tenga
-        oyentes (el último que se conectó si hay varios); si no, el último que se conectó."""
+        """El receptor al que se le habla por la cuenta, entre los que tienen el control en línea: primero uno con
+        oyentes de la web (eso el sitio lo sabe en el acto), después uno que dice tener oyentes en su último estado
+        (pueden ser de la LAN o de hace un rato) y, a igualdad, el último que se conectó."""
         en_linea = [r for r in self.de_cuenta(cuenta_id) if r.en_linea]
         if not en_linea:
             return None
-        con_oyentes = [r for r in en_linea if _oyentes(r) > 0]
-        return max(con_oyentes or en_linea, key=lambda r: r.conectado_desde)
+        return max(en_linea, key=lambda r: (r.oyentes.hay_alguno(), _oyentes(r) > 0, r.conectado_desde))
 
     async def cerrar(self) -> None:
         receptores = list(self._por_pc.values())

@@ -108,6 +108,10 @@ class Oyentes:
     def cuantos(self, kbps: int) -> int:
         return len(self._por_calidad.get(kbps, ()))
 
+    def hay_alguno(self) -> bool:
+        """Si hay algún oyente, en cualquier calidad."""
+        return any(self._por_calidad.values())
+
     def _revisar(self) -> None:
         pedidas = self.pedidas()
         if pedidas != self._avisado:

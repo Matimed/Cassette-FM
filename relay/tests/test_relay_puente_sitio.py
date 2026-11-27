@@ -41,6 +41,9 @@ class RadioFalsa:
     def estaciones(self):
         return list(self.lista)
 
+    def oyentes(self):
+        return self.datos["oyentes"]
+
     def escuchar_cambios(self, funcion):
         self._interesados.append(funcion)
 

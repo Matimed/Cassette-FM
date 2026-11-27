@@ -431,6 +431,25 @@ def test_elegido_prefiere_el_que_tiene_oyentes():
     correr(escenario)
 
 
+def test_elegido_prefiere_el_que_tiene_oyentes_de_la_web_aunque_su_estado_sea_viejo():
+    """Los oyentes que el sitio le reparte a una PC los sabe en el acto; los del estado pueden ser de hace un rato."""
+    async def escenario(m):
+        cuenta, pc1, token1 = await m.cuenta()
+        pc2, token2 = await m.otra_pc(cuenta)
+        ws1 = await m.pc_en_linea(token1, oyentes=0)
+        ws2 = await m.pc_en_linea(token2, oyentes=3)                  # dijo tener oyentes (y es la última conectada)
+        por_pc = {r.pc.id: r for r in m.receptores.de_cuenta(cuenta.id)}
+        assert await esperar(lambda: all(r.estado for r in por_pc.values()))
+        assert m.receptores.elegido(cuenta.id).pc.id == pc2.id
+        oyente = por_pc[pc1.id].oyentes.agregar(160, cuenta.id)      # alguien escucha por la web a la primera
+        assert m.receptores.elegido(cuenta.id).pc.id == pc1.id
+        por_pc[pc1.id].oyentes.quitar(oyente)
+        assert m.receptores.elegido(cuenta.id).pc.id == pc2.id
+        await ws1.close()
+        await ws2.close()
+    correr(escenario)
+
+
 def test_elegido_sin_oyentes_es_el_ultimo_conectado():
     async def escenario(m):
         cuenta, pc1, token1 = await m.cuenta()

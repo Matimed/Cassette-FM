@@ -119,6 +119,9 @@ class RadioFalsa:
     def estaciones(self):
         return [Estacion(n, ()) for n in self._estaciones]
 
+    def oyentes(self):
+        return self.datos.get("oyentes", 0)
+
     def escuchar_cambios(self, funcion):
         self._interesados.append(funcion)
 
@@ -206,6 +209,22 @@ def test_estado_lleva_los_oyentes(relay, armar):
     radio.datos["oyentes"] = 3                       # el sitio elige el receptor por esto
     armar(radio)
     assert relay.recibir_tipo(relay.control(), "estado")["oyentes"] == 3
+
+
+def test_cambio_de_oyentes_manda_el_estado_aunque_la_radio_no_avise(relay, armar):
+    """Un oyente de la LAN que entra o sale no pasa por `escuchar_cambios`: lo ve la revisión periódica y el sitio se
+    entera (elige por eso a qué receptor hablarle)."""
+    radio = RadioFalsa()
+    radio.datos["oyentes"] = 0
+    armar(radio, intervalo_publicacion=0.1)
+    c = relay.control()
+    assert relay.recibir_tipo(c, "estado")["oyentes"] == 0
+    with pytest.raises(AssertionError):
+        relay.recibir_tipo(c, "estado", timeout=0.4)          # sin cambios no manda nada
+    radio.datos["oyentes"] = 1                                # sin avisar
+    assert relay.recibir_tipo(c, "estado", timeout=1.0)["oyentes"] == 1
+    radio.datos["oyentes"] = 0
+    assert relay.recibir_tipo(c, "estado", timeout=1.0)["oyentes"] == 0
 
 
 def test_rafaga_de_cambios_manda_el_ultimo_sin_inundar(relay, armar):
