@@ -1,18 +1,37 @@
-"""Tests de contrato del almacén: los corre cada implementación (hoy memoria; Postgres en la Task 3)."""
+"""Tests de contrato del almacén: los corre cada implementación (memoria y Postgres)."""
 import asyncio
+import os
 
+import asyncpg
 import pytest
 
 from cassette_relay.almacen import AlmacenMemoria
+from cassette_relay.almacen_pg import AlmacenPostgres
+
+TABLAS = ["trafico", "ajustes", "versiones_cadena", "emisoras", "links", "pcs", "cuentas"]
 
 
-@pytest.fixture(params=["memoria"])
+async def _vaciar_postgres(dsn):
+    """Borra las tablas para que cada test arranque con una base vacía."""
+    conexion = await asyncpg.connect(dsn, statement_cache_size=0)
+    try:
+        await conexion.execute("DROP TABLE IF EXISTS " + ", ".join(TABLAS) + " CASCADE")
+    finally:
+        await conexion.close()
+
+
+@pytest.fixture(params=["memoria", "postgres"])
 def almacen(request):
     """`almacen(escenario)` abre un almacén vacío en un loop nuevo, corre `escenario(almacen)` y lo cierra."""
+    dsn = os.environ.get("CASSETTE_TEST_PG")
+    if request.param == "postgres" and not dsn:
+        pytest.skip("sin CASSETTE_TEST_PG: correr scripts/postgres-de-prueba.sh")
+
     async def abrir():
         if request.param == "memoria":
             return AlmacenMemoria()
-        raise AssertionError(request.param)
+        await _vaciar_postgres(dsn)
+        return await AlmacenPostgres.conectar(dsn)
 
     def correr(escenario):
         async def principal():
@@ -154,3 +173,62 @@ def test_trafico_suma_por_mes(almacen):
         assert await a.trafico("2026-11") == 150
         assert await a.trafico("2026-12") == 7
     almacen(escenario)
+
+
+def test_agenda_o_icono_de_una_emisora_que_no_esta_no_hacen_nada(almacen):
+    async def escenario(a):
+        ana = await a.crear_cuenta("ana", "Ana")
+        await a.reemplazar_cadena(ana.id, "v1", [{"nombre": "rock", "catalogo": {}}])
+        await a.guardar_agenda(ana.id, "tango", {"x": 1}, "ag1")
+        await a.guardar_icono(ana.id, "tango", "ic1", "image/png", b"png")
+        await a.guardar_agenda(999, "rock", {"x": 1}, "ag1")       # tampoco aparece por una cuenta ajena
+        assert [e.nombre for e in await a.emisoras()] == ["rock"]
+        rock = (await a.emisoras())[0]
+        assert rock.agenda is None and rock.icono is None
+    almacen(escenario)
+
+
+def test_el_almacen_guarda_y_devuelve_copias(almacen):
+    async def escenario(a):
+        ana = await a.crear_cuenta("ana", "Ana")
+        catalogo = {"pistas": [1]}
+        agenda = {"lunes": ["mañana"]}
+        await a.reemplazar_cadena(ana.id, "v1", [{"nombre": "rock", "catalogo": catalogo}])
+        await a.guardar_agenda(ana.id, "rock", agenda, "ag1")
+        catalogo["pistas"].append(2)                              # mutar lo que se pasó no cambia lo guardado
+        agenda["lunes"].append("tarde")
+        rock = (await a.emisoras())[0]
+        assert rock.catalogo == {"pistas": [1]} and rock.agenda == {"lunes": ["mañana"]}
+        rock.catalogo["pistas"].append(3)                         # ni mutar lo que se devolvió
+        rock.agenda["lunes"].append("noche")
+        rock = (await a.emisoras())[0]
+        assert rock.catalogo == {"pistas": [1]} and rock.agenda == {"lunes": ["mañana"]}
+    almacen(escenario)
+
+
+def test_reconectar_conserva_los_datos():
+    dsn = os.environ.get("CASSETTE_TEST_PG")
+    if not dsn:
+        pytest.skip("sin CASSETTE_TEST_PG: correr scripts/postgres-de-prueba.sh")
+
+    async def principal():
+        await _vaciar_postgres(dsn)
+        a = await AlmacenPostgres.conectar(dsn)
+        try:
+            ana = await a.crear_cuenta("ana", "Ana")
+            await a.reemplazar_cadena(ana.id, "v1", [{"nombre": "rock", "catalogo": {"pistas": [1]}}])
+            await a.guardar_icono(ana.id, "rock", "ic1", "image/png", b"\x89PNG")
+            llave = await a.llave_sesiones()
+            await a.sumar_trafico("2026-11", 42)
+        finally:
+            await a.cerrar()
+        b = await AlmacenPostgres.conectar(dsn)         # volver a conectar no pisa las tablas existentes
+        try:
+            assert await b.cuentas() == [ana]
+            assert (await b.emisoras())[0].icono == ("ic1", "image/png", b"\x89PNG")
+            assert await b.version_cadena(ana.id) == "v1"
+            assert await b.llave_sesiones() == llave
+            assert await b.trafico("2026-11") == 42
+        finally:
+            await b.cerrar()
+    asyncio.run(principal())

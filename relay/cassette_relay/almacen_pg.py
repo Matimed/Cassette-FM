@@ -1,0 +1,184 @@
+"""Almacén del sitio central sobre Postgres (asyncpg). Cumple la interfaz `Almacen` de `almacen.py`."""
+import json
+import secrets
+
+import asyncpg
+
+from cassette_relay.almacen import Cuenta, EmisoraGuardada, Pc
+
+# se crean con IF NOT EXISTS: conectar a una base que ya tiene datos no los toca
+_ESQUEMA = """
+CREATE TABLE IF NOT EXISTS cuentas (
+    id bigserial PRIMARY KEY,
+    usuario text NOT NULL UNIQUE,
+    nombre text NOT NULL,
+    sesiones_desde bigint NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS pcs (
+    id bigserial PRIMARY KEY,
+    cuenta_id bigint NOT NULL REFERENCES cuentas ON DELETE CASCADE,
+    nombre text NOT NULL,
+    huella text NOT NULL UNIQUE,
+    publica boolean NOT NULL
+);
+CREATE TABLE IF NOT EXISTS links (
+    huella text PRIMARY KEY,
+    tipo text NOT NULL,
+    cuenta_id bigint NOT NULL REFERENCES cuentas ON DELETE CASCADE,
+    vence double precision NOT NULL
+);
+CREATE TABLE IF NOT EXISTS emisoras (
+    cuenta_id bigint NOT NULL REFERENCES cuentas ON DELETE CASCADE,
+    nombre text NOT NULL,
+    version text NOT NULL,
+    catalogo jsonb NOT NULL,
+    agenda jsonb,
+    agenda_version text,
+    icono_version text,
+    icono_tipo text,
+    icono bytea,
+    PRIMARY KEY (cuenta_id, nombre)
+);
+CREATE TABLE IF NOT EXISTS versiones_cadena (
+    cuenta_id bigint PRIMARY KEY REFERENCES cuentas ON DELETE CASCADE,
+    version text NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ajustes (
+    clave text PRIMARY KEY,
+    valor bytea NOT NULL
+);
+CREATE TABLE IF NOT EXISTS trafico (
+    mes text PRIMARY KEY,
+    bytes bigint NOT NULL
+);
+"""
+
+_CLAVE_LLAVE = "llave_sesiones"
+_BLOQUEO_ESQUEMA = 7_300_001     # número arbitrario: serializa la creación de tablas entre procesos
+
+
+async def _preparar_conexion(conexion: asyncpg.Connection) -> None:
+    # jsonb entra y sale como objetos de Python
+    await conexion.set_type_codec("jsonb", encoder=json.dumps, decoder=json.loads, schema="pg_catalog")
+
+
+def _cuenta(fila) -> Cuenta:
+    return Cuenta(fila["id"], fila["usuario"], fila["nombre"], fila["sesiones_desde"])
+
+
+class AlmacenPostgres:
+    def __init__(self, pool: asyncpg.Pool) -> None:
+        self._pool = pool
+
+    @classmethod
+    async def conectar(cls, dsn: str) -> "AlmacenPostgres":
+        # statement_cache_size=0: anda también detrás de un pooler en modo transacción
+        pool = await asyncpg.create_pool(dsn, min_size=1, max_size=4, statement_cache_size=0,
+                                         init=_preparar_conexion)
+        try:
+            async with pool.acquire() as conexion, conexion.transaction():
+                await conexion.execute("SELECT pg_advisory_xact_lock($1)", _BLOQUEO_ESQUEMA)
+                await conexion.execute(_ESQUEMA)
+        except BaseException:
+            await pool.close()
+            raise
+        return cls(pool)
+
+    async def crear_cuenta(self, usuario: str, nombre: str) -> Cuenta | None:
+        fila = await self._pool.fetchrow(
+            "INSERT INTO cuentas (usuario, nombre) VALUES ($1, $2) ON CONFLICT (usuario) DO NOTHING "
+            "RETURNING id, usuario, nombre, sesiones_desde", usuario, nombre)
+        return _cuenta(fila) if fila else None
+
+    async def cuentas(self) -> list[Cuenta]:
+        filas = await self._pool.fetch("SELECT id, usuario, nombre, sesiones_desde FROM cuentas ORDER BY id")
+        return [_cuenta(f) for f in filas]
+
+    async def borrar_cuenta(self, cuenta_id: int) -> None:
+        await self._pool.execute("DELETE FROM cuentas WHERE id = $1", cuenta_id)
+
+    async def cerrar_sesiones(self, cuenta_id: int, desde: int) -> None:
+        await self._pool.execute("UPDATE cuentas SET sesiones_desde = $2 WHERE id = $1", cuenta_id, desde)
+
+    async def agregar_pc(self, cuenta_id: int, nombre: str, huella: str, publica: bool) -> Pc:
+        fila = await self._pool.fetchrow(
+            "INSERT INTO pcs (cuenta_id, nombre, huella, publica) VALUES ($1, $2, $3, $4) RETURNING id",
+            cuenta_id, nombre, huella, publica)
+        return Pc(fila["id"], cuenta_id, nombre, publica)
+
+    async def pcs(self) -> list[tuple[Pc, str]]:
+        filas = await self._pool.fetch("SELECT id, cuenta_id, nombre, huella, publica FROM pcs ORDER BY id")
+        return [(Pc(f["id"], f["cuenta_id"], f["nombre"], f["publica"]), f["huella"]) for f in filas]
+
+    async def borrar_pc(self, pc_id: int) -> None:
+        await self._pool.execute("DELETE FROM pcs WHERE id = $1", pc_id)
+
+    async def guardar_link(self, huella: str, tipo: str, cuenta_id: int, vence: float) -> None:
+        await self._pool.execute(
+            "INSERT INTO links (huella, tipo, cuenta_id, vence) VALUES ($1, $2, $3, $4) "
+            "ON CONFLICT (huella) DO UPDATE SET tipo = $2, cuenta_id = $3, vence = $4",
+            huella, tipo, cuenta_id, vence)
+
+    async def usar_link(self, huella: str, tipo: str, ahora: float) -> int | None:
+        async with self._pool.acquire() as conexion, conexion.transaction():
+            fila = await conexion.fetchrow(
+                "DELETE FROM links WHERE huella = $1 AND tipo = $2 RETURNING cuenta_id, vence", huella, tipo)
+        if fila is None:
+            return None
+        return fila["cuenta_id"] if ahora < fila["vence"] else None
+
+    async def reemplazar_cadena(self, cuenta_id: int, version: str, emisoras: list[dict]) -> None:
+        nombres = [e["nombre"] for e in emisoras]
+        async with self._pool.acquire() as conexion, conexion.transaction():
+            await conexion.execute(
+                "INSERT INTO versiones_cadena (cuenta_id, version) VALUES ($1, $2) "
+                "ON CONFLICT (cuenta_id) DO UPDATE SET version = $2", cuenta_id, version)
+            await conexion.execute(
+                "DELETE FROM emisoras WHERE cuenta_id = $1 AND nombre <> ALL($2::text[])", cuenta_id, nombres)
+            # las que siguen conservan agenda e icono: solo se pisan la versión y el catálogo
+            await conexion.executemany(
+                "INSERT INTO emisoras (cuenta_id, nombre, version, catalogo) VALUES ($1, $2, $3, $4) "
+                "ON CONFLICT (cuenta_id, nombre) DO UPDATE SET version = $3, catalogo = $4",
+                [(cuenta_id, e["nombre"], version, e["catalogo"]) for e in emisoras])
+
+    async def guardar_agenda(self, cuenta_id: int, nombre: str, agenda: dict, version: str) -> None:
+        await self._pool.execute(
+            "UPDATE emisoras SET agenda = $3, agenda_version = $4 WHERE cuenta_id = $1 AND nombre = $2",
+            cuenta_id, nombre, agenda, version)
+
+    async def guardar_icono(self, cuenta_id: int, nombre: str, version: str, tipo: str, datos: bytes) -> None:
+        await self._pool.execute(
+            "UPDATE emisoras SET icono_version = $3, icono_tipo = $4, icono = $5 "
+            "WHERE cuenta_id = $1 AND nombre = $2", cuenta_id, nombre, version, tipo, datos)
+
+    async def emisoras(self) -> list[EmisoraGuardada]:
+        filas = await self._pool.fetch(
+            "SELECT cuenta_id, nombre, version, catalogo, agenda, agenda_version, icono_version, icono_tipo, icono "
+            "FROM emisoras ORDER BY cuenta_id, nombre")
+        return [
+            EmisoraGuardada(
+                f["cuenta_id"], f["nombre"], f["version"], f["catalogo"], f["agenda"], f["agenda_version"],
+                None if f["icono"] is None else (f["icono_version"], f["icono_tipo"], bytes(f["icono"])))
+            for f in filas]
+
+    async def version_cadena(self, cuenta_id: int) -> str | None:
+        return await self._pool.fetchval("SELECT version FROM versiones_cadena WHERE cuenta_id = $1", cuenta_id)
+
+    async def llave_sesiones(self) -> bytes:
+        # si dos procesos la crean a la vez gana el primero y los dos releen la misma
+        async with self._pool.acquire() as conexion:
+            await conexion.execute(
+                "INSERT INTO ajustes (clave, valor) VALUES ($1, $2) ON CONFLICT (clave) DO NOTHING",
+                _CLAVE_LLAVE, secrets.token_bytes(32))
+            return bytes(await conexion.fetchval("SELECT valor FROM ajustes WHERE clave = $1", _CLAVE_LLAVE))
+
+    async def sumar_trafico(self, mes: str, bytes_: int) -> int:
+        return await self._pool.fetchval(
+            "INSERT INTO trafico (mes, bytes) VALUES ($1, $2) "
+            "ON CONFLICT (mes) DO UPDATE SET bytes = trafico.bytes + EXCLUDED.bytes RETURNING bytes", mes, bytes_)
+
+    async def trafico(self, mes: str) -> int:
+        return await self._pool.fetchval("SELECT bytes FROM trafico WHERE mes = $1", mes) or 0
+
+    async def cerrar(self) -> None:
+        await self._pool.close()

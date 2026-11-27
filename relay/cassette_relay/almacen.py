@@ -1,8 +1,12 @@
 """Almacén del sitio central: cuentas, PCs, links, cadenas publicadas y tráfico.
 
 `Almacen` es la interfaz; `AlmacenMemoria` la cumple con dicts (tests y sitio sin base). La versión con
-Postgres vive aparte y pasa los mismos tests de contrato.
+Postgres (`almacen_pg.py`) pasa los mismos tests de contrato.
+
+Precondiciones de quien llama (la capa de cuentas las garantiza, el almacén no las revisa): la cuenta existe en
+`agregar_pc` y `guardar_link`; los nombres de `reemplazar_cadena` no se repiten.
 """
+import copy
 import dataclasses
 import secrets
 from dataclasses import dataclass
@@ -47,27 +51,32 @@ class Almacen(Protocol):
 
     async def cerrar_sesiones(self, cuenta_id: int, desde: int) -> None: ...
 
-    async def agregar_pc(self, cuenta_id: int, nombre: str, huella: str, publica: bool) -> Pc: ...
+    async def agregar_pc(self, cuenta_id: int, nombre: str, huella: str, publica: bool) -> Pc:
+        """La cuenta tiene que existir (precondición de quien llama)."""
 
     async def pcs(self) -> list[tuple[Pc, str]]:
         """Cada PC con su huella."""
 
     async def borrar_pc(self, pc_id: int) -> None: ...
 
-    async def guardar_link(self, huella: str, tipo: str, cuenta_id: int, vence: float) -> None: ...
+    async def guardar_link(self, huella: str, tipo: str, cuenta_id: int, vence: float) -> None:
+        """La cuenta tiene que existir (precondición de quien llama)."""
 
     async def usar_link(self, huella: str, tipo: str, ahora: float) -> int | None:
         """Devuelve la cuenta del link y lo gasta; vencido, de otro tipo o inexistente da None."""
 
     async def reemplazar_cadena(self, cuenta_id: int, version: str, emisoras: list[dict]) -> None:
         """Cada emisora es `{"nombre", "catalogo"}`. Borra las que ya no están y conserva la agenda
-        y el icono de las que siguen."""
+        y el icono de las que siguen. Los nombres no pueden repetirse (precondición de quien llama)."""
 
-    async def guardar_agenda(self, cuenta_id: int, nombre: str, agenda: dict, version: str) -> None: ...
+    async def guardar_agenda(self, cuenta_id: int, nombre: str, agenda: dict, version: str) -> None:
+        """Si la emisora no está en la cadena de la cuenta, no hace nada."""
 
-    async def guardar_icono(self, cuenta_id: int, nombre: str, version: str, tipo: str, datos: bytes) -> None: ...
+    async def guardar_icono(self, cuenta_id: int, nombre: str, version: str, tipo: str, datos: bytes) -> None:
+        """Si la emisora no está en la cadena de la cuenta, no hace nada."""
 
-    async def emisoras(self) -> list[EmisoraGuardada]: ...
+    async def emisoras(self) -> list[EmisoraGuardada]:
+        """Catálogo y agenda son copias: modificarlos no cambia lo guardado."""
 
     async def version_cadena(self, cuenta_id: int) -> str | None: ...
 
@@ -83,7 +92,11 @@ class Almacen(Protocol):
 
 
 class AlmacenMemoria:
-    """Todo en dicts, con ids crecientes. Corre en un solo loop, así que no usa locks."""
+    """Todo en dicts, con ids crecientes. Corre en un solo loop, así que no usa locks.
+
+    Guarda y devuelve copias de catálogo y agenda, como Postgres, para que nadie pueda tocar lo guardado
+    por la espalda.
+    """
 
     def __init__(self) -> None:
         self._cuentas: dict[int, Cuenta] = {}
@@ -99,94 +112,95 @@ class AlmacenMemoria:
         self._ultimo_id += 1
         return self._ultimo_id
 
-    async def crear_cuenta(self, usuario, nombre):
+    async def crear_cuenta(self, usuario: str, nombre: str) -> Cuenta | None:
         if any(c.usuario == usuario for c in self._cuentas.values()):
             return None
         cuenta = Cuenta(self._nuevo_id(), usuario, nombre, 0)
         self._cuentas[cuenta.id] = cuenta
         return cuenta
 
-    async def cuentas(self):
+    async def cuentas(self) -> list[Cuenta]:
         return list(self._cuentas.values())
 
-    async def borrar_cuenta(self, cuenta_id):
+    async def borrar_cuenta(self, cuenta_id: int) -> None:
         self._cuentas.pop(cuenta_id, None)
         self._pcs = {i: par for i, par in self._pcs.items() if par[0].cuenta_id != cuenta_id}
         self._links = {k: v for k, v in self._links.items() if v[0] != cuenta_id}
         self._cadenas.pop(cuenta_id, None)
         self._emisoras.pop(cuenta_id, None)
 
-    async def cerrar_sesiones(self, cuenta_id, desde):
+    async def cerrar_sesiones(self, cuenta_id: int, desde: int) -> None:
         if cuenta_id in self._cuentas:
             self._cuentas[cuenta_id] = dataclasses.replace(self._cuentas[cuenta_id], sesiones_desde=desde)
 
-    async def agregar_pc(self, cuenta_id, nombre, huella, publica):
+    async def agregar_pc(self, cuenta_id: int, nombre: str, huella: str, publica: bool) -> Pc:
         if cuenta_id not in self._cuentas:
             raise KeyError(cuenta_id)
         pc = Pc(self._nuevo_id(), cuenta_id, nombre, publica)
         self._pcs[pc.id] = (pc, huella)
         return pc
 
-    async def pcs(self):
+    async def pcs(self) -> list[tuple[Pc, str]]:
         return list(self._pcs.values())
 
-    async def borrar_pc(self, pc_id):
+    async def borrar_pc(self, pc_id: int) -> None:
         self._pcs.pop(pc_id, None)
 
-    async def guardar_link(self, huella, tipo, cuenta_id, vence):
+    async def guardar_link(self, huella: str, tipo: str, cuenta_id: int, vence: float) -> None:
         self._links[(huella, tipo)] = (cuenta_id, vence)
 
-    async def usar_link(self, huella, tipo, ahora):
+    async def usar_link(self, huella: str, tipo: str, ahora: float) -> int | None:
         link = self._links.pop((huella, tipo), None)
         if link is None:
             return None
         cuenta_id, vence = link
         return cuenta_id if ahora < vence else None
 
-    async def reemplazar_cadena(self, cuenta_id, version, emisoras):
+    async def reemplazar_cadena(self, cuenta_id: int, version: str, emisoras: list[dict]) -> None:
         previas = self._emisoras.get(cuenta_id, {})
         nuevas = {}
         for e in emisoras:
             nombre = e["nombre"]
             vieja = previas.get(nombre)
             nuevas[nombre] = EmisoraGuardada(
-                cuenta_id, nombre, version, e["catalogo"],
+                cuenta_id, nombre, version, copy.deepcopy(e["catalogo"]),
                 vieja.agenda if vieja else None,
                 vieja.agenda_version if vieja else None,
                 vieja.icono if vieja else None)
         self._emisoras[cuenta_id] = nuevas
         self._cadenas[cuenta_id] = version
 
-    async def guardar_agenda(self, cuenta_id, nombre, agenda, version):
+    async def guardar_agenda(self, cuenta_id: int, nombre: str, agenda: dict, version: str) -> None:
         # una agenda de una emisora que no está en la cadena se ignora
         emisora = self._emisoras.get(cuenta_id, {}).get(nombre)
         if emisora is not None:
             self._emisoras[cuenta_id][nombre] = dataclasses.replace(
-                emisora, agenda=agenda, agenda_version=version)
+                emisora, agenda=copy.deepcopy(agenda), agenda_version=version)
 
-    async def guardar_icono(self, cuenta_id, nombre, version, tipo, datos):
+    async def guardar_icono(self, cuenta_id: int, nombre: str, version: str, tipo: str, datos: bytes) -> None:
         emisora = self._emisoras.get(cuenta_id, {}).get(nombre)
         if emisora is not None:
             self._emisoras[cuenta_id][nombre] = dataclasses.replace(emisora, icono=(version, tipo, datos))
 
-    async def emisoras(self):
-        return [e for por_nombre in self._emisoras.values() for e in por_nombre.values()]
+    async def emisoras(self) -> list[EmisoraGuardada]:
+        return [dataclasses.replace(e, catalogo=copy.deepcopy(e.catalogo), agenda=copy.deepcopy(e.agenda))
+                for por_nombre in self._emisoras.values() for e in por_nombre.values()]
 
-    async def version_cadena(self, cuenta_id):
+    async def version_cadena(self, cuenta_id: int) -> str | None:
         return self._cadenas.get(cuenta_id)
 
-    async def llave_sesiones(self):
+    async def llave_sesiones(self) -> bytes:
         if self._llave is None:
             self._llave = secrets.token_bytes(32)
         return self._llave
 
-    async def sumar_trafico(self, mes, bytes_):
+    async def sumar_trafico(self, mes: str, bytes_: int) -> int:
         total = self._trafico.get(mes, 0) + bytes_
         self._trafico[mes] = total
         return total
 
-    async def trafico(self, mes):
+    async def trafico(self, mes: str) -> int:
         return self._trafico.get(mes, 0)
 
-    async def cerrar(self):
+    async def cerrar(self) -> None:
         pass
