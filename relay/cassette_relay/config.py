@@ -1,12 +1,13 @@
-"""Configuración del relay: todo por variables de entorno (Render las carga como secretos)."""
+"""Configuración del sitio central: todo por variables de entorno (Render las carga como secretos)."""
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-CALIDADES = (32, 64, 96, 160)      # kbps que sube la PC (protocolo del puente, versión 1)
-PROTOCOLO = 1
-MAESTRA = "maestra"        # el id de acceso de la clave maestra (MASTER_PASSWORD)
+CALIDADES = (32, 64, 96, 160)      # kbps que sube la PC (protocolo del puente, versión 2)
+PROTOCOLO = 2
+MAESTRA = "maestra"        # TODO(Task 5): lo importa oyentes.py; se borra junto con él
 
 _MIN_CLAVE = 8
+_GB = 1_000_000_000
 
 
 class ErrorConfig(Exception):
@@ -15,9 +16,14 @@ class ErrorConfig(Exception):
 
 @dataclass(frozen=True)
 class Ajustes:
-    ingest_token: str
-    clave_maestra: str
+    codigo_grupo: str             # lo que escribe quien se une al grupo para registrarse
+    clave_admin: str              # la clave de la administración del sitio
+    base_datos: str | None = None  # DATABASE_URL de Postgres; sin ella, el sitio no guarda nada
     puerto: int = 8080
+    limite_trafico: int = 5_000_000_000  # bytes por mes que da el hosting
+    corte_trafico: float = 0.95   # fracción del límite a partir de la cual se corta el audio
+    aviso_trafico: float = 0.80   # fracción del límite a partir de la cual se avisa
+    vence_link: float = 600.0     # s de validez de un link de un solo uso
     gracia: float = 10.0          # s que una calidad sigue pedida después de irse su último oyente
     cola_segundos: float = 15.0   # audio que se le guarda a cada oyente antes de saltar al vivo
     trabado: float = 30.0         # s que puede tardar una escritura a un oyente antes de cortarlo
@@ -27,15 +33,32 @@ class Ajustes:
     ping: float = 20.0            # ping de los WebSockets de la PC
 
 
+def _clave(env: Mapping[str, str], nombre: str, que_es: str) -> str:
+    valor = env.get(nombre) or ""
+    if not valor.strip():
+        raise ErrorConfig(f"falta {nombre} ({que_es})")
+    if len(valor) < _MIN_CLAVE:
+        raise ErrorConfig(f"{nombre} tiene que tener al menos {_MIN_CLAVE} caracteres")
+    return valor
+
+
+def _numero(env: Mapping[str, str], nombre: str, por_defecto: str) -> float:
+    try:
+        return float((env.get(nombre) or por_defecto).strip())
+    except ValueError:
+        raise ErrorConfig(f"{nombre} tiene que ser un número") from None
+
+
+def _fraccion(env: Mapping[str, str], nombre: str, por_defecto: str) -> float:
+    valor = _numero(env, nombre, por_defecto)
+    if not 0 < valor <= 1:
+        raise ErrorConfig(f"{nombre} tiene que ser una fracción mayor que 0 y hasta 1 (0.95 es el 95 %)")
+    return valor
+
+
 def desde_entorno(env: Mapping[str, str]) -> Ajustes:
-    token = (env.get("INGEST_TOKEN") or "").strip()
-    if not token:
-        raise ErrorConfig("falta INGEST_TOKEN (la clave de la PC: la que muestra `cassette nube`)")
-    clave = env.get("MASTER_PASSWORD") or ""
-    if not clave.strip():
-        raise ErrorConfig("falta MASTER_PASSWORD (la clave maestra: escucha y maneja la radio, siempre)")
-    if len(clave) < _MIN_CLAVE:
-        raise ErrorConfig(f"MASTER_PASSWORD tiene que tener al menos {_MIN_CLAVE} caracteres")
+    codigo = _clave(env, "CODIGO_GRUPO", "el código que da acceso al grupo para registrarse")
+    admin = _clave(env, "ADMIN_PASSWORD", "la clave de la administración del sitio")
     crudo = (env.get("PORT") or "8080").strip()
     try:
         puerto = int(crudo)
@@ -43,4 +66,13 @@ def desde_entorno(env: Mapping[str, str]) -> Ajustes:
         raise ErrorConfig("PORT tiene que ser un número de puerto") from None
     if not 0 < puerto < 65536:
         raise ErrorConfig("PORT tiene que estar entre 1 y 65535")
-    return Ajustes(ingest_token=token, clave_maestra=clave, puerto=puerto)
+    gb = _numero(env, "LIMITE_TRAFICO_GB", "5")
+    if not 0 < gb < 1e6:
+        raise ErrorConfig("LIMITE_TRAFICO_GB tiene que ser mayor que 0 (y razonable)")
+    corte = _fraccion(env, "CORTE_TRAFICO", "0.95")
+    aviso = _fraccion(env, "AVISO_TRAFICO", "0.80")
+    if aviso >= corte:
+        raise ErrorConfig("AVISO_TRAFICO tiene que ser menor que CORTE_TRAFICO")
+    base = (env.get("DATABASE_URL") or "").strip() or None
+    return Ajustes(codigo_grupo=codigo, clave_admin=admin, base_datos=base, puerto=puerto,
+                   limite_trafico=round(gb * _GB), corte_trafico=corte, aviso_trafico=aviso)
