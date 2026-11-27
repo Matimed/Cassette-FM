@@ -9,7 +9,7 @@ import urllib.parse
 
 import pytest
 
-from ayudas_relay import ADMIN, CADENAS, CUENTAS, RECEPTORES, bearer, entrar, esperar, registrar
+from ayudas_relay import ADMIN, CADENAS, CUENTAS, RECEPTORES, bearer, entrar, esperar, registrar, todo_el_log
 from cassette_fm.biblioteca import Estacion, Pedido, Pista
 from cassette_fm.config import ConfigDJ
 from cassette_fm.puente_sitio import Espera, PuenteSitio
@@ -74,7 +74,7 @@ class EsperaCorta(Espera):
 
 @pytest.fixture
 def puente(relay, caplog):
-    caplog.set_level(logging.DEBUG, logger="cassette_fm")
+    caplog.set_level(logging.DEBUG)          # todo: el puente, el sitio y las bibliotecas
     creados, tokens = [], []
 
     def crear(token, radio=None, publica=True, **kw):
@@ -91,8 +91,9 @@ def puente(relay, caplog):
     yield crear
     for p in creados:
         p.cerrar()
+    texto = todo_el_log(caplog)
     for token in tokens:
-        assert token not in caplog.text
+        assert token not in texto
 
 
 def _cuenta_id(relay, token):

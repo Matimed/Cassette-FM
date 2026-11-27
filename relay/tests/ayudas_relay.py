@@ -86,11 +86,18 @@ AJUSTES_RAPIDOS = dict(gracia=0.2, espera_orden=1.0, vence_logo=0.5, trabado=0.5
 
 @pytest.fixture
 def relay(caplog):
-    caplog.set_level(logging.DEBUG, logger="cassette_relay")
+    caplog.set_level(logging.DEBUG)          # todo, no solo lo del sitio: ninguna clave puede aparecer en ningún log
     r = RelayEnHilo(**AJUSTES_RAPIDOS)
     yield r
     r.cerrar()
-    assert CODIGO not in caplog.text and ADMIN not in caplog.text
+    texto = todo_el_log(caplog)
+    assert CODIGO not in texto and ADMIN not in texto
+
+
+def todo_el_log(caplog) -> str:
+    """El log de todo el test: en el teardown de un fixture, `caplog.text` tiene solo lo del teardown."""
+    formato = logging.Formatter()
+    return "\n".join(formato.format(r) for fase in ("setup", "call", "teardown") for r in caplog.get_records(fase))
 
 
 # --- cuentas ---

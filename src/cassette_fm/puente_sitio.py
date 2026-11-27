@@ -31,6 +31,9 @@ from cassette_fm.lan_stream import CodificadorNoDisponible, SinCapacidad
 from cassette_fm.radio import SinEstaciones
 
 _log = logging.getLogger("cassette_fm")
+# el log de las conexiones de websockets: en DEBUG escribe los encabezados del pedido, con el token de la PC
+_log_ws = logging.getLogger("cassette_fm.puente_sitio.websocket")
+_log_ws.setLevel(logging.INFO)
 
 PROTOCOLO = 2
 CALIDADES = (32, 64, 96, 160)
@@ -213,7 +216,7 @@ class PuenteSitio:
         try:
             return self._conectar(self._url + ruta, additional_headers=self._encabezados(), open_timeout=10,
                                   ping_interval=self._ping, ping_timeout=self._ping, close_timeout=2,
-                                  compression=None, proxy=None, legacy=True)
+                                  compression=None, proxy=None, legacy=True, logger=_log_ws)
         except InvalidStatus as e:
             if e.response.status_code in (401, 403):
                 raise _Rechazado(RECHAZADO) from None

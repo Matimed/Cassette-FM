@@ -3,6 +3,7 @@ escucha, y el sitio reiniciado sobre el mismo almacén no pierde nada. Más lo q
 (`relay/web/index.html`): sin clave, instalable como app y con sus mensajes."""
 import http.client
 import json
+import logging
 import urllib.parse
 
 import pytest
@@ -31,6 +32,7 @@ def _receptor_en_linea(relay, usuario):
 
 
 def test_punta_a_punta_registro_publicacion_y_escucha(tmp_path, caplog):
+    caplog.set_level(logging.DEBUG)          # que el token no aparezca ni en lo que se registra solo en modo debug
     rutas = Rutas(config=tmp_path / "config.toml", estado=tmp_path / "estado.json", cache=tmp_path / "cache.json",
                   runtime=tmp_path / "run")
     relay = RelayEnHilo(**AJUSTES_RAPIDOS)

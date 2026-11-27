@@ -19,6 +19,10 @@ from cassette_fm.puente_sitio import CALIDADES, PROTOCOLO, Espera, PuenteSitio, 
 from cassette_fm.radio import SinEstaciones
 
 CLAVE = "clave-secreta-de-prueba"
+# el del sitio de prueba, sin DEBUG: ahí websockets escribe los encabezados que recibe (el token que manda la PC), y lo
+# que se revisa es que la PC no lo escriba
+_LOG_RELAY_FALSO = logging.getLogger("relay-falso")
+_LOG_RELAY_FALSO.setLevel(logging.INFO)
 
 
 def esperar(condicion, timeout=3.0):
@@ -49,7 +53,7 @@ class RelayFalso:
         escucha.bind(("127.0.0.1", 0))
         escucha.listen()
         self._servidor = serve(self._atender, sock=escucha, process_request=self._pedido, compression=None,
-                               close_timeout=1)
+                               close_timeout=1, logger=_LOG_RELAY_FALSO)
         self.puerto = self._servidor.socket.getsockname()[1]
         self.url = f"ws://127.0.0.1:{self.puerto}"
         self.sitio = f"http://127.0.0.1:{self.puerto}"
@@ -157,7 +161,7 @@ def relay():
 
 @pytest.fixture
 def armar(relay, caplog):
-    caplog.set_level(logging.DEBUG, logger="cassette_fm")
+    caplog.set_level(logging.DEBUG)          # todo, también lo de las bibliotecas
     creados = []
 
     def crear(radio=None, **kw):
@@ -172,7 +176,9 @@ def armar(relay, caplog):
     yield crear
     for p in creados:
         p.cerrar()
-    assert CLAVE not in caplog.text
+    formato = logging.Formatter()          # en el teardown, `caplog.text` tiene solo lo del teardown
+    assert all(CLAVE not in formato.format(r) for fase in ("setup", "call", "teardown")
+               for r in caplog.get_records(fase))
 
 
 def test_al_conectar_manda_hola_y_estado(relay, armar):
