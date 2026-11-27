@@ -149,7 +149,8 @@ el splash oscuro; la reproducción sigue con la pantalla apagada y se maneja des
 | `POST /admin/cuentas/<usuario>/link-pc` | administración | `{url}` para asociar una PC nueva a esa cuenta. |
 | `GET /salud` | cualquiera | `ok`. |
 
-El *receptor elegido* es, entre las PCs de la cuenta conectadas, la que ya tiene oyentes (o la última que se conectó).
+El *receptor elegido* es, entre las PCs de la cuenta conectadas, la que tiene oyentes de la web; si ninguna, la que dice
+tener oyentes en su último estado (la PC lo manda cuando cambian); si no, la última que se conectó.
 Los pedidos JSON van con `Content-Type: application/json` y hasta 4 KB.
 
 ## Administración
