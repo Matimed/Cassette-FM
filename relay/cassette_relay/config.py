@@ -4,7 +4,6 @@ from dataclasses import dataclass
 
 CALIDADES = (32, 64, 96, 160)      # kbps que sube la PC (protocolo del puente, versión 2)
 PROTOCOLO = 2
-MAESTRA = "maestra"        # TODO(Task 5): lo importa oyentes.py; se borra junto con él
 
 _MIN_CLAVE = 8
 _GB = 1_000_000_000

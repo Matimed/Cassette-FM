@@ -122,12 +122,13 @@ def test_oyente_quitado_no_recibe_mas():
     correr(escenario, gracia=0.01)
 
 
-def test_cortar_fuera_cierra_solo_a_las_claves_que_no_estan():
+def test_cortar_todos_cierra_a_todos_y_cuenta_los_que_cerro():
     async def escenario(o, avisos):
-        a, b, maestra, otro = o.agregar(96, "aaaaaaaa"), o.agregar(96, "bbbbbbbb"), o.agregar(96), o.agregar(64, "bbbbbbbb")
-        assert o.cortar_fuera({"aaaaaaaa"}) == 2
-        assert (a.cerrado, b.cerrado, maestra.cerrado, otro.cerrado) == (False, True, False, True)
+        a, b, c = o.agregar(96, 1), o.agregar(96, 2), o.agregar(64, 1)
+        assert (a.id, b.id) == (1, 2)
+        assert o.cortar_todos() == 3
+        assert a.cerrado and b.cerrado and c.cerrado
         o.repartir(96, b"x")
-        assert await a.tomar(0.1) == b"x" and await b.tomar(0.1) == b""
-        assert o.cortar_fuera(set()) == 1 and a.cerrado and not maestra.cerrado
+        assert await a.tomar(0.1) == b"" and await b.tomar(0.1) == b""
+        assert o.cortar_todos() == 0
     correr(escenario)

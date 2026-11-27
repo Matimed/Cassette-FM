@@ -6,15 +6,15 @@ import asyncio
 import logging
 from collections.abc import Callable
 
-from .config import CALIDADES, MAESTRA
+from .config import CALIDADES
 
 _log = logging.getLogger("cassette_relay.oyentes")
 
 
 class Oyente:
-    def __init__(self, kbps: int, tope: int, id: str = MAESTRA):
+    def __init__(self, kbps: int, tope: int, id: int | None = None):
         self.kbps = kbps
-        self.id = id                            # con qué clave entró (`MAESTRA` o el id de una clave de la PC)
+        self.id = id                            # el id de la cuenta que escucha (para contarle el tráfico)
         self.saltos = 0
         self.cerrado = False
         self._tope = tope
@@ -61,7 +61,7 @@ class Oyentes:
         self._en_gracia: dict[int, asyncio.TimerHandle] = {}
         self._avisado: list[int] = []
 
-    def agregar(self, kbps: int, id: str = MAESTRA) -> Oyente:
+    def agregar(self, kbps: int, id: int | None = None) -> Oyente:
         oyente = Oyente(kbps, int(self._cola_segundos * kbps * 1000 / 8), id)
         self._por_calidad[kbps].append(oyente)
         espera = self._en_gracia.pop(kbps, None)
@@ -81,17 +81,17 @@ class Oyentes:
             loop = asyncio.get_running_loop()
             self._en_gracia[oyente.kbps] = loop.call_later(self._gracia, self._vencio, oyente.kbps)
 
-    def cortar_fuera(self, vigentes: set[str]) -> int:
-        """Cierra a los oyentes que entraron con una clave que ya no está (nunca a los de la maestra). Cada oyente
-        cerrado termina su pedido y se saca solo de la cuenta."""
+    def cortar_todos(self) -> int:
+        """Cierra a todos los oyentes (la PC que los alimentaba se dio de baja). Cada oyente cerrado termina su pedido
+        y se saca solo de la cuenta."""
         cerrados = 0
         for lista in self._por_calidad.values():
             for oyente in list(lista):
-                if oyente.id != MAESTRA and oyente.id not in vigentes and not oyente.cerrado:
+                if not oyente.cerrado:
                     oyente.cerrar()
                     cerrados += 1
         if cerrados:
-            _log.info("se cortaron %d oyentes de claves que ya no valen", cerrados)
+            _log.info("se cortaron %d oyentes", cerrados)
         return cerrados
 
     def _vencio(self, kbps: int) -> None:
