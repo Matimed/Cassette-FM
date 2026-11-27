@@ -1,6 +1,6 @@
 # Plataforma social: un sitio central con las cadenas de todos — diseño
 
-Fecha: 26/11/2026. Estado: borrador para aprobar. Este documento describe la plataforma entera a grandes rasgos y la
+Fecha: 26/11/2026. Estado: **aprobado por el usuario el 27/11/2026**. Este documento describe la plataforma entera a grandes rasgos y la
 **primera entrega** en detalle; las siguientes se diseñan aparte.
 
 Antecedentes: [radio en red](2026-11-18-radio-en-red-design.md) (enfoque "cada cliente con su Spotify", cupo de Spotify),
@@ -338,6 +338,12 @@ sin generar intervenciones, o escuchar y manejar el dial en una PC que no tiene 
 usuario es **una cuenta de Spotify asociada**, y para escuchar y para publicar emisoras hace falta **al menos un procesador**
 en alguna de sus máquinas. La primera entrega no separa los servicios, pero no debería trabar esta separación (ver la API
 local con la forma del sitio, §8).
+
+**Procesadores en el servidor** (idea del usuario, 27/11), otra salida para no depender de instalaciones locales: el sitio
+te pide tu API key de Soloist y te levanta **una instancia de Soloist propia** en el servidor (una por usuario). También
+podría hacerlo el dueño del sitio a mano: levantar, por ejemplo, cinco procesadores con las cuentas de sus amigos para que
+ellos no instalen nada. Falta analizar el consumo (RAM y CPU por instancia, y el tráfico del audio), que puede ser excesivo.
+Para que sea fácil, **el procesador tiene que poder instalarse limpio en Docker** cuando se separen los servicios.
 
 ## Qué queda para el constructor
 
