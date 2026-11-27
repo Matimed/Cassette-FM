@@ -254,7 +254,9 @@ class Cuentas:
             return
         desde = int(self._reloj()) + 1
         await self._almacen.cerrar_sesiones(cuenta_id, desde)
-        self._cuentas[cuenta_id] = dataclasses.replace(cuenta, sesiones_desde=desde)
+        vigente = self._cuentas.get(cuenta_id)       # la pudieron borrar mientras se guardaba: no se la revive
+        if vigente is not None:
+            self._cuentas[cuenta_id] = dataclasses.replace(vigente, sesiones_desde=max(vigente.sesiones_desde, desde))
 
     # --- bajas ---
 

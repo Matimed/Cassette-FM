@@ -257,6 +257,25 @@ def test_cerrar_sesiones_invalida_las_anteriores():
     correr(escenario)
 
 
+def test_cerrar_sesiones_lento_no_revive_una_cuenta_borrada_mientras_tanto():
+    async def escenario(m):
+        cuenta, _, token = await m.registrar()
+        guardar, seguir = m.almacen.cerrar_sesiones, asyncio.Event()
+
+        async def lento(*args):
+            await seguir.wait()
+            await guardar(*args)
+        m.almacen.cerrar_sesiones = lento
+        cerrando = asyncio.create_task(m.cuentas.cerrar_sesiones(cuenta.id))
+        await asyncio.sleep(0)
+        await m.cuentas.borrar(cuenta.id)
+        seguir.set()
+        await cerrando
+        assert m.cuentas.cuenta(cuenta.id) is None and m.cuentas.todas() == []
+        assert m.cuentas.cuenta_de_sesion(m.cuentas.sesion(cuenta)) is None
+    correr(escenario)
+
+
 def test_borrar_cuenta_avisa_sus_pcs():
     async def escenario(m):
         cuenta, pc1, tok1 = await m.registrar()
