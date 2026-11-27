@@ -1,11 +1,14 @@
-"""El puente a la nube: esta PC se conecta (siempre hacia afuera) a un relay y por ahí reporta el estado, recibe
-órdenes y sube el audio del bus.
+"""El puente al sitio central: esta PC se conecta (siempre hacia afuera) con el token de su cuenta, publica su cadena
+y la agenda de cada emisora (si es la PC que publica), reporta su estado de receptor, recibe órdenes y sube el audio
+del bus.
 
-Un WebSocket de control permanente (`/casa/control`) y, mientras el relay pida una calidad, uno de audio por calidad
-(`/casa/audio?calidad=<kbps>`). Todo con `Authorization: Bearer <clave>`; se reconecta solo. El protocolo está en
-docs/superpowers/specs/2026-11-19-puente-nube-design.md."""
+Un WebSocket de control permanente (`/casa/control`) y, mientras el sitio pida una calidad, uno de audio por calidad
+(`/casa/audio?calidad=<kbps>`). Todo con `Authorization: Bearer <token de la PC>`; se reconecta solo. Es el protocolo 2
+(el lado del sitio está en relay/cassette_relay/receptores.py): `hola` → `bienvenida` (con las versiones que el sitio
+ya tiene) → `cadena` y `agenda` de lo que cambió → `estado`."""
 import json
 import logging
+import math
 import queue
 import random
 import socket
@@ -20,14 +23,19 @@ from pathlib import Path
 from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidStatus, WebSocketException
 from websockets.sync.client import connect
 
+from cassette_fm import publicacion
+from cassette_fm.config import ConfigDJ
+from cassette_fm.cuenta import _abrir as _abrir_sin_redireccion, url_puente
 from cassette_fm.lan_server import TIPOS_IMAGEN, estado_publico, version_logo
 from cassette_fm.lan_stream import CodificadorNoDisponible, SinCapacidad
 from cassette_fm.radio import SinEstaciones
 
 _log = logging.getLogger("cassette_fm")
 
-PROTOCOLO = 1
+PROTOCOLO = 2
 CALIDADES = (32, 64, 96, 160)
+MAX_MENSAJE = 16 * 1024 * 1024  # lo más grande que el sitio acepta por el control
+RECHAZADO = "el sitio no reconoce esta PC: registrala con `cassette registrar`"
 _CONEXION_ESTABLE = 60.0       # una conexión que duró más que esto vuelve la espera al mínimo
 _VUELTA_LECTURA = 0.05         # cada cuánto el control mira si hay un estado para mandar
 _VUELTA_AUDIO = 0.2            # cada cuánto una conexión de audio mira si sigue pedida
@@ -35,28 +43,25 @@ _BUFFER_ENVIO_BYTES = 8192     # como en la LAN: que el atraso no se esconda en 
 
 
 def mensaje_estado(estado: dict, seq: int) -> dict:
-    """Lo mismo que el `/status` de la LAN, pero `iconos` lleva solo la versión de cada logo (el relay los pide)."""
+    """Lo mismo que el `/status` de la LAN (con `oyentes`: el sitio elige por eso a qué receptor hablarle), pero
+    `iconos` lleva solo la versión de cada logo (el sitio pide los que no tiene)."""
     iconos = {}
     for nombre, ruta in (estado.get("iconos") or {}).items():
         version = version_logo(Path(ruta))
         if version:
             iconos[nombre] = version
-    publico = estado_publico(estado)
-    publico.pop("oyentes", None)         # el protocolo con el relay no lo lleva (es de la LAN): sin cambios de protocolo
-    return {"tipo": "estado", "seq": seq, **publico, "iconos": iconos}
+    return {"tipo": "estado", "seq": seq, **estado_publico(estado), "iconos": iconos}
 
 
-def url_icono(base: str, emisora: str, version: str) -> str:
-    """Al mismo host del relay por HTTP(S): wss → https, ws → http."""
-    esquema, resto = base.split("://", 1)
-    http = "https" if esquema == "wss" else "http"
-    return f"{http}://{resto}/casa/icono/{urllib.parse.quote(emisora, safe='')}?v={urllib.parse.quote(version)}"
+def url_icono(sitio: str, emisora: str, version: str) -> str:
+    return f"{sitio}/casa/icono/{urllib.parse.quote(emisora, safe='')}?v={urllib.parse.quote(version)}"
 
 
 def subir_icono(url: str, token: str, datos: bytes, tipo: str) -> None:
+    """Sin seguir redirecciones: el pedido lleva el token de la PC y `urllib` lo reenviaría al nuevo destino."""
     pedido = urllib.request.Request(url, data=datos, method="PUT",
                                     headers={"Authorization": f"Bearer {token}", "Content-Type": tipo})
-    with urllib.request.urlopen(pedido, timeout=15) as respuesta:
+    with _abrir_sin_redireccion(pedido, timeout=15) as respuesta:
         respuesta.read()
 
 
@@ -77,7 +82,7 @@ class Espera:
 
 
 class _Rechazado(Exception):
-    """El relay no aceptó la clave."""
+    """El sitio no aceptó el token."""
 
 
 def _cortar_socket(ws) -> None:
@@ -95,20 +100,27 @@ class _Audio:
 
     def __init__(self):
         self.parar = threading.Event()
-        self.reabrir = threading.Event()      # reconectar(): se cierra y se vuelve a abrir (con la clave nueva)
+        self.reabrir = threading.Event()      # reconectar(): se cierra y se vuelve a abrir (con el token vigente)
         self.ws = None
         self.hilo: threading.Thread | None = None
 
 
-class PuenteNube:
-    def __init__(self, radio, difusores, url: str, token: Callable[[], str], conectar=connect,
-                 subir=None, reloj: Callable[[], float] = time.monotonic, ping_segundos: float = 20.0,
+class PuenteSitio:
+    """`sitio`: `https://host[:puerto]` (el de la cuenta). `publica`: lo que dice la cuenta hasta la `bienvenida`, que
+    manda (el sitio pudo pasarle la publicación a esta PC o a otra). `dj_de`: los ajustes del DJ de cada emisora."""
+
+    def __init__(self, radio, difusores, sitio: str, token: Callable[[], str], publica: bool,
+                 dj_de: Callable[[str], ConfigDJ], conectar=connect, subir=None,
+                 reloj: Callable[[], float] = time.monotonic, ping_segundos: float = 20.0,
                  intervalo_estado: float = 0.5, espera_401: float = 300.0, gracia_control: float = 60.0,
-                 espera: Espera | None = None, timeout_envio_audio: float = 10.0, latido_segundos: float = 120.0):
+                 espera: Espera | None = None, timeout_envio_audio: float = 10.0, latido_segundos: float = 120.0,
+                 intervalo_publicacion: float = 5.0, espera_bienvenida: float = 10.0, usuario: str | None = None):
         self._radio = radio
         self._difusores = difusores
-        self._url = url.rstrip("/")
+        self._sitio = sitio.rstrip("/")
+        self._url = url_puente(self._sitio)
         self._token = token
+        self._dj_de = dj_de
         self._conectar = conectar
         self._subir = subir or subir_icono
         self._reloj = reloj
@@ -118,7 +130,9 @@ class PuenteNube:
         self._gracia_control = gracia_control
         self._espera = espera or Espera()
         self._timeout_envio = timeout_envio_audio
-        self._latido = latido_segundos               # Render duerme el relay tras 15 min sin mensajes entrantes
+        self._latido = latido_segundos               # Render duerme el sitio tras 15 min sin mensajes entrantes
+        self._intervalo_publicacion = intervalo_publicacion
+        self._espera_bienvenida = espera_bienvenida
         self._ultimo_envio = 0.0
         self._parar = threading.Event()
         self._despertar = threading.Event()      # reconectar() corta la espera entre intentos
@@ -127,22 +141,29 @@ class PuenteNube:
         self._ws = None                          # la conexión de control abierta, si hay
         self._desde: float | None = None
         self._error: str | None = None
-        self._cambio = threading.Event()
+        self._cambio = threading.Event()         # hay un estado nuevo para mandar
+        self._revisar = threading.Event()        # algo cambió en la radio: revisar si cambió lo publicado
         self._ordenes: queue.Queue = queue.Queue()
         self._logos: queue.Queue = queue.Queue()  # aparte de las órdenes: un PUT lento no demora un "sintonizar"
         self._logos_pendientes: set[str] = set()
         self._hilos: list[threading.Thread] = []
-        self._audios: dict[int, _Audio] = {}     # calidades pedidas por el relay, con su conexión
+        self._audios: dict[int, _Audio] = {}     # calidades pedidas por el sitio, con su conexión
         self._control_caido_desde: float | None = None
-        self._claves: list[dict] | None = None   # la lista de claves del relay; None = nunca se puso
-        self._claves_cambio = threading.Event()
+        self._usuario = usuario
+        self._publica = publica
+        self.desfase_reloj: float | None = None  # hora del sitio − hora de esta PC (de la última bienvenida)
+        # lo que el sitio tiene publicado (según la bienvenida y lo que se le mandó después): solo el hilo del control
+        self._sitio_cadena: str | None = None
+        self._sitio_agendas: dict[str, str] = {}
+        self._cadena_cache: tuple | None = None  # (lo que la define, la cadena): no rearmarla si no cambió
+        self._cadena_pesada: str | None = None   # la versión que no se pudo mandar por pesada (para avisar una vez)
 
     # --- ciclo de vida ---
 
     def iniciar(self) -> None:
-        self._radio.escuchar_cambios(self._cambio.set)
-        for nombre, objetivo in (("nube-control", self._bucle_control), ("nube-ordenes", self._bucle_ordenes),
-                                 ("nube-logos", self._bucle_logos)):
+        self._radio.escuchar_cambios(self._al_cambiar)
+        for nombre, objetivo in (("sitio-control", self._bucle_control), ("sitio-ordenes", self._bucle_ordenes),
+                                 ("sitio-logos", self._bucle_logos)):
             hilo = threading.Thread(target=objetivo, daemon=True, name=nombre)
             hilo.start()
             self._hilos.append(hilo)
@@ -159,7 +180,7 @@ class PuenteNube:
             hilo.join(timeout=5)
 
     def reconectar(self) -> None:
-        """Corta las conexiones y vuelve a conectar enseguida (p. ej. con una clave nueva)."""
+        """Corta las conexiones y vuelve a conectar enseguida (con lo que devuelva `token` en ese momento)."""
         self._despertar.set()
         self._cerrar_control()
         with self._lock:
@@ -168,19 +189,16 @@ class PuenteNube:
             audio.reabrir.set()
             _cortar_socket(audio.ws)          # aunque esté trabada en un envío
 
-    def poner_claves(self, claves: list[dict]) -> None:
-        """La lista de claves que el relay tiene que aceptar (`claves.para_relay`): sale al conectar y, si cambia,
-        por el control abierto. Sin llamarla nunca, el puente no manda ninguna."""
-        with self._lock:
-            self._claves = [dict(c) for c in claves]
-        self._claves_cambio.set()
-
     def info(self) -> dict:
         with self._lock:
             subiendo = sorted(k for k, a in self._audios.items() if a.ws is not None)
             hace = self._reloj() - self._desde if self._desde is not None else None
             return {"conectado": self._ws is not None, "conectado_hace": hace, "error": self._error,
-                    "subiendo": subiendo}
+                    "subiendo": subiendo, "usuario": self._usuario, "publica": self._publica}
+
+    def _al_cambiar(self) -> None:
+        self._cambio.set()
+        self._revisar.set()
 
     # --- control ---
 
@@ -194,8 +212,7 @@ class PuenteNube:
                                   compression=None, proxy=None, legacy=True)
         except InvalidStatus as e:
             if e.response.status_code in (401, 403):
-                raise _Rechazado(f"el relay rechazó la clave (HTTP {e.response.status_code}): la de `cassette nube` "
-                                 f"tiene que ser la misma que tiene cargada el relay") from None
+                raise _Rechazado(RECHAZADO) from None
             raise
 
     def _bucle_control(self) -> None:
@@ -205,7 +222,7 @@ class PuenteNube:
                 ws = self._abrir("/casa/control")
             except _Rechazado as e:
                 if self._error != str(e):
-                    _log.error("puente a la nube: %s", e)
+                    _log.error("puente al sitio: %s", e)
                 with self._lock:
                     self._error = str(e)
                 self._esperar(self._espera_401)
@@ -213,25 +230,25 @@ class PuenteNube:
             except (OSError, TimeoutError, InvalidHandshake, WebSocketException) as e:
                 if caido_desde is None:
                     caido_desde = self._reloj()
-                    _log.warning("puente a la nube: no se pudo conectar con el relay (%s); se reintenta", e)
+                    _log.warning("puente al sitio: no se pudo conectar con el sitio (%s); se reintenta", e)
                 else:
-                    _log.debug("puente a la nube: reintento fallido (%s)", e)
+                    _log.debug("puente al sitio: reintento fallido (%s)", e)
                 with self._lock:
-                    self._error = f"no se pudo conectar con el relay: {e}"
+                    self._error = f"no se pudo conectar con el sitio: {e}"
                 self._esperar(self._espera.siguiente())
                 continue
             inicio = self._reloj()
             if caido_desde is not None:
-                _log.info("puente a la nube: conectado de nuevo al relay después de %.0f s", inicio - caido_desde)
+                _log.info("puente al sitio: conectado de nuevo al sitio después de %.0f s", inicio - caido_desde)
             else:
-                _log.info("puente a la nube: conectado al relay")
+                _log.info("puente al sitio: conectado al sitio")
             with self._lock:
                 self._ws, self._desde, self._error = ws, inicio, None
                 self._control_caido_desde = None
             try:
                 self._sesion(ws)
             except Exception:
-                _log.exception("puente a la nube: error inesperado en el control; se reconecta")
+                _log.exception("puente al sitio: error inesperado en el control; se reconecta")
             finally:
                 with self._lock:
                     self._ws = self._desde = None
@@ -240,7 +257,7 @@ class PuenteNube:
             if self._parar.is_set():
                 break
             caido_desde = self._reloj()
-            _log.warning("puente a la nube: se cortó la conexión con el relay; se reintenta")
+            _log.warning("puente al sitio: se cortó la conexión con el sitio; se reintenta")
             if caido_desde - inicio >= _CONEXION_ESTABLE:
                 self._espera.reiniciar()
             if not self._despertar.is_set():
@@ -260,20 +277,37 @@ class PuenteNube:
         seq = 0
         try:
             self._mandar(ws, {"tipo": "hola", "protocolo": PROTOCOLO, "calidades": list(CALIDADES)})
-            self._mandar_claves(ws)
+            bienvenida = self._esperar_bienvenida(ws)
+            if bienvenida is None:
+                return
+            self._saludo(bienvenida)
             self._cambio.clear()
+            self._revisar.clear()
+            self._publicar(ws)                   # antes del estado: el sitio pide los logos de lo que ya tiene
             seq += 1
             self._mandar(ws, mensaje_estado(self._radio.estado(), seq))
-            ultimo = self._reloj()
+            ultimo = revisado = self._reloj()
             while not self._parar.is_set():
                 try:
                     crudo = ws.recv(timeout=_VUELTA_LECTURA)
                 except TimeoutError:
                     crudo = None
-                if crudo is not None:
-                    self._recibir(ws, crudo)
-                if self._claves_cambio.is_set():
-                    self._mandar_claves(ws)
+                mensaje = self._leer(crudo) if crudo is not None else None
+                if mensaje is not None:
+                    if mensaje["tipo"] == "bienvenida":
+                        _log.warning("puente al sitio: una segunda bienvenida; se ignora")
+                    else:
+                        self._atender(ws, mensaje)
+                ahora = self._reloj()
+                # con cada cambio de la radio (con el mismo respiro que el estado) y, si no, cada tanto: un rescan o un
+                # pedido que cambia la agenda no siempre avisan
+                if ((self._revisar.is_set() and ahora - revisado >= self._intervalo_estado)
+                        or ahora - revisado >= self._intervalo_publicacion):
+                    self._revisar.clear()
+                    revisado = ahora
+                    if self._publicar(ws):
+                        self._cambio.set()
+                        ultimo = float("-inf")   # el estado sale ya: con la cadena nueva, el sitio pide sus logos
                 if self._cambio.is_set() and self._reloj() - ultimo >= self._intervalo_estado:
                     self._cambio.clear()
                     seq += 1
@@ -284,28 +318,106 @@ class PuenteNube:
         except ConnectionClosed:
             pass
 
-    def _mandar_claves(self, ws) -> None:
-        self._claves_cambio.clear()
+    def _esperar_bienvenida(self, ws) -> dict | None:
+        """Lo que llegue antes de la bienvenida se atiende igual; sin bienvenida a tiempo, se corta y se reintenta."""
+        fin = self._reloj() + self._espera_bienvenida
+        while not self._parar.is_set() and self._reloj() < fin:
+            try:
+                crudo = ws.recv(timeout=_VUELTA_LECTURA)
+            except TimeoutError:
+                continue
+            mensaje = self._leer(crudo)
+            if mensaje is None:
+                continue
+            if mensaje["tipo"] == "bienvenida":
+                return mensaje
+            self._atender(ws, mensaje)
+        if not self._parar.is_set():
+            _log.warning("puente al sitio: el sitio no mandó la bienvenida en %.0f s; se reconecta",
+                         self._espera_bienvenida)
+        return None
+
+    def _saludo(self, bienvenida: dict) -> None:
+        """La bienvenida: quién es esta PC para el sitio, la hora del sitio y las versiones que ya tiene publicadas."""
+        hora = bienvenida.get("hora")
+        if isinstance(hora, (int, float)) and not isinstance(hora, bool) and math.isfinite(hora):
+            self.desfase_reloj = hora - time.time()
+        usuario, publica = bienvenida.get("usuario"), bienvenida.get("publica")
         with self._lock:
-            claves = self._claves
-        if claves is not None:
-            self._mandar(ws, {"tipo": "claves", "claves": claves})
+            if isinstance(usuario, str):
+                self._usuario = usuario
+            if isinstance(publica, bool):
+                self._publica = publica
+        cadena, agendas = bienvenida.get("cadena"), bienvenida.get("agendas")
+        self._sitio_cadena = cadena if isinstance(cadena, str) else None
+        self._sitio_agendas = ({k: v for k, v in agendas.items() if isinstance(k, str) and isinstance(v, str)}
+                               if isinstance(agendas, dict) else {})
+
+    # --- publicación ---
+
+    def _publicar(self, ws) -> bool:
+        """Manda la cadena y las agendas que el sitio no tiene. True si mandó una cadena nueva. Una PC que no publica
+        no manda nada."""
+        with self._lock:
+            publica = self._publica
+        if not publica:
+            return False
+        estaciones = self._radio.estaciones()
+        cadena = self._cadena(estaciones)
+        nueva = False
+        if cadena["version"] != self._sitio_cadena:
+            texto = json.dumps({"tipo": "cadena", **cadena}, ensure_ascii=False)
+            peso = len(texto.encode("utf-8"))
+            if peso >= MAX_MENSAJE:
+                if self._cadena_pesada != cadena["version"]:
+                    self._cadena_pesada = cadena["version"]
+                    _log.error("puente al sitio: la cadena pesa %.1f MB y el sitio acepta hasta %d MB: no se publica "
+                               "(ni las agendas); sacá emisoras o achicá las playlists más largas", peso / 2 ** 20,
+                               MAX_MENSAJE // 2 ** 20)
+                return False                  # sin la cadena en el sitio, las agendas de sus emisoras no valen
+            self._mandar_texto(ws, texto)
+            self._sitio_cadena = cadena["version"]
+            nombres = {e["nombre"] for e in cadena["emisoras"]}
+            self._sitio_agendas = {n: v for n, v in self._sitio_agendas.items() if n in nombres}
+            nueva = True
+            _log.info("puente al sitio: se publicó la cadena (%d emisoras)", len(nombres))
+        for nombre, agenda in publicacion.agendas(estaciones).items():
+            if self._sitio_agendas.get(nombre) != agenda["version"]:
+                self._mandar(ws, {"tipo": "agenda", "emisora": nombre, **agenda})
+                self._sitio_agendas[nombre] = agenda["version"]
+        return nueva
+
+    def _cadena(self, estaciones) -> dict:
+        """La cadena de estas estaciones; la anterior si nada de lo que la define cambió (armarla y su versión cuestan
+        con playlists largas, y se revisa seguido). Las tuplas de temas se comparan primero por identidad."""
+        clave = tuple((e.nombre, e.pistas, (dj := self._dj_de(e.nombre)).voz, dj.idioma) for e in estaciones
+                      if e.fuente == "spotify")
+        if self._cadena_cache is None or self._cadena_cache[0] != clave:
+            self._cadena_cache = (clave, publicacion.cadena(estaciones, self._dj_de))
+        return self._cadena_cache[1]
 
     def _mandar(self, ws, mensaje: dict) -> None:
+        self._mandar_texto(ws, json.dumps(mensaje, ensure_ascii=False))
+
+    def _mandar_texto(self, ws, texto: str) -> None:
         with self._envio:
-            ws.send(json.dumps(mensaje, ensure_ascii=False))
+            ws.send(texto)
             self._ultimo_envio = self._reloj()
 
-    def _recibir(self, ws, crudo) -> None:
+    def _leer(self, crudo) -> dict | None:
         if isinstance(crudo, bytes):
-            _log.warning("puente a la nube: el relay mandó datos binarios por el control; se ignoran")
-            return
+            _log.warning("puente al sitio: el sitio mandó datos binarios por el control; se ignoran")
+            return None
         try:
             mensaje = json.loads(crudo)
-            tipo = mensaje["tipo"]
+            mensaje["tipo"]
         except (ValueError, TypeError, KeyError):
-            _log.warning("puente a la nube: mensaje del relay que no se entiende; se ignora")
-            return
+            _log.warning("puente al sitio: mensaje del sitio que no se entiende; se ignora")
+            return None
+        return mensaje
+
+    def _atender(self, ws, mensaje: dict) -> None:
+        tipo = mensaje["tipo"]
         if tipo in ("sintonizar", "siguiente", "anterior"):
             self._ordenes.put((ws, mensaje))
         elif tipo == "pedir_icono":
@@ -316,18 +428,18 @@ class PuenteNube:
         elif tipo == "demanda":
             self._demanda(mensaje)
         else:
-            _log.warning("puente a la nube: tipo de mensaje desconocido %r; se ignora", str(tipo)[:40])
+            _log.warning("puente al sitio: tipo de mensaje desconocido %r; se ignora", str(tipo)[:40])
 
     # --- audio ---
 
     def _demanda(self, mensaje: dict) -> None:
         calidades = mensaje.get("calidades")
         if not isinstance(calidades, list):
-            _log.warning("puente a la nube: demanda sin lista de calidades; se ignora")
+            _log.warning("puente al sitio: demanda sin lista de calidades; se ignora")
             return
         validas = {c for c in calidades if isinstance(c, int) and not isinstance(c, bool) and c in CALIDADES}
         if len(validas) != len(calidades):
-            _log.warning("puente a la nube: calidades que no se ofrecen en la demanda %s; se ignoran",
+            _log.warning("puente al sitio: calidades que no se ofrecen en la demanda %s; se ignoran",
                          str(calidades)[:80])
         self._pedir_calidades(validas)
 
@@ -347,7 +459,7 @@ class PuenteNube:
                     break
                 audio = self._audios[kbps] = _Audio()
                 audio.hilo = threading.Thread(target=self._bucle_audio, args=(kbps, audio), daemon=True,
-                                              name=f"nube-audio-{kbps}")
+                                              name=f"sitio-audio-{kbps}")
                 audio.hilo.start()
         for audio in paradas:
             _cortar_socket(audio.ws)           # sin close() acá: con el envío trabado colgaría a quien llama
@@ -360,7 +472,7 @@ class PuenteNube:
         with self._lock:
             caido = self._control_caido_desde
         if caido is not None and self._reloj() - caido > self._gracia_control:
-            _log.info("puente a la nube: sin control hace más de %.0f s, se deja de subir %d kbps",
+            _log.info("puente al sitio: sin control hace más de %.0f s, se deja de subir %d kbps",
                       self._gracia_control, kbps)
             with self._lock:
                 if self._audios.get(kbps) is audio:
@@ -375,12 +487,12 @@ class PuenteNube:
             try:
                 ws = self._abrir(f"/casa/audio?calidad={kbps}")
             except (_Rechazado, OSError, TimeoutError, InvalidHandshake, WebSocketException) as e:
-                _log.debug("puente a la nube: no se pudo abrir el audio de %d kbps (%s)", kbps, e)
+                _log.debug("puente al sitio: no se pudo abrir el audio de %d kbps (%s)", kbps, e)
                 audio.parar.wait(espera.siguiente())
                 continue
             try:
                 ws.socket.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, _BUFFER_ENVIO_BYTES)
-                # un relay que deja de leer traba el envío (y con él el ping): pasado este plazo falla y se reabre
+                # un sitio que deja de leer traba el envío (y con él el ping): pasado este plazo falla y se reabre
                 segundos = max(self._timeout_envio, 0.001)
                 ws.socket.setsockopt(socket.SOL_SOCKET, socket.SO_SNDTIMEO,
                                      struct.pack("ll", int(segundos), int(segundos % 1 * 1_000_000)))
@@ -395,10 +507,10 @@ class PuenteNube:
                 self._subir_audio(kbps, audio, ws)
                 espera.reiniciar()
             except (CodificadorNoDisponible, SinCapacidad) as e:
-                _log.warning("puente a la nube: no se puede codificar a %d kbps: %s", kbps, e)
+                _log.warning("puente al sitio: no se puede codificar a %d kbps: %s", kbps, e)
                 audio.parar.wait(espera.siguiente())
             except Exception:
-                _log.exception("puente a la nube: error inesperado en el audio de %d kbps; se reintenta", kbps)
+                _log.exception("puente al sitio: error inesperado en el audio de %d kbps; se reintenta", kbps)
                 audio.parar.wait(espera.siguiente())
             finally:
                 with self._lock:
@@ -439,7 +551,7 @@ class PuenteNube:
             try:
                 self._mandar(ws, {"tipo": "resultado", "id": mensaje.get("id"), **respuesta})
             except (ConnectionClosed, OSError):
-                pass                      # se cortó el control: el relay no espera más este resultado
+                pass                      # se cortó el control: el sitio no espera más este resultado
 
     def _ejecutar(self, mensaje: dict) -> dict | None:
         tipo = mensaje["tipo"]
@@ -458,7 +570,7 @@ class PuenteNube:
         except SinEstaciones:
             return {"ok": False, "error": "no hay estaciones"}
         except Exception:
-            _log.exception("puente a la nube: error al ejecutar %r", tipo)
+            _log.exception("puente al sitio: error al ejecutar %r", tipo)
             return {"ok": False, "error": "error interno"}
         return {"ok": True}
 
@@ -471,15 +583,15 @@ class PuenteNube:
             self._subir_logo(nombre)
 
     def _subir_logo(self, nombre) -> None:
-        """Solo logos del mapa de la propia radio, por nombre: el relay nunca elige una ruta de esta PC."""
+        """Solo logos del mapa de la propia radio, por nombre: el sitio nunca elige una ruta de esta PC."""
         ruta = (self._radio.estado().get("iconos") or {}).get(nombre) if isinstance(nombre, str) else None
         version = version_logo(Path(ruta)) if ruta else None
         if version is None:
-            _log.warning("puente a la nube: el relay pidió un logo que no hay (%r)", str(nombre)[:60])
+            _log.warning("puente al sitio: el sitio pidió un logo que no hay (%r)", str(nombre)[:60])
             return
         try:
             datos = Path(ruta).read_bytes()
-            self._subir(url_icono(self._url, nombre, version), self._token(), datos,
+            self._subir(url_icono(self._sitio, nombre, version), self._token(), datos,
                         TIPOS_IMAGEN[Path(ruta).suffix.lower()])
         except Exception as e:
-            _log.warning("puente a la nube: no se pudo subir el logo de %r: %s", nombre, e)
+            _log.warning("puente al sitio: no se pudo subir el logo de %r: %s", nombre, e)

@@ -13,7 +13,9 @@ from websockets.datastructures import Headers
 from websockets.http11 import Response
 from websockets.sync.server import serve
 
-from cassette_fm.puente_nube import CALIDADES, PROTOCOLO, Espera, PuenteNube, mensaje_estado
+from cassette_fm.biblioteca import Estacion
+from cassette_fm.config import ConfigDJ
+from cassette_fm.puente_sitio import CALIDADES, PROTOCOLO, Espera, PuenteSitio, mensaje_estado
 from cassette_fm.radio import SinEstaciones
 
 CLAVE = "clave-secreta-de-prueba"
@@ -29,11 +31,14 @@ def esperar(condicion, timeout=3.0):
 
 
 class RelayFalso:
-    """El lado relay del protocolo, en 127.0.0.1: guarda lo que llega por cada conexión y puede mandar, cortar y
-    rechazar con 401."""
+    """El lado sitio del protocolo 2, en 127.0.0.1: contesta el `hola` con una `bienvenida`, guarda lo que llega por
+    cada conexión y puede mandar, cortar y rechazar con 401."""
 
     def __init__(self, buffer_recepcion: int | None = None):
         self.rechazar = False
+        self.saludar = True                 # contesta el hola con la bienvenida
+        self.bienvenida = {"tipo": "bienvenida", "usuario": "ana", "publica": False, "hora": None, "cadena": None,
+                           "agendas": {}}
         self.audio_mudo = False            # acepta el audio y no lo lee nunca (relay colgado)
         self._fin = threading.Event()
         self.intentos = 0
@@ -47,6 +52,7 @@ class RelayFalso:
                                close_timeout=1)
         self.puerto = self._servidor.socket.getsockname()[1]
         self.url = f"ws://127.0.0.1:{self.puerto}"
+        self.sitio = f"http://127.0.0.1:{self.puerto}"
         threading.Thread(target=self._servidor.serve_forever, daemon=True).start()
 
     def _pedido(self, conexion, pedido):
@@ -65,6 +71,8 @@ class RelayFalso:
         try:
             for m in ws:
                 (c.binarios if isinstance(m, bytes) else c.mensajes).put(m)
+                if self.saludar and isinstance(m, str) and '"hola"' in m:
+                    ws.send(json.dumps({**self.bienvenida, "hora": self.bienvenida["hora"] or time.time()}))
         except Exception:
             pass
         c.abierta = False
@@ -109,7 +117,7 @@ class RadioFalsa:
         return dict(self.datos)
 
     def estaciones(self):
-        return [SimpleNamespace(nombre=n) for n in self._estaciones]
+        return [Estacion(n, ()) for n in self._estaciones]
 
     def escuchar_cambios(self, funcion):
         self._interesados.append(funcion)
@@ -151,8 +159,9 @@ def armar(relay, caplog):
 
     def crear(radio=None, **kw):
         kw.setdefault("espera", EsperaCorta())
-        p = PuenteNube(radio or RadioFalsa(), kw.pop("difusores", None), kw.pop("url", relay.url),
-                       kw.pop("token", lambda: CLAVE), **kw)
+        p = PuenteSitio(radio or RadioFalsa(), kw.pop("difusores", None), kw.pop("sitio", relay.sitio),
+                        kw.pop("token", lambda: CLAVE), kw.pop("publica", False), kw.pop("dj_de", lambda n: ConfigDJ()),
+                        **kw)
         creados.append(p)
         p.iniciar()
         return p
@@ -168,7 +177,7 @@ def test_al_conectar_manda_hola_y_estado(relay, armar):
     c = relay.control()
     assert c.headers["Authorization"] == f"Bearer {CLAVE}"
     hola = relay.recibir(c)
-    assert hola == {"tipo": "hola", "protocolo": PROTOCOLO, "calidades": list(CALIDADES)} and PROTOCOLO == 1
+    assert hola == {"tipo": "hola", "protocolo": PROTOCOLO, "calidades": list(CALIDADES)} and PROTOCOLO == 2
     assert CALIDADES == (32, 64, 96, 160)             # 32: ahorro de datos (mono a 22,05 kHz)
     estado = relay.recibir(c)
     assert estado["tipo"] == "estado" and estado["seq"] == 1 and estado["estacion"] == "A"
@@ -181,14 +190,22 @@ def test_estado_sin_volumen_ni_rutas(relay, armar, tmp_path):
     radio.datos["iconos"] = {"A": str(logo), "B": str(tmp_path / "no-existe.png")}
     armar(radio)
     estado = relay.recibir_tipo(relay.control(), "estado")
-    assert "volumen" not in estado and "monitor_local" not in estado
+    assert "volumen" not in estado and "monitor_local" not in estado and "oyentes_red" not in estado
     assert set(estado["iconos"]) == {"A"} and str(tmp_path) not in json.dumps(estado)
 
 
-def test_mensaje_estado_tiene_los_campos_del_status_de_la_lan():
-    m = mensaje_estado(RadioFalsa().estado(), 7)
-    assert set(m) == {"tipo", "seq", "encendida", "estacion", "pista", "estaciones", "fuente", "segundo", "iconos"}
-    assert m["seq"] == 7
+def test_mensaje_estado_tiene_los_campos_del_status_de_la_lan_con_oyentes():
+    m = mensaje_estado(RadioFalsa().estado() | {"oyentes": 2, "oyentes_red": 1}, 7)
+    assert set(m) == {"tipo", "seq", "encendida", "estacion", "pista", "estaciones", "fuente", "segundo", "oyentes",
+                      "iconos"}
+    assert m["seq"] == 7 and m["oyentes"] == 2
+
+
+def test_estado_lleva_los_oyentes(relay, armar):
+    radio = RadioFalsa()
+    radio.datos["oyentes"] = 3                       # el sitio elige el receptor por esto
+    armar(radio)
+    assert relay.recibir_tipo(relay.control(), "estado")["oyentes"] == 3
 
 
 def test_rafaga_de_cambios_manda_el_ultimo_sin_inundar(relay, armar):
@@ -210,7 +227,7 @@ def test_rafaga_de_cambios_manda_el_ultimo_sin_inundar(relay, armar):
     assert [m["seq"] for m in recibidos] == list(range(2, 2 + len(recibidos)))
 
 
-def test_sintonizar_desde_la_nube(relay, armar):
+def test_sintonizar_desde_el_sitio(relay, armar):
     radio = RadioFalsa()
     armar(radio)
     c = relay.control()
@@ -278,7 +295,7 @@ def test_reconecta_si_el_relay_corta(relay, armar):
     primera.ws.close()
     assert esperar(lambda: len([x for x in relay.conexiones if x.ruta == "/casa/control"]) == 2)
     segunda = relay.control()
-    assert relay.recibir(segunda)["tipo"] == "hola" and relay.recibir(segunda)["seq"] == 1
+    assert relay.recibir(segunda)["tipo"] == "hola" and relay.recibir_tipo(segunda, "estado")["seq"] == 1
     assert esperar(lambda: p.info()["conectado"])
 
 
@@ -290,7 +307,7 @@ class RelayMudo:
         self._s = socket.socket()
         self._s.bind(("127.0.0.1", 0))
         self._s.listen()
-        self.url = f"ws://127.0.0.1:{self._s.getsockname()[1]}"
+        self.sitio = f"http://127.0.0.1:{self._s.getsockname()[1]}"
         self._abiertos = []
         threading.Thread(target=self._aceptar, daemon=True).start()
 
@@ -319,7 +336,7 @@ class RelayMudo:
 def test_ping_sin_respuesta_reconecta(armar):
     mudo = RelayMudo()
     try:
-        armar(url=mudo.url, ping_segundos=0.2)
+        armar(sitio=mudo.sitio, ping_segundos=0.2)
         assert esperar(lambda: mudo.conexiones >= 2, 4)
     finally:
         mudo.cerrar()
@@ -330,11 +347,13 @@ def test_401_no_reintenta_en_bucle(relay, armar, caplog):
     p = armar(espera_401=60)
     assert esperar(lambda: p.info()["error"] is not None)
     time.sleep(0.5)
-    assert relay.intentos == 1 and "clave" in p.info()["error"] and not p.info()["conectado"]
-    assert "clave" in caplog.text
+    error = p.info()["error"]
+    assert relay.intentos == 1 and not p.info()["conectado"]
+    assert error == "el sitio no reconoce esta PC: registrala con `cassette registrar`"
+    assert error in caplog.text
 
 
-def test_reconectar_usa_la_clave_nueva(relay, armar):
+def test_reconectar_usa_el_token_vigente(relay, armar):
     claves = [CLAVE]
     p = armar(token=lambda: claves[-1])
     relay.recibir_tipo(relay.control(), "estado")
@@ -346,11 +365,11 @@ def test_reconectar_usa_la_clave_nueva(relay, armar):
 
 def test_cerrar_termina_los_hilos(relay):
     antes = set(threading.enumerate())
-    p = PuenteNube(RadioFalsa(), None, relay.url, lambda: CLAVE, espera=EsperaCorta())
+    p = PuenteSitio(RadioFalsa(), None, relay.sitio, lambda: CLAVE, False, lambda n: ConfigDJ(), espera=EsperaCorta())
     p.iniciar()
     relay.recibir_tipo(relay.control(), "estado")
     p.cerrar()
-    assert esperar(lambda: not [t for t in set(threading.enumerate()) - antes if t.name.startswith("nube")])
+    assert esperar(lambda: not [t for t in set(threading.enumerate()) - antes if t.name.startswith("sitio")])
     assert esperar(lambda: not relay.control().abierta)
 
 
@@ -483,7 +502,7 @@ def test_demanda_al_reconectar_corrige(relay, armar, gst):
     assert esperar(lambda: not _audios(relay, 96)[0].abierta)
 
 
-def test_reconectar_corta_y_reabre_audio_con_la_clave_nueva(relay, armar, gst):
+def test_reconectar_corta_y_reabre_audio_con_el_token_vigente(relay, armar, gst):
     claves = [CLAVE]
     p = armar(difusores=gst.registro(), token=lambda: claves[-1])
     _pedir(relay, [96])
@@ -494,7 +513,7 @@ def test_reconectar_corta_y_reabre_audio_con_la_clave_nueva(relay, armar, gst):
     assert _audios(relay, 96)[-1].headers["Authorization"] == "Bearer otra"
 
 
-def test_nube_160_y_lan_comparten_codificador(relay, armar, gst):
+def test_sitio_160_y_lan_comparten_codificador(relay, armar, gst):
     registro = gst.registro()
     oyente_lan = registro.de(160).suscribir()
     armar(difusores=registro)
@@ -509,13 +528,13 @@ def test_nube_160_y_lan_comparten_codificador(relay, armar, gst):
 
 # --- logos ---
 
-from cassette_fm.puente_nube import url_icono  # noqa: E402
+from cassette_fm.puente_sitio import url_icono  # noqa: E402
 
 
 def test_url_icono():
-    assert url_icono("wss://relay.x.com", "Más Gasolina F.M.", "abc") == \
-        "https://relay.x.com/casa/icono/M%C3%A1s%20Gasolina%20F.M.?v=abc"
-    assert url_icono("ws://127.0.0.1:9000", "a/b?c", "v1") == "http://127.0.0.1:9000/casa/icono/a%2Fb%3Fc?v=v1"
+    assert url_icono("https://radio.x.com", "Más Gasolina F.M.", "abc") == \
+        "https://radio.x.com/casa/icono/M%C3%A1s%20Gasolina%20F.M.?v=abc"
+    assert url_icono("http://127.0.0.1:9000", "a/b?c", "v1") == "http://127.0.0.1:9000/casa/icono/a%2Fb%3Fc?v=v1"
 
 
 class Subidor:
@@ -544,7 +563,7 @@ def test_pedir_icono_sube_el_logo(relay, armar, tmp_path):
     version = relay.recibir_tipo(c, "estado")["iconos"]["Más Gasolina F.M."]
     relay.mandar(c, {"tipo": "pedir_icono", "estacion": "Más Gasolina F.M."})
     assert esperar(lambda: subidor.subidas)
-    assert subidor.subidas == [(url_icono(relay.url, "Más Gasolina F.M.", version), CLAVE, b"\x89PNG-datos",
+    assert subidor.subidas == [(url_icono(relay.sitio, "Más Gasolina F.M.", version), CLAVE, b"\x89PNG-datos",
                                 "image/png")]
 
 
@@ -569,7 +588,7 @@ def test_logo_que_falla_al_subir_no_corta_el_control(relay, armar, tmp_path, cap
 
 def test_subir_icono_hace_un_put_con_la_clave(tmp_path):
     from http.server import BaseHTTPRequestHandler, HTTPServer
-    from cassette_fm.puente_nube import subir_icono
+    from cassette_fm.puente_sitio import subir_icono
     recibido = {}
 
     class H(BaseHTTPRequestHandler):
@@ -614,7 +633,7 @@ def _trabada(p):
     import sys
     import traceback
     for hilo in threading.enumerate():
-        if hilo.name.startswith("nube-audio") and hilo.ident in sys._current_frames():
+        if hilo.name.startswith("sitio-audio") and hilo.ident in sys._current_frames():
             if any("sendall" in linea for linea in traceback.format_stack(sys._current_frames()[hilo.ident])):
                 return True
     return False
@@ -622,8 +641,8 @@ def _trabada(p):
 
 def test_subida_trabada_no_traba_las_ordenes_ni_el_cierre(relay_mudo, gst, caplog):
     relay = relay_mudo
-    p = PuenteNube(RadioFalsa(), gst.registro(), relay.url, lambda: CLAVE, espera=EsperaCorta(),
-                   timeout_envio_audio=30)
+    p = PuenteSitio(RadioFalsa(), gst.registro(), relay.sitio, lambda: CLAVE, False, lambda n: ConfigDJ(),
+                    espera=EsperaCorta(), timeout_envio_audio=30)
     p.iniciar()
     c = _pedir(relay, [96])
     assert esperar(lambda: _audios(relay, 96) and gst.de(96))
@@ -644,8 +663,8 @@ def test_subida_trabada_no_traba_las_ordenes_ni_el_cierre(relay_mudo, gst, caplo
 
 def test_subida_trabada_se_detecta_y_se_reabre(relay_mudo, gst):
     relay = relay_mudo
-    p = PuenteNube(RadioFalsa(), gst.registro(), relay.url, lambda: CLAVE, espera=EsperaCorta(),
-                   timeout_envio_audio=0.5)
+    p = PuenteSitio(RadioFalsa(), gst.registro(), relay.sitio, lambda: CLAVE, False, lambda n: ConfigDJ(),
+                    espera=EsperaCorta(), timeout_envio_audio=0.5)
     p.iniciar()
     _pedir(relay, [96])
     assert esperar(lambda: _audios(relay, 96) and gst.de(96))
@@ -679,7 +698,7 @@ def test_info_trae_el_error_y_cuanto_hace_que_esta_conectado(relay, armar):
     relay.rechazar = True
     p = armar(espera_401=0.2)
     assert esperar(lambda: p.info()["error"] is not None)
-    assert p.info()["conectado_hace"] is None and "clave" in p.info()["error"]
+    assert p.info()["conectado_hace"] is None and "no reconoce esta PC" in p.info()["error"]
     relay.rechazar = False
     assert esperar(lambda: p.info()["conectado"])
     assert p.info()["error"] is None and p.info()["conectado_hace"] >= 0
@@ -740,80 +759,115 @@ def test_sin_latido_mientras_hay_otros_mensajes(relay, armar):
     assert "estado" in tipos and "latido" not in tipos
 
 
-# --- claves del relay ---
+def test_subir_icono_no_sigue_redirecciones(tmp_path):
+    """El PUT lleva el token de la PC: una redirección no se sigue (llevaría el `Authorization` a otro lado)."""
+    import urllib.error
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from cassette_fm.puente_sitio import subir_icono
+    destino = {"pedidos": 0}
 
-LISTA = [{"id": "abcd1234", "permiso": "escucha", "huella": "a" * 64}]
-LISTA2 = [{"id": "abcd1234", "permiso": "escucha", "huella": "a" * 64},
-          {"id": "0f0f0f0f", "permiso": "completa", "huella": "b" * 64}]
+    class Destino(BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
 
+        def do_PUT(self):
+            destino["pedidos"] += 1
+            self.send_response(204)
+            self.end_headers()
 
-def test_claves_salen_despues_del_hola(relay, armar):
-    p = armar()
-    relay.recibir_tipo(relay.control(), "estado")
-    p.poner_claves(LISTA)
-    p.reconectar()
-    assert esperar(lambda: len([x for x in relay.conexiones if x.ruta == "/casa/control"]) >= 2)
-    c = relay.control()
-    assert relay.recibir(c)["tipo"] == "hola"
-    assert relay.recibir(c) == {"tipo": "claves", "claves": LISTA}
+    otro = HTTPServer(("127.0.0.1", 0), Destino)
+    threading.Thread(target=otro.serve_forever, daemon=True).start()
 
+    class Redirige(BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
 
-def test_claves_puestas_antes_de_conectar(relay, armar):
-    p = armar()
-    relay.recibir_tipo(relay.control(), "estado")
-    from cassette_fm.puente_nube import PuenteNube
-    nuevo = PuenteNube(RadioFalsa(), None, relay.url, lambda: CLAVE, espera=EsperaCorta())
-    nuevo.poner_claves(LISTA)
-    nuevo.iniciar()
+        def do_PUT(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(307)
+            self.send_header("Location", f"http://127.0.0.1:{otro.server_port}/robar")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    srv = HTTPServer(("127.0.0.1", 0), Redirige)
+    threading.Thread(target=srv.handle_request, daemon=True).start()
     try:
-        assert esperar(lambda: len([x for x in relay.conexiones if x.ruta == "/casa/control"]) >= 2)
-        c = relay.control()
-        assert relay.recibir(c)["tipo"] == "hola"
-        assert relay.recibir(c) == {"tipo": "claves", "claves": LISTA}
+        with pytest.raises(urllib.error.HTTPError):
+            subir_icono(f"http://127.0.0.1:{srv.server_port}/casa/icono/A?v=1", CLAVE, b"img", "image/png")
+        assert destino["pedidos"] == 0
     finally:
-        nuevo.cerrar()
+        srv.server_close()
+        otro.shutdown()
+        otro.server_close()
 
 
-def test_sin_poner_claves_no_manda_nada(relay, armar):
+# --- protocolo 2: bienvenida y publicación ---
+
+def test_bienvenida_trae_usuario_publica_y_desfase(relay, armar):
+    relay.bienvenida.update(usuario="caro", publica=False, hora=time.time() + 100.0)
+    p = armar(usuario="local")
+    assert p.info()["usuario"] == "local" and p.info()["publica"] is False      # antes de conectar, lo de la cuenta
+    relay.recibir_tipo(relay.control(), "estado")
+    assert esperar(lambda: p.info()["usuario"] == "caro")
+    assert p.info()["publica"] is False and 99.0 < p.desfase_reloj < 101.0
+
+
+def test_estado_sale_despues_de_la_bienvenida(relay, armar):
     armar()
     c = relay.control()
-    assert relay.recibir(c)["tipo"] == "hola"
-    assert relay.recibir(c)["tipo"] == "estado"
-    time.sleep(0.3)
-    assert all(m["tipo"] != "claves" for m in _pendientes(c))
+    assert [relay.recibir(c)["tipo"], relay.recibir(c)["tipo"]] == ["hola", "estado"]
 
 
-def _pendientes(c):
+def test_sin_bienvenida_se_reconecta(relay, armar, caplog):
+    relay.saludar = False
+    armar(espera_bienvenida=0.3)
+    assert esperar(lambda: len([x for x in relay.conexiones if x.ruta == "/casa/control"]) >= 2)
+    primera = relay.control(0)
+    assert relay.recibir(primera)["tipo"] == "hola" and primera.mensajes.empty()     # sin bienvenida, nada más
+    assert "bienvenida" in caplog.text
+
+
+def _tipos_pendientes(c):
     salida = []
     while not c.mensajes.empty():
-        salida.append(json.loads(c.mensajes.get()))
+        salida.append(json.loads(c.mensajes.get())["tipo"])
     return salida
 
 
-def test_cambio_de_claves_se_manda_sin_reconectar(relay, armar):
-    p = armar()
+def _pesada(nombre, cantidad=10_000):
+    """Una emisora de Spotify con temas de textos largos: dos de estas pasan los 16 MB."""
+    from cassette_fm.biblioteca import Pista
+    return Estacion(nombre, tuple(Pista(ruta=None, duracion=200.0, titulo=f"{i}" + "t" * 290, fuente="spotify",
+                                        artista="a" * 300, cancion="c" * 300, album="d" * 300, isrc="X" * 12,
+                                        uri=f"spotify:track:{i:022d}") for i in range(cantidad)), fuente="spotify")
+
+
+def test_cadena_de_mas_de_16_mb_no_se_manda_y_el_resto_sigue(relay, armar, caplog):
+    caplog.set_level(logging.DEBUG, logger="cassette_fm")
+    relay.bienvenida["publica"] = True
+    radio = RadioFalsa()
+    pesadas = [_pesada("Uno"), _pesada("Dos")]
+    radio.estaciones = lambda: pesadas
+    armar(radio, publica=True, intervalo_publicacion=0.1)
     c = relay.control()
-    relay.recibir_tipo(c, "estado")
-    p.poner_claves(LISTA2)
-    assert relay.recibir_tipo(c, "claves") == {"tipo": "claves", "claves": LISTA2}
-    assert len([x for x in relay.conexiones if x.ruta == "/casa/control"]) == 1
+    tipos = []
+    while "estado" not in tipos:
+        tipos.append(relay.recibir(c, 10)["tipo"])
+    relay.mandar(c, {"tipo": "siguiente", "id": "sigue"})
+    while "resultado" not in tipos:
+        tipos.append(relay.recibir(c)["tipo"])
+    time.sleep(0.5)                                     # varias revisiones de la publicación
+    tipos += _tipos_pendientes(c)
+    assert "cadena" not in tipos and "agenda" not in tipos    # sin la cadena en el sitio, sus agendas no valen
+    assert caplog.text.count("y el sitio acepta hasta 16 MB") == 1
+    assert "la cadena pesa 2" in caplog.text
 
 
-def test_claves_se_reenvian_al_reconectar(relay, armar):
-    p = armar()
-    p.poner_claves(LISTA)
-    c1 = relay.control()
-    relay.recibir_tipo(c1, "claves")
-    c1.ws.close()
-    assert esperar(lambda: len([x for x in relay.conexiones if x.ruta == "/casa/control"]) >= 2)
-    c2 = relay.control()
-    assert relay.recibir(c2)["tipo"] == "hola"
-    assert relay.recibir(c2) == {"tipo": "claves", "claves": LISTA}
-
-
-def test_poner_claves_vacia_se_manda(relay, armar):
-    p = armar()
-    c = relay.control()
-    relay.recibir_tipo(c, "estado")
-    p.poner_claves([])
-    assert relay.recibir_tipo(c, "claves") == {"tipo": "claves", "claves": []}
+def test_pc_que_el_sitio_dice_que_publica_publica(relay, armar):
+    """Manda lo que dice la bienvenida: el sitio puede haber pasado la publicación a esta PC."""
+    from cassette_fm.biblioteca import Pista
+    relay.bienvenida["publica"] = True
+    radio = RadioFalsa()
+    tema = Pista(ruta=None, duracion=100.0, titulo="T", fuente="spotify", uri="spotify:track:" + "a" * 22)
+    radio.estaciones = lambda: [Estacion("Rock", (tema,), fuente="spotify")]
+    p = armar(radio, publica=False)
+    cadena = relay.recibir_tipo(relay.control(), "cadena")
+    assert [e["nombre"] for e in cadena["emisoras"]] == ["Rock"] and p.info()["publica"] is True

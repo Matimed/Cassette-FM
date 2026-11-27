@@ -958,3 +958,122 @@ def test_los_difusores_despiertan_a_la_radio_y_su_conteo_llega_a_oyentes_red(tmp
     finally:
         parar.set()
         hilo.join(3)
+
+
+# --- puente al sitio central ---
+
+class PuenteFalso:
+    creados = []
+
+    def __init__(self, radio, difusores, sitio, token, publica, dj_de, usuario=None):
+        self.radio, self.difusores, self.sitio, self.token = radio, difusores, sitio, token
+        self.publica, self.dj_de, self.usuario = publica, dj_de, usuario
+        self.iniciado = self.cerrado = False
+        PuenteFalso.creados.append(self)
+
+    def iniciar(self): self.iniciado = True
+    def cerrar(self): self.cerrado = True
+
+    def info(self):
+        return {"conectado": True, "conectado_hace": 12.0, "error": None, "subiendo": [96], "usuario": "ana",
+                "publica": True, "otra": "cosa"}
+
+
+def _con_cuenta(rutas, publica=True):
+    from cassette_fm import cuenta
+    cuenta._guardar(rutas, cuenta.CuentaLocal(sitio="https://radio.ejemplo.com", usuario="ana", pc=3, publica=publica),
+                    "token-de-la-pc")
+
+
+def _dj_de(nombre):
+    from cassette_fm.config import ConfigDJ
+    return ConfigDJ()
+
+
+def test_sin_cuenta_no_hay_puente(tmp_path):
+    PuenteFalso.creados.clear()
+    antes = set(threading.enumerate())
+    assert servicio.iniciar_sitio(Config(bus_audio=True), _rutas_lan(tmp_path), RadioDeLan(), object(), object(),
+                                  _dj_de, crear_puente=PuenteFalso) is None
+    assert PuenteFalso.creados == [] and set(threading.enumerate()) == antes
+
+
+def test_con_cuenta_arranca_el_puente_y_cierra(tmp_path):
+    PuenteFalso.creados.clear()
+    rutas, radio, difusores = _rutas_lan(tmp_path), RadioDeLan(), object()
+    _con_cuenta(rutas, publica=False)
+    cerrar, info = servicio.iniciar_sitio(Config(bus_audio=True), rutas, radio, object(), difusores, _dj_de,
+                                          crear_puente=PuenteFalso)
+    p = PuenteFalso.creados[0]
+    assert p.iniciado and p.radio is radio and p.difusores is difusores and p.dj_de is _dj_de
+    assert (p.sitio, p.token(), p.publica, p.usuario) == ("https://radio.ejemplo.com", "token-de-la-pc", False, "ana")
+    assert info() == {"conectado": True, "conectado_hace": 12.0, "error": None, "subiendo": [96], "usuario": "ana",
+                      "publica": True}
+    cerrar()
+    assert p.cerrado
+
+
+def test_cuenta_sin_bus_no_arranca(tmp_path, caplog):
+    PuenteFalso.creados.clear()
+    rutas = _rutas_lan(tmp_path)
+    _con_cuenta(rutas)
+    assert servicio.iniciar_sitio(Config(), rutas, RadioDeLan(), None, None, _dj_de, crear_puente=PuenteFalso) is None
+    assert PuenteFalso.creados == [] and "bus_audio" in caplog.text
+
+
+def test_cuenta_rota_no_arranca_y_lo_dice(tmp_path, caplog):
+    PuenteFalso.creados.clear()
+    rutas = _rutas_lan(tmp_path)
+    _con_cuenta(rutas)
+    rutas.cuenta.write_text("{roto")
+    assert servicio.iniciar_sitio(Config(bus_audio=True), rutas, RadioDeLan(), object(), object(), _dj_de,
+                                  crear_puente=PuenteFalso) is None
+    assert PuenteFalso.creados == [] and "cassette registrar" in caplog.text
+    assert "token-de-la-pc" not in caplog.text
+
+
+def _servir_con_musica(tmp_path, dir_corto, crear_mp3):
+    musica = tmp_path / "musica"
+    crear_mp3(musica / "A" / "a.mp3", 30, titulo="Tema A")
+    rutas = Rutas(config=tmp_path / "config.toml", estado=tmp_path / "st" / "estado.json",
+                  cache=tmp_path / "cache" / "d.json", runtime=dir_corto)
+    puerto, parar = puerto_libre(), threading.Event()
+    hilo = threading.Thread(target=servir, kwargs=dict(
+        config=Config(raiz_musica=musica, puerto=puerto, avisos=False), rutas=rutas, parar=parar,
+        extra_args_mpv=["--ao=null"]), daemon=True)
+    hilo.start()
+    return puerto, parar, hilo
+
+
+def test_estado_del_servicio_trae_el_sitio(tmp_path, dir_corto, crear_mp3, monkeypatch):
+    llamadas, cerrados = [], []
+    info = {"conectado": False, "conectado_hace": None, "error": "sin red", "subiendo": [], "usuario": "ana",
+            "publica": True}
+
+    def iniciar_sitio(config, rutas, radio, router, difusores, dj_de, crear_puente=None):
+        llamadas.append(dj_de)
+        return (lambda: cerrados.append(1)), (lambda: info)
+
+    monkeypatch.setattr(servicio, "iniciar_sitio", iniciar_sitio)
+    puerto, parar, hilo = _servir_con_musica(tmp_path, dir_corto, crear_mp3)
+    try:
+        assert esperar_servicio(puerto)["sitio"] == info
+        assert callable(llamadas[0])
+    finally:
+        parar.set()
+        hilo.join(3)
+    assert cerrados == [1]
+
+
+def test_si_iniciar_sitio_falla_el_servicio_local_sigue_andando(tmp_path, dir_corto, crear_mp3, monkeypatch):
+    def explota(*a, **k):
+        raise RuntimeError("se rompió el puente")
+
+    monkeypatch.setattr(servicio, "iniciar_sitio", explota)
+    puerto, parar, hilo = _servir_con_musica(tmp_path, dir_corto, crear_mp3)
+    try:
+        estado = esperar_servicio(puerto)
+        assert estado["estaciones"] == ["A"] and "sitio" not in estado
+    finally:
+        parar.set()
+        hilo.join(3)

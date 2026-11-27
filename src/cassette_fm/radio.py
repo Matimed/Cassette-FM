@@ -105,7 +105,7 @@ class Radio:
         self._avisar = avisar
         self._lock = threading.RLock()
         self.encendida = False
-        # cuántas conexiones de audio hay por la red (LAN y nube): lo conecta el servicio a los `Difusores`
+        # cuántas conexiones de audio hay por la red (LAN y sitio central): lo conecta el servicio a los `Difusores`
         self.oyentes_red: Callable[[], int] = lambda: 0
         self.ultima_sintonia = 0.0        # cuándo se eligió emisora por última vez: el vigilante no duerme en esa gracia
         self._probando_otra = False       # una emisora falló y se pasó a otra: si esta también falla, ya no se prueba otra
@@ -114,7 +114,7 @@ class Radio:
         self.ultimo_recurso: Callable[[Estacion, str | None], bool] | None = None
         # avisa cada cambio de emisora, de tema o de prendida/apagada; puede llegar con el lock tomado: no bloquear
         self.al_cambiar: Callable[[], None] | None = None
-        self._interesados: list[Callable[[], None]] = []     # además de al_cambiar (MPRIS): el puente a la nube
+        self._interesados: list[Callable[[], None]] = []     # además de al_cambiar (MPRIS): el puente al sitio central
         reproductor.al_cambiar_pista = self._al_cambiar_pista
         reproductor.al_fallar = self._al_fallar
         reproductor.al_cambiar_agenda = self._al_cambiar_agenda

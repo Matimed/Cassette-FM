@@ -8,10 +8,10 @@ from cassette_fm.api import crear_servidor
 from cassette_fm.audio_router import AudioRouter, AudioRouterError
 from cassette_fm.avisos import Notificador
 from cassette_fm.cliente_dj import ClienteDJ
-from cassette_fm.config import Config, Rutas, cargar_estado, guardar_estado
+from cassette_fm.config import Config, ConfigDJ, Rutas, cargar_estado, guardar_estado
 from cassette_fm.emisoras import Catalogo
 from cassette_fm.intervenciones import RegistroIntervenciones
-from cassette_fm import lan_acceso, recuperacion
+from cassette_fm import cuenta, lan_acceso, recuperacion
 from cassette_fm.lan_server import crear_servidor_lan
 from cassette_fm.lan_stream import FUENTE_ESTATICA, FUENTE_MONITOR, Difusor, Difusores
 from cassette_fm.locutor import Locutor
@@ -132,6 +132,37 @@ def iniciar_lan(config: Config, rutas: Rutas, radio, router, difusores: Difusore
     return cerrar
 
 
+def iniciar_sitio(config: Config, rutas: Rutas, radio, router, difusores, dj_de: Callable[[str], ConfigDJ],
+                  crear_puente=None) -> tuple[Callable[[], None], Callable[[], dict]] | None:
+    """Conecta con el sitio central si esta PC tiene cuenta (`cassette registrar`). Devuelve (cerrar, info), o None si
+    no corresponde (sin cuenta, con la cuenta rota o sin bus de audio). Una cuenta nueva o borrada rige al reiniciar."""
+    try:
+        leida = cuenta.leer(rutas)
+    except cuenta.ErrorCuenta as e:
+        _log.error("la cuenta del sitio central no se puede leer (%s): el puente al sitio no arranca", e)
+        return None
+    if leida is None:
+        return None
+    if router is None or difusores is None:
+        _log.error("el puente al sitio central necesita el bus de audio: no arranca (poné `bus_audio = true`)")
+        return None
+    local, token = leida
+    if crear_puente is None:
+        from cassette_fm.puente_sitio import PuenteSitio
+        crear_puente = PuenteSitio
+    puente = crear_puente(radio, difusores, local.sitio, lambda: token, local.publica, dj_de, usuario=local.usuario)
+    puente.iniciar()
+    _log.info("puente al sitio central %s (cuenta «%s»%s)", local.sitio, local.usuario,
+              ", publica las emisoras" if local.publica else "")
+
+    def info() -> dict:
+        datos = puente.info()
+        return {clave: datos[clave] for clave in ("conectado", "conectado_hace", "error", "subiendo", "usuario",
+                                                   "publica")}
+
+    return puente.cerrar, info
+
+
 def preparar_recuperacion(radio, rutas: Rutas, soloist) -> threading.Thread | None:
     """El último recurso de la radio cuando una emisora no logra sonar (reiniciar el servicio en vez de apagarse) y, si este
     arranque es el de ese reinicio, el hilo que retoma la emisora en cuanto Soloist se conecta."""
@@ -218,8 +249,8 @@ def servir(config: Config, rutas: Rutas, avisar: Callable[[str, str], None] | No
         planificador.iniciar()
         _log.info("planificador del DJ activo (servicio en %s)", config.dj.url)
     difusores = None
-    if router is not None and config.lan.activo:
-        # un codificador por calidad (la LAN lo comparte entre sus oyentes)
+    if router is not None and (config.lan.activo or rutas.cuenta.exists()):
+        # un codificador por calidad, compartido por la LAN y el sitio central
         difusores = Difusores(lambda: FUENTE_MONITOR if radio.encendida else FUENTE_ESTATICA,
                               max_oyentes=config.lan.max_oyentes, al_conectarse=radio.despertar_para_red)
     radio.oyentes_red = difusores.total_oyentes if difusores is not None else (lambda: 0)
@@ -243,15 +274,21 @@ def servir(config: Config, rutas: Rutas, avisar: Callable[[str, str], None] | No
         vigilante = Vigilante(radio, config.segundos_hasta_dormir)
         vigilante.iniciar()
         _log.info("la radio se duerme sola tras %g s sin oyentes", config.segundos_hasta_dormir)
-    servidor = crear_servidor(radio, "127.0.0.1", config.puerto, emisoras=rutas.emisoras)
+    try:
+        sitio = iniciar_sitio(config, rutas, radio, router, difusores, catalogo.configuracion_dj)
+    except Exception:
+        _log.exception("el puente al sitio central no arrancó; la radio local sigue andando")
+        sitio = None
+    servidor = crear_servidor(radio, "127.0.0.1", config.puerto, emisoras=rutas.emisoras,
+                              extra_estado=(lambda: {"sitio": sitio[1]()}) if sitio is not None else None)
     hilo = threading.Thread(target=lambda: servidor.serve_forever(poll_interval=0.05), daemon=True)
     hilo.start()
     _log.info("escuchando en 127.0.0.1:%d", servidor.server_address[1])
     try:
         parar.wait()
     finally:
-        pasos = [cerrar_lan] if cerrar_lan is not None else []
-        if difusores is not None:               # después de la LAN, que es su oyente
+        pasos = [paso for paso in (sitio[0] if sitio is not None else None, cerrar_lan) if paso is not None]
+        if difusores is not None:               # después del sitio y la LAN, que son sus oyentes
             pasos.append(lambda: (parar_difusores.set(), difusores.cerrar()))
         pasos += [servidor.shutdown, servidor.server_close, mpris.cerrar]
         if vigilante is not None:

@@ -239,8 +239,8 @@ _COLA_A_160 = 25    # bloques por oyente a 160 kbps (~5 s); a otras calidades, l
 
 
 class Difusores:
-    """Un `Difusor` por calidad, creado la primera vez que se lo pide: la LAN y la nube comparten el mismo
-    codificador cuando piden la misma calidad."""
+    """Un `Difusor` por calidad, creado la primera vez que se lo pide: la LAN y el sitio central comparten el
+    mismo codificador cuando piden la misma calidad."""
 
     def __init__(self, fuente_actual: Callable[[], str], crear: Callable[..., Difusor] = Difusor, **opciones):
         self._fuente_actual = fuente_actual

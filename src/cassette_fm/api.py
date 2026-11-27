@@ -25,7 +25,7 @@ class _SolicitudInvalida(Exception):
 def crear_servidor(radio, host: str = "127.0.0.1", puerto: int = 7710,
                    emisoras: Path | None = None,
                    extra_estado: Callable[[], dict] | None = None) -> ThreadingHTTPServer:
-    """`extra_estado`: campos que se suman a `/estado` (p. ej. el puente a la nube)."""
+    """`extra_estado`: campos que se suman a `/estado` (p. ej. el puente al sitio central)."""
     class Manejador(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
