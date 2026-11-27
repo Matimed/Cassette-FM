@@ -163,6 +163,14 @@ def test_pagina_sumar_una_pc(pagina):
     assert "cassette registrar --link" in pagina
 
 
+def test_al_perder_la_sesion_no_queda_el_link_para_sumar_una_pc(pagina):
+    """Salir (o que venza la sesión) cierra el cuadro y borra el link: no queda en la página para el que venga."""
+    mostrar = pagina[pagina.index("function mostrar("):pagina.index("async function salir(")]
+    afuera = mostrar[mostrar.index("if (!adentro)"):mostrar.index("else")]
+    assert "cerrarSumar()" in afuera
+    assert 'function cerrarSumar() { $("sumar").hidden = true; $("url-pc").value = ""; }' in pagina
+
+
 def test_pagina_muestra_las_pcs_de_la_cuenta(pagina):
     assert 'id="pcs"' in pagina and "Tus PCs" in pagina
 

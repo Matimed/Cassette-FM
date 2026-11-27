@@ -368,7 +368,7 @@ function mostrar(adentro) {
   const antes = $("radio").hidden;
   document.body.classList.toggle("login", !adentro);
   $("entrar").hidden = adentro; $("radio").hidden = !adentro; $("menu-btn").hidden = !adentro; $("salir").hidden = !adentro;
-  if (!adentro) { $("menu").hidden = true; $("sumar").hidden = true; setAmbiente(null); $("error-entrar").textContent = mensajeEntrar; }
+  if (!adentro) { $("menu").hidden = true; cerrarSumar(); setAmbiente(null); $("error-entrar").textContent = mensajeEntrar; }
   else { if (mensajeEntrar) { aviso(mensajeEntrar); mensajeEntrar = ""; } if (antes) medir(); }
 }
 async function salir() {
