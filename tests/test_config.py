@@ -412,7 +412,7 @@ def test_la_clave_de_la_lan_vive_junto_a_la_config(tmp_path):
 def test_seccion_nube_da_error(tmp_path):
     archivo = tmp_path / "config.toml"
     archivo.write_text('[nube]\nactivo = true\nurl = "wss://relay.ejemplo.com"\n')
-    with pytest.raises(ErrorConfig, match=r"la sección \[nube\] ya no existe: registrá esta PC con `cassette registrar`"):
+    with pytest.raises(ErrorConfig, match=r"config.toml: la sección \[nube\] ya no existe: borrala de config.toml y registrá esta PC con `cassette registrar`"):
         cargar_config(archivo)
 
 

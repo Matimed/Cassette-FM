@@ -205,7 +205,7 @@ def cargar_config(archivo: Path) -> Config:
     spotify = _leer_spotify(archivo, datos.pop("spotify", None))
     lan = _leer_lan(archivo, datos.pop("lan", None))
     if "nube" in datos:
-        raise ErrorConfig(f"{archivo}: la sección [nube] ya no existe: registrá esta PC con `cassette registrar`")
+        raise ErrorConfig(f"{archivo}: la sección [nube] ya no existe: borrala de config.toml y registrá esta PC con `cassette registrar`")
     conocidas = {"raiz_musica", "puerto", "avisos", "normalizar", "bus_audio", "ajuste_volumen_db",
                  "segundos_hasta_dormir"}
     datos = {k: v for k, v in datos.items() if k in conocidas}
