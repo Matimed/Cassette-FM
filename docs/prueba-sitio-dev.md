@@ -1,0 +1,111 @@
+# Prueba en real del sitio central (versión de desarrollo)
+
+Para levantar la rama `cadenas-compartidas` **al lado** de la radio que usás todos los días, sin tocarla:
+
+- La radio de siempre corre desde `~/.local/share/cassette-fm/estable/` (copia de `main`, `v0.1.0`) y sigue conectada al
+  relay de siempre, `cassette-fm.onrender.com` con la imagen `matimed/cassette-relay:latest`. **No se toca.**
+- La de desarrollo usa un sitio aparte en Render (imagen `matimed/cassette-relay:dev`, ya publicada) con su base en Neon, y
+  en esta PC una instancia aparte (sus carpetas, puerto 7711 y su propio Soloist), que se arma en la parte C.
+
+Las claves del sitio de desarrollo ya están generadas en `~/.config/cassette-fm-dev/sitio-dev.env` (permisos 600):
+`CODIGO_GRUPO` y `ADMIN_PASSWORD`. Mirálas con `cat ~/.config/cassette-fm-dev/sitio-dev.env` cuando las tengas que pegar.
+
+## A. La base en Neon (5 minutos)
+
+1. Entrá a <https://neon.tech> y creá una cuenta (sirve con GitHub).
+2. *Create project*: nombre `cassette-fm-dev`, Postgres 16 o 17, región **AWS US East (N. Virginia)** (es la más cercana a
+   la región de Render que elijas en B; si elegís otra región en Render, elegí la equivalente acá).
+3. En el panel del proyecto, *Connect* (o *Connection details*): elegí la base `neondb`, el rol que viene por defecto y
+   **desactivá "Connection pooling"** (la conexión directa, sin `-pooler` en el host). Copiá la *connection string*: es del
+   tipo `postgresql://usuario:clave@ep-algo-123.us-east-1.aws.neon.tech/neondb?sslmode=require`.
+   - Si la ves sin `?sslmode=require` al final, agregáselo.
+   - Esa cadena **es una clave**: no la pegues en ningún chat ni archivo del repo.
+
+El sitio crea sus tablas solo al arrancar la primera vez.
+
+## B. El servicio en Render (10 minutos)
+
+1. En <https://dashboard.render.com>: *New* → *Web Service* → *Existing Image*.
+2. Imagen: `docker.io/matimed/cassette-relay:dev`.
+3. Nombre: `cassette-fm-dev` (la dirección va a ser `https://cassette-fm-dev.onrender.com`, o parecida si el nombre ya
+   está tomado: anotá la que te dé).
+4. Región: **Virginia (US East)**. Plan: **Free**.
+5. *Environment Variables* (Add from .env → pegá; o una por una):
+   - `CODIGO_GRUPO` = el de `sitio-dev.env`
+   - `ADMIN_PASSWORD` = el de `sitio-dev.env`
+   - `DATABASE_URL` = la cadena de Neon de la parte A
+   - (opcional) `LIMITE_TRAFICO_GB` = `5` — es el valor por defecto; el corte es al 95 %.
+   - **No** cargues `PORT`: Render la pone solo.
+6. *Advanced* → *Health Check Path*: `/salud`.
+7. *Create Web Service* y esperá el primer despliegue (1–3 minutos).
+
+**Comprobar que anda:**
+
+```fish
+curl -s https://cassette-fm-dev.onrender.com/salud            # tiene que decir: ok
+```
+
+y en el log del servicio (pestaña *Logs* en Render) no tiene que aparecer "sin DATABASE_URL" (si aparece, la variable no
+quedó cargada y todo estaría en memoria).
+
+**Para la administración** (listar o borrar cuentas) desde esta PC, sin escribir la clave a mano:
+
+```fish
+set -x CASSETTE_ADMIN (grep ^ADMIN_PASSWORD ~/.config/cassette-fm-dev/sitio-dev.env | cut -d= -f2)
+cassette-dev admin https://cassette-fm-dev.onrender.com listar
+set -e CASSETTE_ADMIN
+```
+
+(`cassette-dev` existe desde la parte C; antes, el mismo comando funciona con
+`~/Documentos/Proyectos/cassette-fm/.worktrees/cadenas-compartidas/.venv/bin/cassette`).
+
+**Cuando cambie el código del sitio:** `docker build -t matimed/cassette-relay:dev relay/ && docker push
+matimed/cassette-relay:dev` desde el worktree, y en Render *Manual Deploy* → *Deploy latest reference*. Nunca
+`:latest` mientras conviva con la radio de siempre.
+
+## C. La instancia de desarrollo en esta PC
+
+La arma Claude (hacen falta dos cambios chicos en la rama: elegir el nombre del sink de audio y apagar MPRIS y las teclas
+multimedia en la instancia de desarrollo, para que no choque con la de siempre). Queda así:
+
+| | Radio de siempre | Desarrollo |
+|---|---|---|
+| Código | `~/.local/share/cassette-fm/estable` | el worktree `.worktrees/cadenas-compartidas` |
+| Datos | `~/.config/cassette-fm`, `~/.local/state/cassette-fm`, `~/.cache/cassette-fm` | `~/.local/share/cassette-fm/dev/{config,estado,cache}` |
+| Servicios | `cassette-fm`, `cassette-soloist`, `cassette-dj` | `cassette-fm-dev`, `cassette-soloist-dev` (comparte el DJ) |
+| API local | 127.0.0.1:7710 | 127.0.0.1:7711 |
+| Soloist | dispositivo "cassette-fm", 9787 | dispositivo "cassette-fm dev", 9788 |
+| Sink de audio | `radio_virtual` | `radio_dev` |
+| MPRIS y teclas | sí | no |
+| Comando | `cassette` | `cassette-dev` |
+| Sitio | `cassette-fm.onrender.com` (protocolo viejo) | `cassette-fm-dev.onrender.com` |
+
+Pasos que vas a tener que hacer vos en esa parte (los dos abren el navegador o piden algo tuyo):
+
+1. `cassette-dev spotify login` — darle permiso a la instancia de desarrollo en tu cuenta de Spotify (su propio token: no
+   comparte el de la radio de siempre, así no se invalidan entre sí).
+2. Emparejar su Soloist con tu cuenta (como cuando instalaste Spotify: el script lo guía).
+3. `cassette-dev registrar https://cassette-fm-dev.onrender.com` — te pide el código del grupo (el de `sitio-dev.env`) y
+   tu nombre de usuario para el sitio. Después, `systemctl --user restart cassette-fm-dev`.
+
+**Ojo:** las dos instancias usan tu misma cuenta de Spotify, que suena en un dispositivo a la vez. Cuando sintonices en la
+de desarrollo, la de siempre se calla y avisa, y al revés. Pueden estar levantadas las dos, no sonando las dos.
+
+## D. La prueba
+
+1. `cassette-dev cuenta` → conectado, publica.
+2. `cassette-dev web` → abrí el link en el celular (o escaneá el QR) y tocá **Entrar**.
+3. En la web: tu PC en línea, tus emisoras de Spotify; elegí una y escuchala (la de siempre se va a callar).
+4. Cambiá de emisora desde la web y desde `cassette-dev next`.
+5. *Manual Deploy* → *Restart service* en Render: al volver, la cadena tiene que seguir ahí y la PC reconectarse sola.
+6. (Opcional) recuperar la cuenta: desde la web, *Sumar una PC* → en la notebook `cassette registrar --link <link>`.
+7. Mirá el uso de tráfico del mes después de un rato de escucha (`/api/estado` lo trae; la web lo va a mostrar en el
+   plan 3) y comparalo con el *Bandwidth* del panel de Render.
+
+## Volver atrás
+
+- Sitio de desarrollo: borrarlo en Render y el proyecto en Neon. No afecta a nada más.
+- Instancia de desarrollo: `systemctl --user disable --now cassette-fm-dev cassette-soloist-dev` y borrar
+  `~/.local/share/cassette-fm/dev`.
+- La radio de siempre no cambia en ningún caso; su respaldo de antes de separarla está en
+  `~/.local/share/cassette-fm/estable/respaldo/`.
