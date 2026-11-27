@@ -880,6 +880,30 @@ def test_cadena_de_mas_de_16_mb_no_se_manda_y_el_resto_sigue(relay, armar, caplo
     assert "la cadena pesa 2" in caplog.text
 
 
+def test_cadena_pesada_no_se_vuelve_a_serializar_en_cada_revision(relay, armar, monkeypatch):
+    """Serializar una cadena de más de 16 MB cuesta: la versión que ya se vio pesada no se vuelve a armar en texto."""
+    import cassette_fm.puente_sitio as puente_sitio
+    real, cadenas = puente_sitio.json, []
+
+    class JsonContado:
+        loads = staticmethod(real.loads)
+
+        @staticmethod
+        def dumps(objeto, **kw):
+            if isinstance(objeto, dict) and objeto.get("tipo") == "cadena":
+                cadenas.append(objeto["version"])
+            return real.dumps(objeto, **kw)
+    monkeypatch.setattr(puente_sitio, "json", JsonContado)
+    relay.bienvenida["publica"] = True
+    radio = RadioFalsa()
+    pesadas = [_pesada("Uno"), _pesada("Dos")]
+    radio.estaciones = lambda: pesadas
+    armar(radio, publica=True, intervalo_publicacion=0.05)
+    relay.recibir_tipo(relay.control(), "estado", timeout=10)
+    time.sleep(0.5)                                     # varias revisiones de la publicación
+    assert len(cadenas) == 1
+
+
 def test_pc_que_el_sitio_dice_que_publica_publica(relay, armar):
     """Manda lo que dice la bienvenida: el sitio puede haber pasado la publicación a esta PC."""
     from cassette_fm.biblioteca import Pista

@@ -160,7 +160,7 @@ class PuenteSitio:
         self._sitio_cadena: str | None = None
         self._sitio_agendas: dict[str, str] = {}
         self._cadena_cache: tuple | None = None  # (lo que la define, la cadena): no rearmarla si no cambió
-        self._cadena_pesada: str | None = None   # la versión que no se pudo mandar por pesada (para avisar una vez)
+        self._cadena_pesada: str | None = None   # la versión que no se pudo mandar por pesada (no se reintenta)
 
     # --- ciclo de vida ---
 
@@ -378,14 +378,15 @@ class PuenteSitio:
         if cadena["version"] != self._sitio_cadena:
             if self._ultima_cadena is not None and self._reloj() - self._ultima_cadena < self._entre_cadenas:
                 return False                  # sale en una próxima revisión; sus agendas, recién con ella
+            if cadena["version"] == self._cadena_pesada:
+                return False                  # ya se vio que no entra: no se vuelve a armar el texto en cada revisión
             texto = json.dumps({"tipo": "cadena", **cadena}, ensure_ascii=False)
             peso = len(texto.encode("utf-8"))
             if peso >= MAX_MENSAJE:
-                if self._cadena_pesada != cadena["version"]:
-                    self._cadena_pesada = cadena["version"]
-                    _log.error("puente al sitio: la cadena pesa %.1f MB y el sitio acepta hasta %d MB: no se publica "
-                               "(ni las agendas); sacá emisoras o achicá las playlists más largas", peso / 2 ** 20,
-                               MAX_MENSAJE // 2 ** 20)
+                self._cadena_pesada = cadena["version"]
+                _log.error("puente al sitio: la cadena pesa %.1f MB y el sitio acepta hasta %d MB: no se publica "
+                           "(ni las agendas); sacá emisoras o achicá las playlists más largas", peso / 2 ** 20,
+                           MAX_MENSAJE // 2 ** 20)
                 return False                  # sin la cadena en el sitio, las agendas de sus emisoras no valen
             self._mandar_texto(ws, texto)
             self._ultima_cadena = self._reloj()
