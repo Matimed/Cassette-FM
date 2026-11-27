@@ -410,7 +410,7 @@ def _web(rutas) -> int:
     print("Abrí este link para entrar a la web (sirve una sola vez y vence en 10 minutos):")
     print(f"    {url}")
     if shutil.which("qrencode"):
-        subprocess.run(["qrencode", "-t", "ANSIUTF8", url], check=False)
+        subprocess.run(["qrencode", "-t", "ANSIUTF8"], input=url, text=True, check=False)   # por stdin: en argv se vería en `ps`
     return 0
 
 

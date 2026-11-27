@@ -1021,9 +1021,11 @@ def test_web_muestra_el_qr_si_hay_qrencode(tmp_path, monkeypatch, capsys):
     _cuenta_falsa(monkeypatch)
     monkeypatch.setattr("shutil.which", lambda nombre: "/usr/bin/qrencode" if nombre == "qrencode" else None)
     corridos = []
-    monkeypatch.setattr(subprocess, "run", lambda cmd, **k: corridos.append(cmd) or SimpleNamespace(returncode=0))
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **k: corridos.append((cmd, k)) or SimpleNamespace(returncode=0))
     assert main(["web"]) == 0
-    assert corridos == [["qrencode", "-t", "ANSIUTF8", "https://radio.example.com/entrar/zzz"]]
+    (cmd, kwargs), = corridos
+    assert cmd == ["qrencode", "-t", "ANSIUTF8"]                      # el link no va en la línea de comandos (se vería en `ps`)
+    assert kwargs["input"] == "https://radio.example.com/entrar/zzz" and kwargs["text"] is True
 
 
 def test_web_sin_cuenta_dice_como_registrarse(tmp_path, monkeypatch, capsys):

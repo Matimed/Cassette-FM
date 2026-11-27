@@ -2,7 +2,7 @@
 
 Los archivos son `cuenta.json` (sitio, usuario, número de PC: nada secreto) y `cuenta.token` (la clave de esta PC, modo
 600). La clave y el código del grupo no se imprimen, no se loguean ni van en la línea de comandos ni en la URL: viajan en
-el cuerpo del pedido o en `Authorization: Bearer`. Los pedidos pasan por `pedir` (por defecto `urlopen`) para probarlos
+el cuerpo del pedido o en `Authorization: Bearer`. Los pedidos pasan por `pedir` (por defecto un abridor que no sigue redirecciones) para probarlos
 sin red."""
 import json
 import os
@@ -19,6 +19,17 @@ from cassette_fm.config import Rutas
 _HOSTS_LOCALES = ("127.0.0.1", "localhost", "::1")
 _TIMEOUT = 15.0
 _LINK_PC = re.compile(r"^/asociar/([A-Za-z0-9_-]+)$")
+
+
+class _SinRedireccion(urllib.request.HTTPRedirectHandler):
+    """Una redirección no se sigue: `urllib` reenvía `Authorization` al nuevo destino (otro host, o http en claro) y
+    se filtraría la clave de la PC o la de administración. Sin seguirla, el 3xx llega como `HTTPError`."""
+
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+_abrir = urllib.request.build_opener(_SinRedireccion).open
 
 
 class ErrorCuenta(Exception):
@@ -86,6 +97,9 @@ def _llamar(pedir: Callable, metodo: str, sitio: str, ruta: str, cuerpo: dict | 
         with pedir(req, timeout=_TIMEOUT) as r:
             crudo = r.read()
     except urllib.error.HTTPError as e:
+        if 300 <= e.code < 400:
+            raise ErrorCuenta("el sitio respondió con una redirección; revisá la dirección (tiene que ser la de tu "
+                              "sitio, con https://)", e.code) from None
         try:
             mensaje = json.loads(e.read())["error"]
             if not isinstance(mensaje, str):
@@ -156,7 +170,10 @@ def _numero_de_pc(pedir: Callable, sitio: str, token: str) -> int:
     return pc if isinstance(pc, int) and not isinstance(pc, bool) else 0
 
 
-def _alta(rutas: Rutas, sitio: str, respuesta, pedir: Callable) -> CuentaLocal:
+def _alta(rutas: Rutas, sitio: str, respuesta, pedir: Callable, nueva: bool) -> CuentaLocal:
+    """Guarda lo que devolvió el sitio. Si no se puede guardar la clave (disco lleno, permisos), el alta ya está hecha en
+    el sitio y la clave se perdería: con una cuenta nueva se intenta borrarla; con un link no (la cuenta es de otros
+    dispositivos también). En los dos casos el mensaje dice qué hacer."""
     try:
         token, usuario, publica = respuesta["token"], respuesta["usuario"], respuesta["publica"]
         if not (isinstance(token, str) and token and isinstance(usuario, str) and isinstance(publica, bool)):
@@ -164,7 +181,26 @@ def _alta(rutas: Rutas, sitio: str, respuesta, pedir: Callable) -> CuentaLocal:
     except (KeyError, TypeError):
         raise ErrorCuenta("el sitio contestó algo que no se entiende") from None
     cuenta = CuentaLocal(sitio=sitio, usuario=usuario, pc=_numero_de_pc(pedir, sitio, token), publica=publica)
-    _guardar(rutas, cuenta, token)
+    try:
+        _guardar(rutas, cuenta, token)
+    except OSError as e:
+        for ruta in (rutas.cuenta, rutas.cuenta_token):          # lo que haya quedado a medias
+            try:
+                ruta.unlink(missing_ok=True)
+            except OSError:
+                pass
+        motivo = e.strerror or type(e).__name__
+        no_guardo = f"no se pudo guardar la clave en {rutas.cuenta_token} ({motivo})"
+        if not nueva:
+            raise ErrorCuenta(f"esta PC se asoció a la cuenta «{usuario}» en el sitio, pero {no_guardo}: desvinculala "
+                              f"desde la web (PCs de la cuenta), arreglá el problema y pedí un link nuevo") from None
+        try:
+            _llamar(pedir, "DELETE", sitio, "/casa/cuenta", token=token)
+        except ErrorCuenta:
+            raise ErrorCuenta(f"la cuenta «{usuario}» se creó en el sitio, pero {no_guardo}: pedile al administrador "
+                              f"`cassette admin {sitio} borrar {usuario}` y registrá de nuevo") from None
+        raise ErrorCuenta(f"{no_guardo}: la cuenta que se acababa de crear se borró del sitio; arreglá el problema y "
+                          f"registrá de nuevo") from None
     return cuenta
 
 
@@ -174,24 +210,24 @@ def _sin_cuenta_previa(rutas: Rutas) -> None:
 
 
 def registrar(sitio: str, codigo: str, usuario: str, nombre: str, nombre_pc: str, rutas: Rutas,
-              pedir: Callable = urllib.request.urlopen) -> CuentaLocal:
+              pedir: Callable = _abrir) -> CuentaLocal:
     """Crea una cuenta nueva con el código del grupo; esta PC es la primera (y publica)."""
     sitio = normalizar_sitio(sitio)
     _sin_cuenta_previa(rutas)
     respuesta = _llamar(pedir, "POST", sitio, "/api/registro",
                         {"codigo": codigo, "usuario": usuario, "nombre": nombre, "pc": nombre_pc})
-    return _alta(rutas, sitio, respuesta, pedir)
+    return _alta(rutas, sitio, respuesta, pedir, nueva=True)
 
 
-def asociar(link: str, nombre_pc: str, rutas: Rutas, pedir: Callable = urllib.request.urlopen) -> CuentaLocal:
+def asociar(link: str, nombre_pc: str, rutas: Rutas, pedir: Callable = _abrir) -> CuentaLocal:
     """Suma esta PC a una cuenta con el link de la web (`https://sitio/asociar/<token>`). El sitio decide si publica."""
     sitio, token_link = _separar_link(link)
     _sin_cuenta_previa(rutas)
     respuesta = _llamar(pedir, "POST", sitio, "/api/asociar", {"link": token_link, "pc": nombre_pc})
-    return _alta(rutas, sitio, respuesta, pedir)
+    return _alta(rutas, sitio, respuesta, pedir, nueva=False)
 
 
-def datos(rutas: Rutas, pedir: Callable = urllib.request.urlopen) -> dict:
+def datos(rutas: Rutas, pedir: Callable = _abrir) -> dict:
     """`{usuario, nombre, pc, publica, pcs}` de la cuenta, como lo cuenta el sitio."""
     cuenta, token = _exigir(rutas)
     respuesta = _llamar(pedir, "GET", cuenta.sitio, "/casa/cuenta", token=token)
@@ -200,18 +236,18 @@ def datos(rutas: Rutas, pedir: Callable = urllib.request.urlopen) -> dict:
     return respuesta
 
 
-def pedir_link_web(rutas: Rutas, pedir: Callable = urllib.request.urlopen) -> str:
+def pedir_link_web(rutas: Rutas, pedir: Callable = _abrir) -> str:
     """El link de un solo uso (vence a los 10 minutos) para entrar a la web: `<sitio>/entrar/<token>`."""
     cuenta, token = _exigir(rutas)
     return _url(_llamar(pedir, "POST", cuenta.sitio, "/casa/link-web", {}, token))
 
 
-def cerrar_sesiones(rutas: Rutas, pedir: Callable = urllib.request.urlopen) -> None:
+def cerrar_sesiones(rutas: Rutas, pedir: Callable = _abrir) -> None:
     cuenta, token = _exigir(rutas)
     _llamar(pedir, "POST", cuenta.sitio, "/casa/cerrar-sesiones", {}, token)
 
 
-def borrar(rutas: Rutas, pedir: Callable = urllib.request.urlopen) -> None:
+def borrar(rutas: Rutas, pedir: Callable = _abrir) -> None:
     """Borra la cuenta en el sitio (con todo lo que publicó) y los dos archivos de esta PC. Si el sitio ya no la
     conoce (401: la borraron desde otro lado), igual limpia los archivos; con cualquier otro error, no toca nada."""
     cuenta, token = _exigir(rutas)
@@ -244,7 +280,7 @@ def _ruta_usuario(usuario: str) -> str:
     return f"/admin/cuentas/{urllib.parse.quote(usuario, safe='')}"
 
 
-def admin_listar(sitio: str, clave: str, pedir: Callable = urllib.request.urlopen) -> list[dict]:
+def admin_listar(sitio: str, clave: str, pedir: Callable = _abrir) -> list[dict]:
     """`[{usuario, nombre, pcs: [{id, nombre, publica}]}]`."""
     lista = _admin(pedir, "GET", sitio, clave, "/admin/cuentas")
     if not isinstance(lista, list):
@@ -252,10 +288,10 @@ def admin_listar(sitio: str, clave: str, pedir: Callable = urllib.request.urlope
     return lista
 
 
-def admin_borrar(sitio: str, clave: str, usuario: str, pedir: Callable = urllib.request.urlopen) -> None:
+def admin_borrar(sitio: str, clave: str, usuario: str, pedir: Callable = _abrir) -> None:
     _admin(pedir, "DELETE", sitio, clave, _ruta_usuario(usuario))
 
 
-def admin_link(sitio: str, clave: str, usuario: str, pedir: Callable = urllib.request.urlopen) -> str:
+def admin_link(sitio: str, clave: str, usuario: str, pedir: Callable = _abrir) -> str:
     """Un link para asociar una PC nueva a la cuenta de `usuario` (`<sitio>/asociar/<token>`)."""
     return _url(_admin(pedir, "POST", sitio, clave, f"{_ruta_usuario(usuario)}/link-pc"))

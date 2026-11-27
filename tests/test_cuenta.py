@@ -206,3 +206,100 @@ def test_admin_acepta_el_sitio_sin_esquema():
     sitio = SitioFalso({("GET", "/admin/cuentas"): (200, [])})
     cuenta.admin_listar("x.com", "clave-admin", pedir=sitio)
     assert sitio.pedidos[0]["url"] == "https://x.com/admin/cuentas"
+
+
+# --- si no se puede guardar la clave después del alta ---
+
+@pytest.fixture
+def rutas_sin_escritura(tmp_path):
+    """Rutas cuya carpeta existe pero no admite escribir: el alta en el sitio sale bien y guardar falla."""
+    r = Rutas(config=tmp_path / "c" / "config.toml", estado=tmp_path / "e.json", cache=tmp_path / "d.json",
+              runtime=tmp_path)
+    r.config.parent.mkdir()
+    r.config.parent.chmod(0o500)
+    try:
+        yield r
+    finally:
+        r.config.parent.chmod(0o700)
+
+
+def test_registrar_sin_poder_guardar_borra_la_cuenta_que_acaba_de_crear(rutas_sin_escritura):
+    r = rutas_sin_escritura
+    sitio = SitioFalso(_alta() | {("DELETE", "/casa/cuenta"): (204, None)})
+    with pytest.raises(ErrorCuenta, match="no se pudo guardar la clave") as e:
+        cuenta.registrar("https://radio.example.com", "codigo", "mati", "Mati", "pc", r, pedir=sitio)
+    assert [p["metodo"] for p in sitio.pedidos if p["ruta"] == "/casa/cuenta"][-1] == "DELETE"
+    assert sitio.pedidos[-1]["autorizacion"] == f"Bearer {TOKEN}"
+    assert TOKEN not in str(e.value) and "se borró" in str(e.value)
+
+
+def test_registrar_sin_poder_guardar_ni_borrar_dice_que_hacer(rutas_sin_escritura):
+    r = rutas_sin_escritura
+    sitio = SitioFalso(_alta() | {("DELETE", "/casa/cuenta"): (500, {"error": "se rompió"})})
+    with pytest.raises(ErrorCuenta) as e:
+        cuenta.registrar("https://radio.example.com", "codigo", "mati", "Mati", "pc", r, pedir=sitio)
+    texto = str(e.value)
+    assert "la cuenta «mati» se creó en el sitio" in texto and str(r.cuenta_token) in texto
+    assert "cassette admin https://radio.example.com borrar mati" in texto and TOKEN not in texto
+
+
+def test_asociar_sin_poder_guardar_no_borra_la_cuenta(rutas_sin_escritura):
+    r = rutas_sin_escritura
+    sitio = SitioFalso(_alta(publica=False))
+    with pytest.raises(ErrorCuenta) as e:
+        cuenta.asociar("https://radio.example.com/asociar/abc123", "escritorio", r, pedir=sitio)
+    assert all(p["metodo"] != "DELETE" for p in sitio.pedidos)
+    texto = str(e.value)
+    assert "se asoció" in texto and str(r.cuenta_token) in texto and "link" in texto and TOKEN not in texto
+
+
+# --- el sitio no puede redirigir (la clave viajaría a otro lado) ---
+
+def test_una_redireccion_del_sitio_da_error(rutas):
+    def redirige(req, timeout=None):
+        raise urllib.error.HTTPError(req.full_url, 302, "Found", {"Location": "http://otro.example"}, io.BytesIO(b""))
+    with pytest.raises(ErrorCuenta, match="redirección"):
+        cuenta.registrar("https://radio.example.com", "codigo", "mati", "Mati", "pc", rutas, pedir=redirige)
+    with pytest.raises(ErrorCuenta, match="redirección"):
+        cuenta.admin_listar("https://radio.example.com", "clave-admin", pedir=redirige)
+
+
+def test_el_abridor_por_defecto_no_sigue_redirecciones():
+    """Con el abridor real: un 302 hacia otro servidor no se sigue, así que la clave no llega a ese otro servidor."""
+    import http.server
+    import threading
+
+    visto = []
+
+    class Destino(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            visto.append(self.headers.get("Authorization"))
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"[]")
+
+        def log_message(self, *a):
+            pass
+
+    destino = http.server.HTTPServer(("127.0.0.1", 0), Destino)
+
+    class Origen(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(302)
+            self.send_header("Location", f"http://127.0.0.1:{destino.server_port}/admin/cuentas")
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    origen = http.server.HTTPServer(("127.0.0.1", 0), Origen)
+    for srv in (destino, origen):
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        with pytest.raises(ErrorCuenta, match="redirección"):
+            cuenta.admin_listar(f"http://127.0.0.1:{origen.server_port}", "clave-admin")
+    finally:
+        for srv in (destino, origen):
+            srv.shutdown()
+            srv.server_close()
+    assert visto == []
