@@ -3,9 +3,10 @@
 title: Evaluar el pase del sitio central de Render a OVHcloud
 status: todo
 type: task
+priority: normal
 created_at: 2026-11-27T02:36:35Z
-updated_at: 2026-11-27T02:36:35Z
-parent: CASSETTE-FM-abja
+updated_at: 2026-11-27T03:48:26Z
+parent: CASSETTE-FM-k960
 ---
 
 El relay va a pasar a ser el sitio central de varios usuarios (cadenas, presencia, voces y audio de cada receptor), y Render gratis incluye solo 5 GB de tráfico por mes (al pasarse sin tarjeta suspende todo hasta fin de mes).
