@@ -2,6 +2,7 @@
 import asyncio
 import dataclasses
 import os
+import urllib.parse
 
 import asyncpg
 import pytest
@@ -13,13 +14,29 @@ TABLAS = ["trafico", "ajustes", "versiones_cadena", "emisoras", "links", "pcs", 
 
 
 async def _vaciar_postgres(dsn):
-    """Borra las tablas para que cada test arranque con una base vacía."""
+    """Borra las tablas para que cada test arranque con una base vacía. Solo en una base de esta misma PC (la del
+    contenedor de prueba): nunca contra otra, por más que CASSETTE_TEST_PG la nombre."""
+    try:
+        host = urllib.parse.urlsplit(dsn).hostname
+    except ValueError:
+        host = None
+    if host not in ("127.0.0.1", "localhost"):
+        pytest.fail("CASSETTE_TEST_PG tiene que ser una base de esta PC (127.0.0.1 o localhost): los tests borran "
+                    "sus tablas", pytrace=False)
     conexion = await asyncpg.connect(dsn, statement_cache_size=0)
     try:
         await conexion.execute("DROP TABLE IF EXISTS " + ", ".join(TABLAS) + " CASCADE")
     finally:
         await conexion.close()
 
+
+
+@pytest.mark.parametrize("dsn", ["postgresql://u:p@db.example.com:5432/base", "postgresql://u:p@10.0.0.5/base",
+                                 "postgresql:///base", "no-es-una-url"])
+def test_vaciar_postgres_se_niega_fuera_de_esta_pc(dsn):
+    """Borra tablas: con un CASSETTE_TEST_PG mal puesto (la base de verdad) no puede hacer nada."""
+    with pytest.raises(pytest.fail.Exception, match="CASSETTE_TEST_PG"):
+        asyncio.run(_vaciar_postgres(dsn))
 
 @pytest.fixture(params=["memoria", "postgres"])
 def almacen(request):
