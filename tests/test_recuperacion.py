@@ -135,3 +135,12 @@ def test_retomar_sin_marcador_no_hace_nada(ruta, banco):
     radio = RadioFalsa()
     assert recuperacion.retomar(ruta, radio, lambda: True, ahora=banco.ahora, dormir=lambda s: None) is False
     assert radio.llamadas == []
+
+
+@pytest.mark.parametrize("instancia, unidad", [("", "cassette-fm.service"), ("dev", "cassette-fm-dev.service")])
+def test_el_reinicio_es_el_de_su_propia_instancia(monkeypatch, instancia, unidad):
+    llamadas = []
+    monkeypatch.setenv("CASSETTE_INSTANCIA", instancia)
+    monkeypatch.setattr(recuperacion.subprocess, "Popen", lambda args, **kw: llamadas.append(args))
+    recuperacion._reiniciar_con_systemd()
+    assert llamadas == [["systemctl", "--user", "--no-block", "restart", unidad]]

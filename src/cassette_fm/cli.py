@@ -102,17 +102,26 @@ def _paso_contenedor(accion: str, participio: str, ejecutar) -> bool:
     return codigo == 0
 
 
+def _unidades() -> tuple[str, ...]:
+    """Las unidades de esta instancia, en el orden de `start`. La de desarrollo maneja solo la radio y su Soloist: el DJ y
+    Ollama son de la de siempre y los comparte."""
+    if config.instancia():
+        return (config.unidad("cassette-fm"), config.unidad("cassette-soloist"))
+    return UNIDADES_ARRANQUE
+
+
 def detener_servicios(ejecutar=_ejecutar_comando) -> int:
     """El apagado definitivo: Soloist, la radio, el DJ y el contenedor de Ollama. Lo que no existe se saltea."""
-    resultados = [_paso_unidad(u, "stop", "detenida", ejecutar) for u in reversed(UNIDADES_ARRANQUE)]
-    resultados.append(_paso_contenedor("stop", "detenido", ejecutar))
+    resultados = [_paso_unidad(u, "stop", "detenida", ejecutar) for u in reversed(_unidades())]
+    if not config.instancia():
+        resultados.append(_paso_contenedor("stop", "detenido", ejecutar))
     return 0 if all(resultados) else 1
 
 
 def levantar_servicios(ejecutar=_ejecutar_comando) -> int:
     """Lo inverso de `detener_servicios`. No espera al DJ: la radio arranca y el DJ se suma cuando termina de cargar."""
-    resultados = [_paso_contenedor("start", "levantado", ejecutar)]
-    resultados += [_paso_unidad(u, "start", "levantada", ejecutar) for u in UNIDADES_ARRANQUE]
+    resultados = [] if config.instancia() else [_paso_contenedor("start", "levantado", ejecutar)]
+    resultados += [_paso_unidad(u, "start", "levantada", ejecutar) for u in _unidades()]
     return 0 if all(resultados) else 1
 
 
@@ -397,7 +406,7 @@ def _registrar(args, rutas) -> int:
     elif _tiene_emisoras_de_spotify(rutas):
         print("Ojo: esta PC queda como receptor: sus emisoras no se publican (las publica otra PC de la cuenta).")
     # el servicio que ya corre leyó la cuenta (o su falta) al arrancar: el puente al sitio recién conecta al reiniciarlo
-    print("Reiniciá el servicio para que se conecte al sitio: `systemctl --user restart cassette-fm`.")
+    print(f"Reiniciá el servicio para que se conecte al sitio: `systemctl --user restart {config.unidad('cassette-fm')}`.")
     print("Para entrar a la web: `cassette web`.")
     return 0
 

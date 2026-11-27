@@ -12,12 +12,13 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
+from cassette_fm import config
+
 _log = logging.getLogger("cassette_fm")
 
 VENTANA_SEGUNDOS = 600          # entre un reinicio y el siguiente
 VIGENCIA_SEGUNDOS = 300         # un marcador más viejo que esto no es de este arranque: no se retoma
 ESPERA_SOLOIST_SEGUNDOS = 90    # lo que se espera a que Soloist vuelva a conectarse antes de retomar la emisora
-UNIDAD = "cassette-fm.service"
 
 
 def _bajo_systemd() -> bool:
@@ -26,7 +27,9 @@ def _bajo_systemd() -> bool:
 
 def _reiniciar_con_systemd() -> None:
     # --no-block: encola el reinicio y vuelve (el servicio se detiene en medio de este mismo pedido)
-    subprocess.Popen(["systemctl", "--user", "--no-block", "restart", UNIDAD], start_new_session=True,
+    # la unidad de esta instancia: la de desarrollo nunca reinicia la radio de siempre
+    subprocess.Popen(["systemctl", "--user", "--no-block", "restart", f"{config.unidad('cassette-fm')}.service"],
+                     start_new_session=True,
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 

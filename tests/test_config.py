@@ -519,3 +519,11 @@ def test_instancia_vacia_es_la_de_siempre(monkeypatch, tmp_path):
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "r"))
     monkeypatch.setenv("CASSETTE_INSTANCIA", "")
     assert rutas().runtime == tmp_path / "r" / "cassette-fm"
+
+
+def test_unidad_de_systemd_de_cada_instancia(monkeypatch):
+    from cassette_fm.config import unidad
+    monkeypatch.delenv("CASSETTE_INSTANCIA", raising=False)
+    assert unidad("cassette-fm") == "cassette-fm"
+    monkeypatch.setenv("CASSETTE_INSTANCIA", "dev")
+    assert unidad("cassette-fm") == "cassette-fm-dev"

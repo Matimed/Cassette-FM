@@ -1288,3 +1288,16 @@ def test_status_con_oyentes_y_dormida():
     assert _linea_estado(sonando | {"oyentes": 2}).endswith("(vol 70) · 2 oyentes")
     assert _linea_estado(sonando | {"oyentes": 1}).endswith("(vol 70) · 1 oyente")
     assert "oyente" not in _linea_estado(sonando)
+
+
+def test_stop_y_start_de_la_instancia_de_desarrollo_no_tocan_la_de_siempre(monkeypatch):
+    """Con CASSETTE_INSTANCIA=dev solo se manejan sus unidades: ni la radio de siempre, ni el DJ ni Ollama compartidos."""
+    from cassette_fm import cli
+    monkeypatch.setenv("CASSETTE_INSTANCIA", "dev")
+    ejecutor = Ejecutor()
+    assert cli.detener_servicios(ejecutor) == 0
+    assert cli.levantar_servicios(ejecutor) == 0
+    assert ejecutor.acciones() == [["systemctl", "--user", "stop", "cassette-soloist-dev"],
+                                   ["systemctl", "--user", "stop", "cassette-fm-dev"],
+                                   ["systemctl", "--user", "start", "cassette-fm-dev"],
+                                   ["systemctl", "--user", "start", "cassette-soloist-dev"]]

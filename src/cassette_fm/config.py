@@ -180,25 +180,31 @@ def _xdg(variable: str, por_defecto: Path) -> Path:
     return Path(valor) if valor else por_defecto
 
 
-def _instancia() -> str:
-    """El sufijo de la carpeta de sockets: `CASSETTE_INSTANCIA=dev` deja correr una instancia de desarrollo al lado de la
-    de siempre sin compartir los sockets de mpv (docs/prueba-sitio-dev.md). Vacía o sin definir: la de siempre."""
+def instancia() -> str:
+    """`CASSETTE_INSTANCIA=dev` deja correr una instancia de desarrollo al lado de la de siempre: sus sockets y sus
+    unidades de systemd llevan ese sufijo (docs/prueba-sitio-dev.md). Vacía o sin definir: la de siempre ("")."""
     valor = os.environ.get("CASSETTE_INSTANCIA", "")
     if valor and not _NOMBRE_INSTANCIA.fullmatch(valor):
         raise ErrorConfig("CASSETTE_INSTANCIA tiene que ser de 1 a 20 minúsculas, números o '-' (p. ej. dev)")
-    return f"cassette-fm-{valor}" if valor else "cassette-fm"
+    return valor
+
+
+def unidad(nombre: str) -> str:
+    """El nombre de una unidad de systemd propia de esta instancia (`cassette-fm` → `cassette-fm-dev`)."""
+    sufijo = instancia()
+    return f"{nombre}-{sufijo}" if sufijo else nombre
 
 
 def rutas() -> Rutas:
     home = Path.home()
     runtime = os.environ.get("XDG_RUNTIME_DIR")
-    instancia = _instancia()
+    carpeta = unidad("cassette-fm")
     return Rutas(
         config=_xdg("XDG_CONFIG_HOME", home / ".config") / "cassette-fm" / "config.toml",
         estado=_xdg("XDG_STATE_HOME", home / ".local" / "state") / "cassette-fm" / "estado.json",
         cache=_xdg("XDG_CACHE_HOME", home / ".cache") / "cassette-fm" / "duraciones.json",
-        runtime=(Path(runtime) / instancia if runtime
-                 else Path(f"/tmp/{instancia}-{os.getuid()}")),
+        runtime=(Path(runtime) / carpeta if runtime
+                 else Path(f"/tmp/{carpeta}-{os.getuid()}")),
     )
 
 
