@@ -122,6 +122,7 @@ class ReproductorSpotify:
         self._compartida: Estacion | None = None
         self._ajuste = 0.0
         self._reenganche = None                   # el temporizador que vuelve a la agenda compartida
+        self._generacion_reenganche = 0           # un reenganche cancelado o reemplazado ya no vale, aunque haya salido
 
     def _ahora(self) -> float:
         """La hora de la emisora que suena: el reloj más el ajuste del dueño (0 en las propias)."""
@@ -274,6 +275,7 @@ class ReproductorSpotify:
             self.al_fallar(estacion, motivo)
 
     def _cancelar_reenganche(self) -> None:
+        self._generacion_reenganche += 1
         if self._reenganche is not None:
             self._reenganche.cancel()
             self._reenganche = None
@@ -361,11 +363,13 @@ class ReproductorSpotify:
                 if pedida is not None:
                     pista, ahora = pedida, self._ahora()
                     estacion = con_pedido(estacion, pedida, ahora)
-                    agenda = (estacion, Pedido(pedida, ahora))
+                    agenda = (self._compartir(lambda e: con_pedido(e, pedida, ahora), estacion),
+                              Pedido(pedida, ahora))
                     self._anunciado = self._por_anunciar = None
                 elif not retomado and estacion.pedidos and pista.clave in self._por_clave:
-                    estacion = plegar(estacion, self._ahora())    # antes de medir el desfase
-                    agenda = (estacion, None)
+                    ahora = self._ahora()
+                    estacion = plegar(estacion, ahora)    # antes de medir el desfase
+                    agenda = (self._compartir(lambda e: plegar(e, ahora), estacion), None)
                 elif (rapido and not retomado and not self._primero_pendiente and pista.clave in self._por_clave
                       and self.pista_actual.clave in self._por_clave):
                     # Soloist saltó el tema que sonaba al instante (no pudo cargarlo): volver a pedirlo sería un bucle;
@@ -445,17 +449,30 @@ class ReproductorSpotify:
         if perdido is not None:
             self._fallar(*perdido, "Spotify se está escuchando en otro dispositivo")
 
+    def _compartir(self, cambio: Callable[[Estacion], Estacion], local: Estacion) -> Estacion:
+        """Con el lock tomado: un cambio de agenda que se publica (un pedido, un pliegue) en una sintonía compartida
+        también se aplica a la agenda compartida, y lo que se publica sale de ella: con los salteos locales en curso,
+        la `local` trae un corrimiento transitorio que no es de nadie. Si hay un reenganche en espera, el corte se
+        recalcula con la agenda nueva."""
+        if self._compartida is None:
+            return local
+        self._compartida = cambio(self._compartida)
+        if self._reenganche is not None:
+            self._programar_reenganche()
+        return self._compartida
+
     def _programar_reenganche(self) -> None:
         """Con el lock tomado: en el próximo corte de la agenda compartida (el fin del tema salteado según ella) la
         radio vuelve a sonar con ella."""
-        ahora, n = self._ahora(), self._sintonia
+        ahora = self._ahora()
         corte = next(transiciones(self._compartida, ahora))[1]
         self._cancelar_reenganche()
-        self._reenganche = self._temporizador(max(0.0, corte - ahora), lambda: self._reenganchar(n))
+        generacion = self._generacion_reenganche
+        self._reenganche = self._temporizador(max(0.0, corte - ahora), lambda: self._reenganchar(generacion))
 
-    def _reenganchar(self, n: int) -> None:
+    def _reenganchar(self, generacion: int) -> None:
         with self._lock:
-            if n != self._sintonia or self._compartida is None or self._estacion is None:
+            if generacion != self._generacion_reenganche or self._compartida is None or self._estacion is None:
                 return
             self._reenganche = None
             self._estacion = self._compartida

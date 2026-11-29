@@ -21,9 +21,12 @@ class ReproductorFalso:
         self.compartidas = []        # (emisora, compartida, ajuste_reloj) de cada sintonía
         self.enviadas = []           # la emisora tal como se mandó a sintonizar
         self.reacomodadas = []
+        self.durante_sintonizar = None   # algo que pasa mientras el reproductor arranca (un evento de la emisora nueva)
 
     def sintonizar(self, estacion, compartida=False, ajuste_reloj=0.0):
         self.llamadas.append(("sintonizar", estacion.nombre))
+        if self.durante_sintonizar is not None:
+            self.durante_sintonizar()
         self.compartidas.append((estacion.nombre, compartida, ajuste_reloj))
         self.enviadas.append(estacion)
 
@@ -1507,3 +1510,33 @@ def test_sintonizar_una_propia_olvida_la_ajena(tmp_path):
 def test_sintonia_sin_nada_es_none(tmp_path):
     radio, *_ = crear_con_ajenas(tmp_path)
     assert radio.sintonia() is None
+
+
+def test_dj_pedir_con_una_ajena_da_DJInactivo(tmp_path):
+    radio, rep, *_ = crear_con_ajenas(tmp_path)
+    radio.sintonizar_ajena("juan", est("Rock", "spotify"))
+    with pytest.raises(DJInactivo, match="propias"):
+        radio.dj_pedir()
+
+
+def test_dj_con_una_ajena_apagada_da_radio_apagada(tmp_path):
+    radio, rep, *_ = crear_con_ajenas(tmp_path)
+    radio.sintonizar_ajena("juan", est("Rock", "spotify"))
+    radio.apagar()
+    with pytest.raises(RadioApagada):
+        radio.dj_pedir()
+    with pytest.raises(RadioApagada):
+        radio.dj_probar()
+
+
+def test_la_ajena_ya_esta_cuando_el_reproductor_arranca(tmp_path):
+    radio, rep, *_ = crear_con_ajenas(tmp_path)
+    radio.sintonizar("B")
+    vistas = []
+    rep.durante_sintonizar = lambda: vistas.append(radio.sintonia())          # el primer evento de la emisora nueva
+    radio.sintonizar_ajena("juan", est("Rock", "spotify"))
+    assert vistas == [("juan", "Rock")]
+    rep.durante_sintonizar = lambda: (_ for _ in ()).throw(RuntimeError("no suena"))
+    with pytest.raises(RuntimeError):
+        radio.sintonizar("B")
+    assert radio.sintonia() == ("juan", "Rock")                                # una sintonía que falla no cambia nada

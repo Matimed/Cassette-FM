@@ -423,9 +423,11 @@ class Radio:
             if ajena is None:
                 self._reemplazar(plegada)
             estacion = plegada
-        anterior = self._estado.estacion
+        anterior, anterior_ajena = self._estado.estacion, self._ajena
         if ajena is None:
             self._estado.estacion = estacion.nombre
+        # antes de que suene: el primer evento de la emisora nueva ya se encamina como ajena (o propia)
+        self._ajena = (ajena[0], estacion, ajuste) if ajena is not None else None
         self._primera_pista = True
         compartida = ajena is not None or bool(self.publicada(estacion.nombre))
         try:
@@ -434,9 +436,8 @@ class Radio:
             else:
                 self._reproductor.sintonizar(estacion)
         except Exception:
-            self._estado.estacion = anterior
+            self._estado.estacion, self._ajena = anterior, anterior_ajena
             raise
-        self._ajena = (ajena[0], estacion, ajuste) if ajena is not None else None
         if self._router is not None and ser_oyente:
             self._estado.monitor_local = self._prender_monitor()
         self._guardar(self._estado)
@@ -587,9 +588,9 @@ class Radio:
         if self._planificador is None:
             raise DJInactivo("el DJ no está activo o no tiene la url del servicio")
         with self._lock:
-            self._requerir_propia()
-            if not self.encendida or self._estado.estacion is None:
+            if not self.encendida or (self._ajena is None and self._estado.estacion is None):
                 raise RadioApagada("no hay una estación sintonizada")
+            self._requerir_propia()
         return self._planificador.pedir_ahora(en_segundos)
 
     def dj_modo(self, nuevo: str | None = None) -> dict:
@@ -603,9 +604,11 @@ class Radio:
         if self._dj is None:
             raise DJInactivo("el DJ está apagado")
         with self._lock:
+            if not self.encendida or (self._ajena is None and self._estado.estacion is None):
+                raise RadioApagada("no hay una estación sintonizada")
             self._requerir_propia()
             estacion = next((e for e in self._estaciones if e.nombre == self._estado.estacion), None)
-            if not self.encendida or estacion is None:
+            if estacion is None:
                 raise RadioApagada("no hay una estación sintonizada")
             cfg = self._configuracion_dj(estacion.nombre)
             origen = Path(audio) if audio else None

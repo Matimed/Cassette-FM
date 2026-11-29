@@ -1228,3 +1228,71 @@ def test_reacomodar_otra_emisora_no_hace_nada():
     r2.sintonizar(e2)                                      # una propia sin compartir: tampoco
     r2.reacomodar(replace(e2, corrimiento=500.0))
     assert len(control2.llamadas) == 1
+
+
+def test_pedido_y_pliegue_antes_del_salteo_se_conservan_al_reengancharse():
+    r, control, reloj, e, tempo = en_marcha_compartida()
+    x, borde = proximo(e, reloj())
+    r.manejar_evento(cola(item(AJENO)))
+    reloj.t = borde
+    r.manejar_evento(cambio(AJENO, "Encolado", 150000))          # un pedido publicado
+    reloj.t = borde + 150.0
+    r.manejar_evento(cambio(x.uri))                              # termina: se pliega al corrimiento
+    publicada = r.eventos["agendas"][-1][0]
+    assert publicada.pedidos == () and publicada.corrimiento == pytest.approx(150.0)
+    _saltear_x(r, reloj, publicada)
+    reenganche = tempo.pendientes[-1]
+    reloj.t = next(transiciones(publicada, reloj()))[1]
+    reenganche.funcion()
+    esperado = list(islice(secuencia(publicada, reloj()), 100))
+    assert control.llamadas[-1] == ([p.uri for p, _ in esperado], int(esperado[0][1] * 1000))   # el corrimiento publicado, no el viejo
+
+
+def test_un_pedido_antes_del_salteo_se_conserva_al_reengancharse():
+    r, control, reloj, e, tempo = en_marcha_compartida()
+    _, borde = proximo(e, reloj())
+    r.manejar_evento(cola(item(AJENO)))
+    reloj.t = borde
+    r.manejar_evento(cambio(AJENO, "Encolado", 150000))
+    publicada = r.eventos["agendas"][-1][0]
+    assert [p.pista.uri for p in publicada.pedidos] == [AJENO]
+    reloj.t = borde + 150.0
+    r.manejar_evento(cambio(proximo(e, borde)[0].uri))           # el pedido terminó y volvió la agenda
+    plegada = r.eventos["agendas"][-1][0]
+    r.manejar_evento(cola(item(AJENO)))
+    reloj.t += 20
+    r.manejar_evento(cambio(AJENO, "Encolado", 150000))          # otro pedido, ya con la sintonía andando
+    publicada = r.eventos["agendas"][-1][0]
+    assert [p.pista.uri for p in publicada.pedidos] == [AJENO] and publicada.corrimiento == plegada.corrimiento
+    _saltear_x(r, reloj, publicada)
+    reenganche = tempo.pendientes[-1]
+    reloj.t = next(transiciones(publicada, reloj()))[1]
+    reenganche.funcion()
+    esperado = list(islice(secuencia(publicada, reloj()), 100))
+    assert control.llamadas[-1] == ([p.uri for p, _ in esperado], int(esperado[0][1] * 1000))
+
+
+def test_un_pedido_durante_el_salteo_publica_el_corrimiento_compartido():
+    r, control, reloj, e, tempo = en_marcha_compartida()
+    _saltear_x(r, reloj, e)
+    viejo = tempo.pendientes[-1]
+    r.manejar_evento(cola(item(AJENO)))
+    reloj.t += 30
+    r.manejar_evento(cambio(AJENO, "Encolado", 150000))
+    publicada, nuevo = r.eventos["agendas"][-1]
+    assert publicada.corrimiento == e.corrimiento and [p.pista.uri for p in publicada.pedidos] == [AJENO]
+    assert nuevo.pista.uri == AJENO
+    assert viejo.cancelado and not tempo.pendientes[-1].cancelado       # el corte se recalcula con la agenda compartida
+    n = len(control.llamadas)
+    viejo.funcion()                                                    # uno que ya había salido: no hace nada
+    assert len(control.llamadas) == n
+
+
+def test_el_reenganche_cancelado_que_ya_salio_no_hace_nada():
+    r, control, reloj, e, tempo = en_marcha_compartida()
+    _saltear_x(r, reloj, e)
+    reenganche = tempo.pendientes[-1]
+    r.reacomodar(e)
+    n = len(control.llamadas)
+    reenganche.funcion()
+    assert len(control.llamadas) == n
