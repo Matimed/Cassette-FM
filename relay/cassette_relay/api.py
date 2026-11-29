@@ -4,6 +4,7 @@ su sesión (`/entrar/<link>`, `/api/…`) y la administración (`/admin/…`).
 Credenciales: la web entra con la cookie firmada de `Cuentas`; la PC, con su token (`Authorization: Bearer`); la
 administración, con `ADMIN_PASSWORD` en el mismo encabezado. Ninguna aparece en los logs."""
 import asyncio
+import hashlib
 import hmac
 import html
 import json
@@ -17,6 +18,7 @@ from .almacen import Cuenta, Pc
 from .cadenas import Cadenas
 from .config import CALIDADES, Ajustes
 from .cuentas import DURACION_SESION, Cuentas, ErrorCuenta
+from .presencia import directorio, escuchando
 from .receptores import Receptor, Receptores
 from .trafico import Trafico
 
@@ -147,6 +149,8 @@ class Api:
         r.add_post("/api/salir", self.salir)
         r.add_get("/api/estado", self.estado)
         r.add_post("/api/sintonizar", self.sintonizar)
+        r.add_get("/api/cadenas", self.cadenas)
+        r.add_get("/api/presencia", self.presencia)
         r.add_post("/api/siguiente", self.siguiente)
         r.add_post("/api/anterior", self.anterior)
         r.add_get("/api/escuchar", self.escuchar)
@@ -168,6 +172,8 @@ class Api:
         ruta = request.path
         if ruta.startswith("/api/") and ruta not in _SIN_SESION:
             cuenta = self._cuentas.cuenta_de_sesion(request.cookies.get(COOKIE))
+            if cuenta is None and request.method == "GET" and ruta.startswith("/api/icono/"):
+                cuenta = self._cuenta_de_pc(request)              # la PC baja los logos de las cadenas ajenas
             if cuenta is None:
                 return _error(401, "hace falta entrar con el link que te da tu PC")
             request[CUENTA] = cuenta
@@ -194,6 +200,10 @@ class Api:
 
     def _pc(self, request: web.Request) -> Pc | None:
         return self._cuentas.pc_de_token(_bearer(request))
+
+    def _cuenta_de_pc(self, request: web.Request) -> Cuenta | None:
+        pc = self._pc(request)
+        return self._cuentas.cuenta(pc.cuenta_id) if pc is not None else None
 
     # --- registro y PCs ---
 
@@ -387,7 +397,53 @@ class Api:
         estacion = cuerpo.get("estacion")
         if not isinstance(estacion, str) or not estacion.strip():
             return _error(400, "falta la emisora")
-        return await self._orden(request, "sintonizar", estacion=estacion)
+        propia = request[CUENTA]
+        usuario = cuerpo.get("usuario", propia.usuario)
+        if not isinstance(usuario, str) or not usuario:
+            return _error(400, "usuario: el de la cadena donde está la emisora")
+        if usuario != propia.usuario:        # las propias las conoce la PC (también las que no publica): ella contesta
+            dueno = self._cuentas.por_usuario(usuario)
+            if dueno is None:
+                return _error(404, "ese usuario no existe")
+            if estacion not in self._cadenas.nombres_de(dueno.id):
+                return _error(404, "esa emisora no existe")
+        return await self._orden(request, "sintonizar", usuario=usuario, estacion=estacion)
+
+    # --- cadenas y presencia ---
+
+    async def cadenas(self, request: web.Request) -> web.Response:
+        """Las cadenas de todos (la de la sesión primero) con el logo de cada emisora y quién la escucha, sin contar a
+        quien pregunta."""
+        propia = request[CUENTA]
+        oyentes: dict[tuple[str, str], list[dict]] = {}
+        for e in self._escuchando_sin(propia):
+            s = e["sintonia"]
+            oyentes.setdefault((s["usuario"], s["emisora"]), []).append({"usuario": e["usuario"], "nombre": e["nombre"]})
+        cadenas = []
+        for c in sorted(directorio(self._cuentas, self._cadenas), key=lambda c: c["usuario"] != propia.usuario):
+            emisoras = []
+            for e in c["emisoras"]:
+                icono = None
+                if e["icono"] is not None:
+                    icono = (f"/api/icono/{urllib.parse.quote(c['usuario'], safe='')}/"
+                             f"{urllib.parse.quote(e['nombre'], safe='')}?v={urllib.parse.quote(e['icono'], safe='')}")
+                emisoras.append({"nombre": e["nombre"], "icono": icono,
+                                 "oyentes": oyentes.get((c["usuario"], e["nombre"]), [])})
+            cadenas.append({"usuario": c["usuario"], "nombre": c["nombre"], "emisoras": emisoras})
+        return web.json_response({"cadenas": cadenas})
+
+    def _escuchando_sin(self, cuenta: Cuenta) -> list[dict]:
+        return [e for e in escuchando(self._cuentas, self._cadenas, self._receptores) if e["usuario"] != cuenta.usuario]
+
+    async def presencia(self, request: web.Request) -> web.Response:
+        """Quién escucha qué (sin quien pregunta). Con ETag: la web pregunta seguido y casi siempre no cambió nada."""
+        cuerpo = json.dumps({"escuchando": self._escuchando_sin(request[CUENTA])}, ensure_ascii=False).encode()
+        etag = '"' + hashlib.sha256(cuerpo).hexdigest()[:16] + '"'
+        encabezados = {"ETag": etag, "Cache-Control": "no-cache"}
+        conocidos = [v.strip().removeprefix("W/") for v in request.headers.get("If-None-Match", "").split(",")]
+        if etag in conocidos:
+            return web.Response(status=304, headers=encabezados)
+        return web.Response(body=cuerpo, content_type="application/json", headers=encabezados)
 
     async def siguiente(self, request: web.Request) -> web.Response:
         _, error = await _json(request)

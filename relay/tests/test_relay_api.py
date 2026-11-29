@@ -1,5 +1,6 @@
 """La API del sitio central contra el sitio de verdad en un hilo: registro, links, sesiones, receptor elegido, audio,
 logos, tráfico y administración."""
+import hashlib
 import http.client
 import json
 import socket
@@ -11,7 +12,7 @@ import pytest
 from websockets.exceptions import ConnectionClosed, InvalidHandshake
 
 from ayudas_relay import (ADMIN, AJUSTES_RAPIDOS, CADENAS, CODIGO, CUENTAS, RECEPTORES, TRAFICO, RelayEnHilo,
-                          abrir_link, bearer, casa, cookie_de, entrar, esperar, link_web, pc_en_linea, recibir_tipo,
+                          abrir_link, bearer, casa, cookie_de, entrar, esperar, estado, link_web, pc_en_linea, recibir_tipo,
                           registrar)
 from cassette_relay.trafico import CABECERAS
 
@@ -285,11 +286,13 @@ def test_cerrar_sesiones_desde_la_pc(relay):
 @pytest.mark.parametrize("metodo, ruta", [
     ("GET", "/api/estado"), ("POST", "/api/sintonizar"), ("POST", "/api/siguiente"), ("POST", "/api/anterior"),
     ("GET", "/api/escuchar?calidad=64"), ("GET", "/api/icono/ana/A"), ("POST", "/api/links/pc"),
-    ("DELETE", "/api/pcs/1"), ("POST", "/api/salir"),
+    ("DELETE", "/api/pcs/1"), ("POST", "/api/salir"), ("GET", "/api/cadenas"), ("GET", "/api/presencia"),
 ])
 def test_sin_sesion_401(relay, metodo, ruta):
     token = registrar(relay, "ana")
     for headers in ({}, {"Cookie": "sesion=1.2.3.abc"}, bearer(token), {"Cookie": "sesion=1.²3.ab"}):
+        if ruta.startswith("/api/icono/") and "Authorization" in headers:
+            continue                                    # los logos también los baja la PC con su token
         r = relay.pedir(metodo, ruta, {} if metodo == "POST" else None, headers)
         assert r[0] == 401 and "error" in _json(r), headers
 
@@ -340,7 +343,7 @@ def test_orden_va_al_receptor_elegido(relay):
     status, _, cuerpo = relay.pedir("POST", "/api/sintonizar", {"estacion": "a/b?c"}, sesion)
     assert (status, json.loads(cuerpo)) == (200, {"ok": True})
     hilo.hilo.join(2)
-    assert hilo.recibido["estacion"] == "a/b?c"
+    assert hilo.recibido["estacion"] == "a/b?c" and hilo.recibido["usuario"] == "ana"
     # con `?pc=` va a esa
     pc1 = relay.en_loop(lambda: relay.app[CUENTAS].pc_de_token(token)).id
     hilo = _contestar(ws1, "siguiente")
@@ -515,6 +518,168 @@ def test_icono_por_usuario_y_emisora(relay):
     assert relay.pedir("GET", f"/api/icono/nadie/{quoted}", headers=sesion)[0] == 404
     assert relay.pedir("GET", "/api/icono/ana", headers=sesion)[0] == 404
     assert relay.pedir("GET", f"/api/icono/ana/{quoted}")[0] == 401
+
+
+# --- cadenas, presencia y sintonizar emisoras de otras cadenas ---
+
+def _con_cadena(relay, usuario, nombres, **estado):
+    """Registra la cuenta, publica su cadena con su PC (que queda en línea) y devuelve (token, cookie, ws)."""
+    token = registrar(relay, usuario)
+    ws = pc_en_linea(relay, token, **estado)
+    _publicar(ws, relay, usuario, nombres)
+    return token, entrar(relay, token), ws
+
+
+def _sintonia(usuario, emisora):
+    return {"usuario": usuario, "emisora": emisora}
+
+
+def _oyendo(relay, token, usuario, emisora, **campos):
+    """La PC de `token` en línea, sintonizada en esa emisora y con un oyente; espera a que el sitio lo sepa."""
+    ws = pc_en_linea(relay, token, sintonia=_sintonia(usuario, emisora), oyentes=1, **campos)
+    return ws
+
+
+def _cadenas(relay, sesion):
+    r = relay.pedir("GET", "/api/cadenas", headers=sesion)
+    assert r[0] == 200, r[2]
+    return _json(r)["cadenas"]
+
+
+def test_cadenas_propia_primero_y_sin_mi_presencia(relay):
+    _, zeta, ws_zeta = _con_cadena(relay, "zeta", ["Z1"], sintonia=_sintonia("ana", "Rock"), oyentes=1)   # yo mismo
+    _, _, ws_ana = _con_cadena(relay, "ana", ["Rock", "Jazz"], sintonia=_sintonia("ana", "Jazz"), oyentes=1)
+    _, _, ws_beto = _con_cadena(relay, "beto", [])
+    ws_carla = _oyendo(relay, registrar(relay, "carla"), "ana", "Rock")
+    esperado = [[{"usuario": "carla", "nombre": "Carla"}], [{"usuario": "ana", "nombre": "Ana"}]]
+    assert esperar(lambda: [e["oyentes"] for e in _cadenas(relay, zeta)[1]["emisoras"]] == esperado)
+    cadenas = _cadenas(relay, zeta)
+    assert [c["usuario"] for c in cadenas] == ["zeta", "ana", "beto", "carla"]   # la mía, el resto por usuario
+    assert cadenas[0] == {"usuario": "zeta", "nombre": "Zeta",
+                          "emisoras": [{"nombre": "Z1", "icono": None, "oyentes": []}]}
+    assert cadenas[1]["nombre"] == "Ana" and [e["nombre"] for e in cadenas[1]["emisoras"]] == ["Rock", "Jazz"]
+    assert cadenas[2]["emisoras"] == [] and cadenas[3]["emisoras"] == []
+    assert all(ws is not None for ws in (ws_zeta, ws_ana, ws_beto, ws_carla))      # las PCs siguen conectadas
+
+
+def test_cadenas_icono_con_version_y_nombres_codificados(relay):
+    nombre = "a/b?c"
+    token, _, ws = _con_cadena(relay, "ana", [nombre, "Sin logo"])
+    sesion = entrar(relay, registrar(relay, "beto"))
+    quoted = urllib.parse.quote(nombre, safe="")
+    assert relay.pedir("PUT", f"/casa/icono/{quoted}?v=v%201%26x", PNG,
+                       {"Content-Type": "image/png", **bearer(token)})[0] == 204
+    [beto, ana] = _cadenas(relay, sesion)
+    assert [c["usuario"] for c in (beto, ana)] == ["beto", "ana"]
+    assert [e["nombre"] for e in ana["emisoras"]] == [nombre, "Sin logo"]
+    assert ana["emisoras"][0]["icono"] == f"/api/icono/ana/{quoted}?v=v%201%26x"
+    assert ana["emisoras"][1]["icono"] is None
+    status, headers, datos = relay.pedir("GET", ana["emisoras"][0]["icono"], headers=sesion)      # la URL sirve
+    assert status == 200 and datos == PNG and headers["Cache-Control"] == "private, max-age=31536000, immutable"
+    assert ws
+
+
+def test_presencia_sin_la_propia(relay):
+    tok_ana, ana, _ = _con_cadena(relay, "ana", ["Rock"])
+    tok_beto, beto, _ = _con_cadena(relay, "beto", ["Jazz"])
+    _oyendo(relay, tok_ana, "beto", "Jazz")
+    _oyendo(relay, tok_beto, "ana", "Rock")
+    assert esperar(lambda: _json(relay.pedir("GET", "/api/presencia", headers=ana))["escuchando"] != [])
+    assert _json(relay.pedir("GET", "/api/presencia", headers=ana)) == {
+        "escuchando": [{"usuario": "beto", "nombre": "Beto", "sintonia": _sintonia("ana", "Rock")}]}
+    assert _json(relay.pedir("GET", "/api/presencia", headers=beto)) == {
+        "escuchando": [{"usuario": "ana", "nombre": "Ana", "sintonia": _sintonia("beto", "Jazz")}]}
+
+
+def test_presencia_etag_y_304(relay):
+    tok_ana, ana, _ = _con_cadena(relay, "ana", ["Rock"])
+    _, beto, _ = _con_cadena(relay, "beto", [])
+    _oyendo(relay, tok_ana, "ana", "Rock")
+    assert esperar(lambda: _json(relay.pedir("GET", "/api/presencia", headers=beto))["escuchando"] != [])
+    status, headers, cuerpo = relay.pedir("GET", "/api/presencia", headers=beto)
+    etag = headers["ETag"]
+    assert status == 200 and headers["Cache-Control"] == "no-cache"
+    assert etag == '"' + hashlib.sha256(cuerpo).hexdigest()[:16] + '"'
+    status, headers, cuerpo = relay.pedir("GET", "/api/presencia", headers={**beto, "If-None-Match": etag})
+    assert (status, cuerpo) == (304, b"") and headers["ETag"] == etag
+    assert relay.pedir("GET", "/api/presencia", headers={**beto, "If-None-Match": '"otro"'})[0] == 200
+    assert relay.pedir("GET", "/api/presencia", headers={**beto, "If-None-Match": f'"x", {etag}'})[0] == 304
+
+
+def test_presencia_cambia_el_etag(relay):
+    tok_ana, ana, ws_ana = _con_cadena(relay, "ana", ["Rock", "Jazz"])
+    _, beto, _ = _con_cadena(relay, "beto", [])
+    vacio = relay.pedir("GET", "/api/presencia", headers=beto)[1]["ETag"]
+    ws_ana.send(json.dumps(estado(seq=2, sintonia=_sintonia("ana", "Rock"), oyentes=1)))
+    assert esperar(lambda: relay.pedir("GET", "/api/presencia", headers=beto)[1]["ETag"] != vacio)
+    rock = relay.pedir("GET", "/api/presencia", headers=beto)[1]["ETag"]
+    ws_ana.send(json.dumps(estado(seq=3, sintonia=_sintonia("ana", "Jazz"), oyentes=1)))
+    assert esperar(lambda: relay.pedir("GET", "/api/presencia", headers=beto)[1]["ETag"] not in (vacio, rock))
+    ws_ana.send(json.dumps(estado(seq=4, sintonia=_sintonia("ana", "Jazz"), oyentes=0)))
+    assert esperar(lambda: relay.pedir("GET", "/api/presencia", headers=beto)[1]["ETag"] == vacio)
+
+
+def test_sintonizar_ajena_manda_la_orden_con_usuario(relay):
+    _con_cadena(relay, "ana", ["Rock"])
+    tok_beto = registrar(relay, "beto")
+    beto = entrar(relay, tok_beto)
+    ws = pc_en_linea(relay, tok_beto)
+    hilo = _contestar(ws, "sintonizar")
+    r = relay.pedir("POST", "/api/sintonizar", {"usuario": "ana", "estacion": "Rock"}, beto)
+    assert (r[0], _json(r)) == (200, {"ok": True})
+    hilo.hilo.join(2)
+    assert hilo.recibido["usuario"] == "ana" and hilo.recibido["estacion"] == "Rock"
+
+
+def test_sintonizar_sin_usuario_es_la_propia(relay):
+    tok = registrar(relay, "beto")
+    beto = entrar(relay, tok)
+    ws = pc_en_linea(relay, tok)
+    hilo = _contestar(ws, "sintonizar")
+    assert relay.pedir("POST", "/api/sintonizar", {"estacion": "Una de carpeta"}, beto)[0] == 200
+    hilo.hilo.join(2)
+    assert hilo.recibido["usuario"] == "beto" and hilo.recibido["estacion"] == "Una de carpeta"
+    hilo = _contestar(ws, "sintonizar")                                    # con el propio usuario es lo mismo
+    assert relay.pedir("POST", "/api/sintonizar", {"usuario": "beto", "estacion": "B"}, beto)[0] == 200
+    hilo.hilo.join(2)
+    assert hilo.recibido["usuario"] == "beto"
+
+
+def test_sintonizar_usuario_o_emisora_inexistente(relay):
+    _con_cadena(relay, "ana", ["Rock"])
+    tok = registrar(relay, "beto")
+    beto = entrar(relay, tok)
+    ws = pc_en_linea(relay, tok)
+    r = relay.pedir("POST", "/api/sintonizar", {"usuario": "nadie", "estacion": "Rock"}, beto)
+    assert (r[0], _json(r)) == (404, {"error": "ese usuario no existe"})
+    r = relay.pedir("POST", "/api/sintonizar", {"usuario": "ana", "estacion": "Fantasma"}, beto)
+    assert (r[0], _json(r)) == (404, {"error": "esa emisora no existe"})
+    for cuerpo in ({"usuario": 3, "estacion": "Rock"}, {"usuario": "", "estacion": "Rock"}, {"usuario": "ana"}):
+        assert relay.pedir("POST", "/api/sintonizar", cuerpo, beto)[0] == 400
+    with pytest.raises(AssertionError):                                    # ninguna llegó a la PC
+        recibir_tipo(ws, "sintonizar", timeout=0.5)
+
+
+def test_icono_con_token_de_pc(relay):
+    token, _, _ = _con_cadena(relay, "ana", ["Rock"])
+    tok_beto = registrar(relay, "beto")
+    assert relay.pedir("PUT", "/casa/icono/Rock?v=v1", PNG, {"Content-Type": "image/png", **bearer(token)})[0] == 204
+    status, headers, datos = relay.pedir("GET", "/api/icono/ana/Rock?v=v1", headers=bearer(tok_beto))
+    assert status == 200 and datos == PNG and headers["Content-Type"] == "image/png"
+    assert relay.pedir("GET", "/api/icono/ana/Rock", headers=bearer("token-que-no-existe"))[0] == 401
+    assert relay.pedir("GET", "/api/icono/ana/Rock")[0] == 401
+    assert relay.pedir("GET", "/api/icono/ana/Otra", headers=bearer(tok_beto))[0] == 404
+    assert relay.pedir("GET", "/api/icono/ana/Rock", headers={"Authorization": "Basic abc"})[0] == 401
+
+
+def test_cadenas_y_presencia_piden_sesion(relay):
+    token = registrar(relay, "ana")
+    for ruta in ("/api/cadenas", "/api/presencia"):
+        for headers in ({}, bearer(token), {"Cookie": "sesion=1.2.3.abc"}):     # un token de PC no sirve
+            r = relay.pedir("GET", ruta, headers=headers)
+            assert r[0] == 401 and "error" in _json(r), (ruta, headers)
+        assert relay.pedir("GET", ruta, headers=entrar(relay, token))[0] == 200
+    assert relay.pedir("POST", "/api/sintonizar", {"estacion": "A"}, bearer(token))[0] == 401
 
 
 # --- PCs de la cuenta ---

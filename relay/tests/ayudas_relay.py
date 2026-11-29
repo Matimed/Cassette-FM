@@ -183,10 +183,10 @@ def recibir_tipo(ws, tipo, timeout=3.0):
     raise AssertionError(f"no llegó un {tipo!r}")
 
 
-def estado(seq=1, estacion="A", iconos=None, oyentes=0, estaciones=("A", "B", "Más Gasolina F.M.", "a/b?c")):
+def estado(seq=1, estacion="A", iconos=None, oyentes=0, estaciones=("A", "B", "Más Gasolina F.M.", "a/b?c"), **extra):
     return {"tipo": "estado", "seq": seq, "encendida": True, "estacion": estacion, "pista": "Artista - Tema",
             "fuente": "local", "segundo": 12.5, "estaciones": list(estaciones), "iconos": iconos or {},
-            "oyentes": oyentes}
+            "oyentes": oyentes, **extra}
 
 
 def pc_en_linea(relay, token, **campos):
