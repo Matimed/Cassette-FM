@@ -93,8 +93,14 @@ Lo que falta te toca a vos (piden tu celular o tu navegador), en este orden:
        -D ~/.local/share/cassette-fm/dev/soloist/datos -C ~/.local/share/cassette-fm/dev/cache/cassette-fm/soloist --pair
    ```
 
-   En el celular, tocá el ícono de dispositivos y elegí **«cassette-fm dev»**. Cuando diga que quedó emparejado, cortalo con
-   Ctrl+C si no termina solo.
+   (Con la unidad `cassette-soloist-dev` detenida: comparten la carpeta de datos.) Tocá el ícono de dispositivos y elegí
+   **«cassette-fm dev»**; termina solo con «pairing complete, credentials stored». Quedó bien si existe
+   `~/.local/share/cassette-fm/dev/soloist/datos/settings`; si no, la radio salta de emisora en emisora sin sonar y el
+   log de Soloist dice «waiting for login».
+
+   **Si no aparece en el celular:** con las redes de Docker levantadas, Soloist se anuncia con la IP de un puente de
+   Docker (172.x) en vez de la de la LAN, y el celular no llega. Emparejá desde el **Spotify de escritorio de esta PC**,
+   que sí llega a esa IP. (Lo mismo vale si algún día hay que volver a emparejar la radio de siempre.)
 2. **Darle permiso de Spotify** a la instancia de desarrollo (se abre el navegador; su token es propio):
 
    ```fish
