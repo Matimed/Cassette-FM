@@ -73,6 +73,9 @@ class Cadenas(Protocol):
     def escuchar_cambios(self, funcion: Callable[[int, str, str | None], None]) -> None:
         """`funcion(cuenta_id, "agenda" | "cadena" | "icono" | "olvidada", emisora o None)` tras cada cambio."""
 
+    def escuchar_quitadas(self, funcion: Callable[[int, list[str], str | None], None]) -> None:
+        """`funcion(cuenta_id, nombres, usuario o None)` cuando esas emisoras dejan de estar en la cadena."""
+
 
 def nombre_en_ruta(request: web.Request, prefijo: str) -> str:
     """El nombre de la emisora tal como vino en la ruta (url-encoded, puede tener `/` y `?` codificados)."""
@@ -139,7 +142,8 @@ class Receptor:
         self.servida: tuple[tuple[str, str], dict] | None = None   # `((usuario, emisora), catálogo)` de la última ajena que pidió
         self.conectado_desde = 0.0                   # cuándo abrió el control vigente (con `reloj`)
         self.desconectado_desde: float | None = None  # cuándo se cortó su último control (con `reloj`)
-        self.oyentes = Oyentes(self._mandar_demanda, gracia=ajustes.gracia, cola_segundos=ajustes.cola_segundos)
+        self.oyentes = Oyentes(self._mandar_demanda, gracia=ajustes.gracia, cola_segundos=ajustes.cola_segundos,
+                               al_cambiar_oyentes=lambda: self._grupo.marcar_cambio())
         self._a = ajustes
         self._cuentas = cuentas
         self._cadenas = cadenas
@@ -173,7 +177,10 @@ class Receptor:
         if not self.en_linea:
             return 503, {"error": "la radio está fuera de línea"}
         if tipo == "sintonizar":
-            campos.setdefault("usuario", self._cuentas.cuenta(self.pc.cuenta_id).usuario)   # siempre dice de quién es
+            cuenta = self._cuentas.cuenta(self.pc.cuenta_id)
+            if cuenta is None:                                  # la cuenta se borró justo ahora
+                return 503, {"error": "la radio está fuera de línea"}
+            campos.setdefault("usuario", cuenta.usuario)        # siempre dice de quién es
         ident = str(next(self._ids))
         futuro = asyncio.get_running_loop().create_future()
         self._ordenes[ident] = futuro
@@ -446,6 +453,7 @@ class Receptores:
         self._ultima_difusion: float | None = None     # cuándo corrió el último (con el reloj del loop)
         self._cerrado = False
         cadenas.escuchar_cambios(self._cambio_de_cadenas)
+        cadenas.escuchar_quitadas(self._emisoras_quitadas)
         cuentas.escuchar_bajas(self._bajas)
         cuentas.escuchar_publica(self._publica_nueva)
         cuentas.consultar_conexiones(self._conectada)
@@ -514,9 +522,12 @@ class Receptores:
             await asyncio.sleep(espera)
         self._ultima_difusion = asyncio.get_running_loop().time()
         self._difusion = None                          # desde acá, un cambio programa el próximo
-        directorio_, presencia = self.difusion()
-        for receptor in list(self._por_pc.values()):
-            receptor.difundir(directorio_, presencia)
+        try:
+            directorio_, presencia = self.difusion()
+            for receptor in list(self._por_pc.values()):
+                receptor.difundir(directorio_, presencia)
+        except Exception:
+            _log.exception("falló el reparto del directorio y la presencia")
 
     # --- cambios en las cadenas ---
 
@@ -531,7 +542,6 @@ class Receptores:
             self.marcar_cambio()
         origen = _ORIGEN.get()
         if que == "olvidada":
-            self._quitar_las_de_cuentas_borradas()
             return
         dueno = self._cuentas.cuenta(cuenta_id)
         if dueno is None:
@@ -551,10 +561,7 @@ class Receptores:
             sintonia = sintonia_de(r)
             if not r.en_linea or r.pc.id == origen or sintonia is None or sintonia[0] != dueno.usuario:
                 continue
-            if sintonia[1] not in nombres:
-                if r.servida is not None and r.servida[0] == sintonia:     # una que nunca se le dio no se le quita
-                    r.servida = None
-                    r.avisar({"tipo": "emisora_quitada", "usuario": sintonia[0], "emisora": sintonia[1]})
+            if sintonia[1] not in nombres:                    # ya no está: se lo dice `_emisoras_quitadas`
                 continue
             mensaje = self.mensaje_emisora(dueno, sintonia[1])
             previo = r.servida[1] if r.servida is not None and r.servida[0] == sintonia else None
@@ -563,18 +570,26 @@ class Receptores:
             r.servida = (sintonia, mensaje["catalogo"])
             r.avisar(mensaje)
 
-    def _quitar_las_de_cuentas_borradas(self) -> None:
-        """Una cuenta se borró: a quien le había pedido una emisora suya (y sigue en ella), que se quitó."""
+    def _emisoras_quitadas(self, cuenta_id: int, nombres: list[str], usuario: str | None) -> None:
+        """Esas emisoras de la cuenta dejaron de estar (cadena sin ellas o cuenta borrada): a todo receptor en línea
+        que dice estar sintonizado en una, que se quitó. No depende de lo que se le haya servido antes (el sitio pudo
+        reiniciarse). Una `sintonia` que nunca existió no está entre las quitadas, así que no recibe nada."""
+        if usuario is None:
+            dueno = self._cuentas.cuenta(cuenta_id)
+            usuario = dueno.usuario if dueno is not None else None
+        origen = _ORIGEN.get()
+        quitadas = set(nombres)
         for r in list(self._por_pc.values()):
-            if r.servida is None or not r.en_linea:
-                continue
-            (usuario, emisora), _ = r.servida
-            if self._cuentas.por_usuario(usuario) is not None:
-                continue
             sintonia = sintonia_de(r)
-            if sintonia is None or sintonia == (usuario, emisora):
-                r.servida = None
-                r.avisar({"tipo": "emisora_quitada", "usuario": usuario, "emisora": emisora})
+            if not r.en_linea or r.pc.id == origen or sintonia is None or sintonia[1] not in quitadas:
+                continue
+            if usuario is not None:
+                if sintonia[0] != usuario:
+                    continue
+            elif self._cuentas.por_usuario(sintonia[0]) is not None:     # dueño desconocido: solo cuentas ya borradas
+                continue
+            r.servida = None
+            r.avisar({"tipo": "emisora_quitada", "usuario": sintonia[0], "emisora": sintonia[1]})
 
     async def cerrar(self) -> None:
         self._cerrado = True

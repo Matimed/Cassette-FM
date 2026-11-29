@@ -46,6 +46,9 @@ class CadenasFalsas:
     def escuchar_cambios(self, funcion):
         pass
 
+    def escuchar_quitadas(self, funcion):
+        pass
+
     def nombres_de(self, cuenta_id):
         return list(self.emisoras.get(cuenta_id, []))
 
@@ -880,6 +883,66 @@ def test_emisora_quitada_a_los_sintonizados():
         assert await recibir(ws_carla, "emisora_quitada") == {"tipo": "emisora_quitada", "usuario": "ana",
                                                               "emisora": "Jazz"}
         await no_llega(ws_beto, "emisora_quitada")                             # a Beto ya se le había dicho
+    correr(escenario, con_cadenas)
+
+
+def test_emisora_quitada_sin_haberla_pedido_antes():
+    """Tras un reinicio del sitio no queda memoria de lo que se le sirvió a cada PC: igual se le avisa."""
+    async def escenario(m):
+        ana, _, tok_ana = await m.cuenta("ana")
+        _, _, tok_beto = await m.cuenta("beto")
+        _, _, tok_carla = await m.cuenta("carla")
+        await publicar(m, ana, "Rock", "Jazz")
+        ws_ana = await m.pc_en_linea(tok_ana)
+        ws_beto = await sintonizada(m, tok_beto, "ana", "Rock")              # sin `pedir_emisora`
+        ws_carla = await sintonizada(m, tok_carla, "ana", "Jazz")
+        await ws_ana.send_json(cadena("v2", emisora("Jazz")))
+        assert await recibir(ws_beto, "emisora_quitada") == {"tipo": "emisora_quitada", "usuario": "ana",
+                                                             "emisora": "Rock"}
+        await no_llega(ws_carla, "emisora_quitada")
+        await m.cuentas.borrar(ana.id)
+        m.cadenas.olvidar(ana.id, "ana")
+        assert (await recibir(ws_carla, "emisora_quitada"))["emisora"] == "Jazz"
+    correr(escenario, con_cadenas)
+
+
+def test_emisora_quitada_al_borrar_la_cuenta_sin_saber_el_usuario():
+    async def escenario(m):
+        ana, _, _ = await m.cuenta("ana")
+        _, _, tok_beto = await m.cuenta("beto")
+        await publicar(m, ana, "Rock")
+        ws_beto = await sintonizada(m, tok_beto, "ana", "Rock")
+        await m.cuentas.borrar(ana.id)
+        m.cadenas.olvidar(ana.id)                                              # como lo llaman los tests viejos
+        assert (await recibir(ws_beto, "emisora_quitada"))["usuario"] == "ana"
+    correr(escenario, con_cadenas)
+
+
+def test_presencia_sigue_al_oyente_de_la_web_cuando_se_va():
+    async def escenario(m):
+        ana, _, tok_ana = await m.cuenta("ana")
+        _, _, tok_beto = await m.cuenta("beto")
+        await publicar(m, ana, "Rock")
+        ws_beto = await m.pc_en_linea(tok_beto)
+        await recibir(ws_beto, "presencia")
+        await asyncio.sleep(ENTRE)
+        ws_ana = await sintonizada(m, tok_ana, "ana", "Rock", oyentes=0)
+        oyente = receptor_de(m, tok_ana).oyentes.agregar(96, ana.id)
+        assert (await recibir(ws_beto, "presencia"))["escuchando"][0]["usuario"] == "ana"
+        await asyncio.sleep(ENTRE)
+        receptor_de(m, tok_ana).oyentes.quitar(oyente)       # la gracia de la calidad dura 5 s: no hay que esperarla
+        assert (await recibir(ws_beto, "presencia", timeout=1.5))["escuchando"] == []
+        assert not ws_ana.closed
+    correr(escenario, con_cadenas, dataclasses.replace(AJUSTES_AJENAS, gracia=5.0))
+
+
+def test_orden_con_la_cuenta_ya_borrada_no_se_cae():
+    async def escenario(m):
+        cuenta, _, token = await m.cuenta("ana")
+        await m.pc_en_linea(token)
+        r = receptor_de(m, token)
+        m.cuentas._cuentas.pop(cuenta.id)                    # la cuenta desaparece justo antes de la orden
+        assert await r.orden("sintonizar", estacion="Rock") == (503, {"error": "la radio está fuera de línea"})
     correr(escenario, con_cadenas)
 
 

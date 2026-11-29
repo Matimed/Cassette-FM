@@ -53,8 +53,9 @@ class Oyente:
 
 class Oyentes:
     def __init__(self, al_cambiar_demanda: Callable[[list[int]], None], gracia: float = 10.0,
-                 cola_segundos: float = 15.0):
+                 cola_segundos: float = 15.0, al_cambiar_oyentes: Callable[[], None] | None = None):
         self._avisar = al_cambiar_demanda
+        self._al_cambiar_oyentes = al_cambiar_oyentes or (lambda: None)     # entra o sale un oyente, sin gracia
         self._gracia = gracia
         self._cola_segundos = cola_segundos
         self._por_calidad: dict[int, list[Oyente]] = {k: [] for k in CALIDADES}
@@ -69,6 +70,7 @@ class Oyentes:
             espera.cancel()
         _log.info("entra un oyente de %d kbps (%d en esa calidad)", kbps, len(self._por_calidad[kbps]))
         self._revisar()
+        self._al_cambiar_oyentes()
         return oyente
 
     def quitar(self, oyente: Oyente) -> None:
@@ -80,6 +82,7 @@ class Oyentes:
         if not lista:
             loop = asyncio.get_running_loop()
             self._en_gracia[oyente.kbps] = loop.call_later(self._gracia, self._vencio, oyente.kbps)
+        self._al_cambiar_oyentes()
 
     def cortar_todos(self) -> int:
         """Cierra a todos los oyentes (la PC que los alimentaba se dio de baja). Cada oyente cerrado termina su pedido

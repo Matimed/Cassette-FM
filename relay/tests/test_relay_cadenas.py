@@ -359,6 +359,27 @@ def test_escuchar_cambios_avisa_cada_escritura():
     correr_cadenas(escenario)
 
 
+def test_escuchar_quitadas_dice_que_emisoras_se_fueron():
+    async def escenario(almacen, cadenas):
+        quitadas = []
+        cadenas.escuchar_quitadas(lambda *a: quitadas.append(a))
+        cadenas.escuchar_quitadas(lambda *a: 1 / 0)                       # uno que falla no frena a los demás
+        assert await cadenas.publicar(1, cadena("v1", emisora("Rock"), emisora("Jazz"), emisora("Cafe")))
+        assert quitadas == []                                              # la primera vez no se quitó nada
+        assert await cadenas.publicar(1, cadena("v2", emisora("Jazz")))
+        cadenas.olvidar(1, "ana")
+        assert quitadas == [(1, ["Rock", "Cafe"], None), (1, ["Jazz"], "ana")]
+        cadenas.olvidar(2)                                                 # sin cadena: nada que quitar
+        assert len(quitadas) == 2
+        otra = Cadenas(almacen)                                            # tras un reinicio, lo guardado cuenta
+        await otra.cargar()
+        avisos = []
+        otra.escuchar_quitadas(lambda *a: avisos.append(a))
+        assert await otra.publicar(1, cadena("v3", emisora("Nueva")))
+        assert avisos == [(1, ["Jazz"], None)]
+    correr_cadenas(escenario)
+
+
 def test_catalogo_y_agenda_de():
     async def escenario(almacen, cadenas):
         assert cadenas.catalogo_de(1, "Rock") is None and cadenas.agenda_de(1, "Rock") is None

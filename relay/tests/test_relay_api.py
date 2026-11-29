@@ -576,7 +576,6 @@ def test_cadenas_icono_con_version_y_nombres_codificados(relay):
     assert ana["emisoras"][1]["icono"] is None
     status, headers, datos = relay.pedir("GET", ana["emisoras"][0]["icono"], headers=sesion)      # la URL sirve
     assert status == 200 and datos == PNG and headers["Cache-Control"] == "private, max-age=31536000, immutable"
-    assert ws
 
 
 def test_presencia_sin_la_propia(relay):

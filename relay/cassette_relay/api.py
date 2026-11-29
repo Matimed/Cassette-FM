@@ -265,8 +265,9 @@ class Api:
 
     async def _borrar_cuenta(self, cuenta_id: int) -> None:
         """Borra la cuenta (sus PCs se cortan en el acto, vía las bajas de `Cuentas`) y lo que publicó."""
+        cuenta = self._cuentas.cuenta(cuenta_id)
         await self._cuentas.borrar(cuenta_id)
-        self._cadenas.olvidar(cuenta_id)
+        self._cadenas.olvidar(cuenta_id, cuenta.usuario if cuenta is not None else None)
         _log.info("se borró la cuenta %d", cuenta_id)
 
     # --- entrar a la web ---

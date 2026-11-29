@@ -122,6 +122,7 @@ class Cadenas:
         self._emisoras: dict[int, dict[str, EmisoraGuardada]] = {}      # cuenta -> nombre -> emisora, en orden
         self._locks: dict[int, asyncio.Lock] = {}
         self._oyentes: list[Callable[[int, str, str | None], None]] = []
+        self._oyentes_de_quitadas: list[Callable[[int, list[str], str | None], None]] = []
 
     async def cargar(self) -> None:
         """Trae todo de la base (al arrancar el sitio)."""
@@ -135,12 +136,28 @@ class Cadenas:
             emisoras.setdefault(e.cuenta_id, {})[e.nombre] = e
         self._versiones, self._emisoras = versiones, emisoras
 
-    def olvidar(self, cuenta_id: int) -> None:
-        """Saca a la cuenta de la memoria (se borró)."""
+    def olvidar(self, cuenta_id: int, usuario: str | None = None) -> None:
+        """Saca a la cuenta de la memoria (se borró). `usuario` es el de la cuenta, para decirle a quien escuchaba una
+        de sus emisoras que ya no está (la cuenta ya no se puede consultar)."""
         self._versiones.pop(cuenta_id, None)
-        self._emisoras.pop(cuenta_id, None)
+        nombres = list(self._emisoras.pop(cuenta_id, {}))
         self._locks.pop(cuenta_id, None)
         self._avisar(cuenta_id, "olvidada", None)
+        if nombres:
+            self._avisar_quitadas(cuenta_id, nombres, usuario)
+
+    def escuchar_quitadas(self, funcion: Callable[[int, list[str], str | None], None]) -> None:
+        """`funcion(cuenta_id, nombres, usuario)` se llama cuando emisoras de una cadena guardada dejan de estar: al
+        publicar una cadena sin algunas de las que había (guardadas en memoria o cargadas de la base al arrancar) y al
+        olvidar una cuenta (con su `usuario` si se lo pasaron, si no None)."""
+        self._oyentes_de_quitadas.append(funcion)
+
+    def _avisar_quitadas(self, cuenta_id: int, nombres: list[str], usuario: str | None) -> None:
+        for funcion in self._oyentes_de_quitadas:
+            try:
+                funcion(cuenta_id, list(nombres), usuario)
+            except Exception:
+                _log.exception("falló un aviso de emisoras quitadas")
 
     def escuchar_cambios(self, funcion: Callable[[int, str, str | None], None]) -> None:
         """`funcion(cuenta_id, qué, emisora)` se llama después de cada escritura que se guardó: `"agenda"` y `"icono"`
@@ -214,6 +231,9 @@ class Cadenas:
             self._emisoras[cuenta_id] = nuevas
             self._versiones[cuenta_id] = version
             self._avisar(cuenta_id, "cadena", None)
+            quitadas = [n for n in previas if n not in nuevas]
+            if quitadas:
+                self._avisar_quitadas(cuenta_id, quitadas, None)
         return True
 
     async def agenda(self, cuenta_id: int, mensaje: object) -> bool:
