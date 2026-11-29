@@ -138,6 +138,18 @@ def crear_servidor_lan(radio, difusor, token, host: str, puerto: int, ajenas=Non
                 return self._error(401, "no autorizado")
             accion()
 
+        def _largo_del_cuerpo(self) -> int | None:
+            """El `Content-Length` (0 si falta); si no es un entero válido responde 400 y devuelve None."""
+            crudo = self.headers.get("Content-Length")
+            try:
+                largo = int(crudo) if crudo else 0
+                if largo < 0 or not (crudo or "0").strip().isdigit():
+                    raise ValueError
+            except ValueError:
+                self._error(400, "Content-Length inválido")
+                return None
+            return largo
+
         def _cadenas(self) -> None:
             self._responder(200, vista_cadenas.cadenas(radio, ajenas, usuario_propio()))
 
@@ -164,19 +176,24 @@ def crear_servidor_lan(radio, difusor, token, host: str, puerto: int, ajenas=Non
             self.send_header("Content-Length", str(len(datos)))
             self.send_header("ETag", f'"{version}"')
             self.send_header("Cache-Control", "no-cache")
+            self.send_header("X-Content-Type-Options", "nosniff")
             self.end_headers()
             self.wfile.write(datos)
 
         def _sintonizar(self) -> None:
             """`{"usuario"?, "estacion"}`: una emisora de cualquier cadena. Sin `oir_aca`, como `/station/`."""
-            largo = int(self.headers.get("Content-Length") or 0)
+            largo = self._largo_del_cuerpo()
+            if largo is None:
+                return
             try:
                 datos = json.loads(self.rfile.read(min(largo, 65536)).decode("utf-8")) if largo else {}
             except (ValueError, UnicodeDecodeError):
                 return self._error(400, "el cuerpo no es JSON válido")
             usuario, nombre = datos.get("usuario") if isinstance(datos, dict) else None, \
                 datos.get("estacion") if isinstance(datos, dict) else None
-            if not isinstance(nombre, str) or (usuario is not None and (not isinstance(usuario, str) or not usuario)):
+            if usuario == "":
+                usuario = None                # la cadena propia sin cuenta publica `usuario: ""`: una emisora propia
+            if not isinstance(nombre, str) or (usuario is not None and not isinstance(usuario, str)):
                 return self._error(400, "falta la emisora (y, si es de otra cadena, su 'usuario')")
             try:
                 if usuario is None:
@@ -204,7 +221,9 @@ def crear_servidor_lan(radio, difusor, token, host: str, puerto: int, ajenas=Non
             self._responder(200, estado_publico(estado, iconos_publicos(estado.get("iconos") or {})))
 
         def _estacion(self) -> None:
-            largo = int(self.headers.get("Content-Length") or 0)
+            largo = self._largo_del_cuerpo()
+            if largo is None:
+                return
             if largo:
                 self.rfile.read(min(largo, 65536))
             nombre = urllib.parse.unquote(self._ruta()[len("/station/"):])

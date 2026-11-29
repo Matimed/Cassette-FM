@@ -316,3 +316,56 @@ def test_iconos_ajenos_version_rara_no_escapa_de_la_carpeta(tmp_path):
 def test_iconos_ajenos_error_al_bajar_es_none(tmp_path):
     iconos, _ = _iconos(tmp_path, OSError("sin red"))
     assert iconos.ruta("juan", "Rock", "v1") is None
+
+
+def test_iconos_ajenos_una_bajada_lenta_no_bloquea_un_acierto_de_cache(tmp_path):
+    import threading
+    from cassette_fm.ajenas import IconosAjenos
+    en_curso, soltar = threading.Event(), threading.Event()
+
+    def bajar(usuario, nombre, version):
+        if nombre == "Lenta":
+            en_curso.set()
+            assert soltar.wait(5)
+        return "image/png", b"\x89PNG-" + nombre.encode()
+
+    iconos = IconosAjenos(tmp_path / "iconos-ajenos", bajar)
+    rapida = iconos.ruta("juan", "Rapida", "v1")           # ya en la caché
+    resultado = {}
+    hilo = threading.Thread(target=lambda: resultado.update(ruta=iconos.ruta("juan", "Lenta", "v1")), daemon=True)
+    hilo.start()
+    assert en_curso.wait(5)
+    # con la bajada de la otra en curso, un acierto de caché y otra bajada distinta siguen andando
+    asegurado = []
+    otro = threading.Thread(target=lambda: asegurado.append((iconos.ruta("juan", "Rapida", "v1"),
+                                                             iconos.ruta("juan", "Otra", "v1"))), daemon=True)
+    otro.start()
+    otro.join(2)
+    assert not otro.is_alive() and asegurado[0][0] == rapida and asegurado[0][1].read_bytes() == b"\x89PNG-Otra"
+    soltar.set()
+    hilo.join(5)
+    assert resultado["ruta"].read_bytes() == b"\x89PNG-Lenta"
+
+
+def test_iconos_ajenos_dos_pedidos_del_mismo_logo_bajan_una_vez(tmp_path):
+    import threading
+    from cassette_fm.ajenas import IconosAjenos
+    en_curso, soltar, bajadas = threading.Event(), threading.Event(), []
+
+    def bajar(usuario, nombre, version):
+        bajadas.append(nombre)
+        en_curso.set()
+        assert soltar.wait(5)
+        return "image/png", b"x"
+
+    iconos = IconosAjenos(tmp_path / "iconos-ajenos", bajar)
+    rutas = []
+    hilos = [threading.Thread(target=lambda: rutas.append(iconos.ruta("juan", "Rock", "v1")), daemon=True)
+             for _ in range(3)]
+    for h in hilos:
+        h.start()
+    assert en_curso.wait(5)
+    soltar.set()
+    for h in hilos:
+        h.join(5)
+    assert bajadas == ["Rock"] and len(rutas) == 3 and len(set(rutas)) == 1

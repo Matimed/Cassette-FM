@@ -9,6 +9,8 @@ import json
 import urllib.parse
 from pathlib import Path
 
+from cassette_fm.ajenas import version_segura
+
 
 def _texto(valor) -> bool:
     return isinstance(valor, str) and bool(valor)
@@ -124,6 +126,7 @@ def icono(radio, ajenas, iconos_ajenos, propio: str | None, usuario: str, nombre
         archivo = iconos_ajenos.ruta(usuario, nombre, version)
         if archivo is None:
             return None
+        version = version_segura(version)             # va al `ETag`: lo manda el sitio
     tipo = TIPOS_IMAGEN.get(archivo.suffix.lower())
     try:
         datos = archivo.read_bytes()

@@ -1324,18 +1324,21 @@ def con_cadenas(servicio, monkeypatch):
         if ruta == "/api/cadenas":
             return CADENAS
         if ruta == "/api/sintonizar":
+            servicio.timeouts.append(timeout)
             llamadas.append(cuerpo)
             return {"encendida": True, "estacion": cuerpo["estacion"], "pista": "Tema", "volumen": 70}
         return original(puerto, metodo, ruta, cuerpo, timeout)
 
     monkeypatch.setattr(cli, "_llamar", llamar)
     servicio.sintonizadas = llamadas
+    servicio.timeouts = []
     return servicio
 
 
 def test_tune_usuario_barra_emisora(con_cadenas, capsys):
     assert main(["tune", "juan/Rock", "--puerto", con_cadenas.puerto]) == 0
     assert con_cadenas.sintonizadas == [{"usuario": "juan", "estacion": "Rock"}]
+    assert con_cadenas.timeouts == [20]         # el sitio puede tardar hasta 10 s en contestar: que el 503 llegue en español
     assert con_cadenas.radio.llamadas == []
     assert "Rock" in capsys.readouterr().out
 

@@ -186,6 +186,11 @@ _EXTENSIONES = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp"
 _ESPERA_SIN_LOGO = 60.0          # tras un fallo al bajar un logo, cuánto se espera para volver a intentar
 
 
+def version_segura(version: str) -> str:
+    """La versión de un logo (la manda el sitio) apta para un nombre de archivo o un encabezado: sin saltos ni barras."""
+    return re.sub(r"[^A-Za-z0-9_-]", "_", version)[:48]
+
+
 class IconosAjenos:
     """La caché en disco de los logos de las emisoras de otras cadenas. `bajar(usuario, nombre, versión)` devuelve
     `(tipo, bytes)` o None. Cada logo se baja una sola vez por versión: el archivo es `<sha256 de usuario/nombre>-<versión>`
@@ -197,36 +202,74 @@ class IconosAjenos:
         self._carpeta = Path(carpeta)
         self._bajar = bajar
         self._reloj = reloj
-        self._lock = threading.Lock()
+        self._lock = threading.Lock()          # solo `_fallos` y `_candados`: nunca se sostiene mientras se baja
         self._fallos: dict[tuple[str, str, str], float] = {}
+        self._candados: dict[tuple[str, str, str], threading.Lock] = {}      # uno por logo que se está bajando
 
-    def ruta(self, usuario: str, nombre: str, version: str) -> Path | None:
-        base = hashlib.sha256(f"{usuario}/{nombre}".encode()).hexdigest()
-        sufijo = "-" + re.sub(r"[^A-Za-z0-9_-]", "_", version)[:48]
-        with self._lock:
-            for archivo in sorted(self._carpeta.glob(f"{base}{sufijo}.*")) if self._carpeta.is_dir() else []:
+    def _en_cache(self, base: str, sufijo: str) -> Path | None:
+        try:
+            for archivo in sorted(self._carpeta.glob(f"{base}{sufijo}.*")):
                 if archivo.suffix in _EXTENSIONES.values():
                     return archivo
-            clave = (usuario, nombre, version)
-            if self._reloj() < self._fallos.get(clave, -math.inf) + _ESPERA_SIN_LOGO:
+        except OSError:
+            pass
+        return None
+
+    def ruta(self, usuario: str, nombre: str, version: str) -> Path | None:
+        """El archivo del logo (bajándolo si hace falta) o None. Un acierto de caché no espera a nadie; las bajadas se
+        serializan por logo, así una lenta no frena a los demás pedidos."""
+        base = hashlib.sha256(f"{usuario}/{nombre}".encode()).hexdigest()
+        sufijo = "-" + version_segura(version)
+        archivo = self._en_cache(base, sufijo)
+        if archivo is not None:
+            return archivo
+        clave = (usuario, nombre, version)
+        with self._lock:
+            if self._reciente_fallo(clave):
                 return None
-            self._fallos.pop(clave, None)
-            try:
-                bajado = self._bajar(usuario, nombre, version)
-                extension = _EXTENSIONES.get(bajado[0]) if bajado else None
-                if extension is None:
-                    raise ValueError("sin logo")
-                destino = self._carpeta / f"{base}{sufijo}{extension}"
-                self._carpeta.mkdir(parents=True, exist_ok=True)
-                temporal = destino.with_name(destino.name + ".tmp")
-                temporal.write_bytes(bajado[1])
-                os.replace(temporal, destino)
-            except Exception as e:
-                if not isinstance(e, ValueError):
-                    _log.warning("no se pudo bajar el logo de una emisora de otra cadena: %s", type(e).__name__)
+            candado = self._candados.setdefault(clave, threading.Lock())
+        try:
+            with candado:
+                archivo = self._en_cache(base, sufijo)            # otro pedido del mismo logo ya lo bajó
+                if archivo is not None:
+                    return archivo
+                with self._lock:
+                    if self._reciente_fallo(clave):
+                        return None
+                return self._bajar_y_guardar(clave, base, sufijo)
+        finally:
+            with self._lock:
+                self._candados.pop(clave, None)
+
+    def _reciente_fallo(self, clave: tuple[str, str, str]) -> bool:
+        """Con `self._lock` tomado."""
+        desde = self._fallos.get(clave)
+        if desde is None:
+            return False
+        if self._reloj() < desde + _ESPERA_SIN_LOGO:
+            return True
+        del self._fallos[clave]
+        return False
+
+    def _bajar_y_guardar(self, clave: tuple[str, str, str], base: str, sufijo: str) -> Path | None:
+        usuario, nombre, version = clave
+        try:
+            bajado = self._bajar(usuario, nombre, version)
+            extension = _EXTENSIONES.get(bajado[0]) if bajado else None
+            if extension is None:
+                raise ValueError("sin logo")
+            destino = self._carpeta / f"{base}{sufijo}{extension}"
+            self._carpeta.mkdir(parents=True, exist_ok=True)
+            temporal = destino.with_name(destino.name + ".tmp")
+            temporal.write_bytes(bajado[1])
+            os.replace(temporal, destino)
+        except Exception as e:
+            if not isinstance(e, ValueError):
+                _log.warning("no se pudo bajar el logo de una emisora de otra cadena: %s", type(e).__name__)
+            with self._lock:
                 self._fallos[clave] = self._reloj()
-                return None
-            for vieja in self._carpeta.glob(f"{base}-*"):
-                if vieja != destino:
-                    vieja.unlink(missing_ok=True)
-            return destino
+            return None
+        for vieja in self._carpeta.glob(f"{base}-*"):
+            if vieja != destino:
+                vieja.unlink(missing_ok=True)
+        return destino

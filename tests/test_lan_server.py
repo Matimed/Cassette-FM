@@ -427,3 +427,29 @@ def test_lan_icono_ajeno(con_cadenas):
 @pytest.mark.parametrize("metodo", ["PUT", "DELETE", "PATCH"])
 def test_lan_cadenas_metodos_no_previstos_405(con_cadenas, metodo):
     assert pedir(con_cadenas, metodo, "/api/cadenas")[0] == 405
+
+
+def test_lan_sintonizar_usuario_vacio_es_la_propia(con_cadenas):
+    codigo, _, _ = pedir(con_cadenas, "POST", "/api/sintonizar", cuerpo=b'{"usuario": "", "estacion": "A/B"}')
+    assert codigo == 200 and con_cadenas.radio.llamadas == [("A/B", False)] and con_cadenas.ajenas.llamadas == []
+
+
+def test_lan_icono_ajeno_con_version_peligrosa_no_inyecta_encabezados(con_cadenas):
+    con_cadenas.ajenas.dir[0]["emisoras"][0]["icono"] = "v1\r\nX-Inyectado: si"
+    codigo, r, _ = pedir(con_cadenas, "GET", "/api/icono/juan/Rock")
+    assert codigo == 200 and r.getheader("X-Inyectado") is None and r.getheader("X-Content-Type-Options") == "nosniff"
+    assert "\n" not in r.getheader("ETag")
+
+
+@pytest.mark.parametrize("ruta", ["/api/sintonizar", "/station/Pop%20Hits%20F.M."])
+@pytest.mark.parametrize("largo", ["abc", "-5", "1e3"])
+def test_lan_content_length_roto_400(con_cadenas, ruta, largo):
+    import socket
+    s = socket.create_connection(("127.0.0.1", con_cadenas.puerto), timeout=5)
+    s.sendall(f"POST {ruta} HTTP/1.0\r\nAuthorization: Bearer {TOKEN}\r\nContent-Length: {largo}\r\n\r\n".encode())
+    respuesta = b""
+    while chunk := s.recv(4096):
+        respuesta += chunk
+    s.close()
+    assert respuesta.startswith(b"HTTP/1.0 400") and "Content-Length".encode() in respuesta
+    assert con_cadenas.radio.llamadas == [] and con_cadenas.ajenas.llamadas == []

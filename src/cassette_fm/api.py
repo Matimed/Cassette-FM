@@ -121,12 +121,15 @@ def crear_servidor(radio, host: str = "127.0.0.1", puerto: int = 7710,
             self.send_header("Content-Length", str(len(datos)))
             self.send_header("ETag", f'"{version}"')
             self.send_header("Cache-Control", "no-cache")
+            self.send_header("X-Content-Type-Options", "nosniff")
             self.end_headers()
             self.wfile.write(datos)
 
         def _sintonizar_de_otra_cadena(self, datos: dict) -> None:
             usuario = datos.get("usuario")
-            if usuario is not None and (not isinstance(usuario, str) or not usuario):
+            if usuario == "":
+                usuario = None                # la cadena propia sin cuenta publica `usuario: ""`: una emisora propia
+            if usuario is not None and not isinstance(usuario, str):
                 raise _SolicitudInvalida("'usuario' tiene que ser el de la cadena donde está la emisora")
             if not isinstance(datos.get("estacion"), str):
                 raise _SolicitudInvalida("falta el campo 'estacion'")

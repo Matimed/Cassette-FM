@@ -496,3 +496,25 @@ def test_api_icono_propio_sale_del_archivo(tmp_path):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_api_sintonizar_usuario_vacio_es_la_propia(servidor_con_cadenas):
+    srv = servidor_con_cadenas
+    assert pedir(srv, "POST", "/api/sintonizar", {"usuario": "", "estacion": "B"})[0] == 200
+    assert srv.radio.llamadas == [("sintonizar", ("B",), {})] and srv.ajenas.llamadas == []
+
+
+def test_api_icono_con_version_peligrosa_no_inyecta_encabezados(tmp_path):
+    ajenas = AjenasFalsa()
+    ajenas.dir = [{"usuario": "juan", "nombre": "Juan", "emisoras": [{"nombre": "Rock", "icono": "v1\r\nX-Inyectado: si"}]}]
+    logo = tmp_path / "a.png"
+    logo.write_bytes(b"\x89PNG")
+    srv = crear_servidor(RadioFalsa(), "127.0.0.1", 0, ajenas=ajenas, propio="ana", iconos_ajenos=IconosFalsos(logo))
+    threading.Thread(target=lambda: srv.serve_forever(poll_interval=0.02), daemon=True).start()
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{srv.server_address[1]}/api/icono/juan/Rock") as r:
+            assert r.headers["X-Inyectado"] is None and r.headers["X-Content-Type-Options"] == "nosniff"
+            assert "\n" not in r.headers["ETag"] and r.headers["ETag"].startswith('"v1')
+    finally:
+        srv.shutdown()
+        srv.server_close()

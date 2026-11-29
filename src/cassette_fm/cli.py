@@ -323,8 +323,9 @@ def _ejecutar(args, puerto: int) -> None:
         texto = " ".join(args.nombre)
         ajena = _emisora_de_otra_cadena(puerto, texto)
         if ajena is not None:
+            # el servicio espera hasta 10 s la respuesta del sitio: que su 503 llegue antes que el timeout del cliente
             print(_linea_estado(_llamar(puerto, "POST", "/api/sintonizar",
-                                        {"usuario": ajena[0], "estacion": ajena[1]})))
+                                        {"usuario": ajena[0], "estacion": ajena[1]}, timeout=20)))
         else:
             print(_linea_estado(_llamar(puerto, "POST", "/sintonizar", {"estacion": texto})))
     elif args.comando == "cadenas":
