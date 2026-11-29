@@ -1240,3 +1240,16 @@ def test_otra_pc_de_la_cuenta_con_su_copia_no_recibe_avisos():
         assert (await recibir(ws_pidio, "emisora"))["catalogo"]["temas"] == [tema(), otro]
         await no_llega(ws_copia, "agenda_ajena", "emisora")
     correr(escenario, con_cadenas)
+
+
+def test_aviso_valido():
+    from cassette_relay.receptores import aviso_valido
+    bueno = {"id": 4, "emisora": "Rock", "texto": "no pudo sonar", "hace": 3}
+    assert aviso_valido(bueno) == bueno
+    assert aviso_valido({**bueno, "hace": 0.5, "extra": 1}) == {**bueno, "hace": 0.5}
+    assert aviso_valido({**bueno, "texto": "t" * 200, "emisora": "e" * 100}) is not None
+    for malo in (None, [], "x", 3, {}, {**bueno, "texto": "t" * 201}, {**bueno, "emisora": "e" * 101},
+                 {**bueno, "id": -1}, {**bueno, "hace": -0.1}, {**bueno, "id": 2.0}, {**bueno, "id": True},
+                 {**bueno, "hace": False}, {**bueno, "hace": float("nan")}, {**bueno, "hace": float("inf")},
+                 {**bueno, "texto": ""}, {**bueno, "emisora": None}, {"id": 4, "texto": "x", "hace": 1}):
+        assert aviso_valido(malo) is None, malo

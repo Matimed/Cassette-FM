@@ -340,20 +340,29 @@ class Api:
 
     # --- estado y órdenes ---
 
-    def _receptor(self, request: web.Request) -> Receptor | web.Response | None:
-        """El receptor al que va el pedido: el de `?pc=<id>` (de la cuenta) o el elegido; None si no hay ninguno en
-        línea. Con un `?pc=` que no sirve, la respuesta de error."""
-        cuenta = request[CUENTA]
+    def _pc_pedida(self, request: web.Request) -> tuple[Receptor | None, web.Response | None, bool]:
+        """`?pc=<id>`: `(su receptor si ya se conectó alguna vez, error, si vino el parámetro)`. El error es 400 si no
+        es un número y 404 si la PC no es de la cuenta."""
         crudo = request.query.get("pc")
         if crudo is None:
-            return self._receptores.elegido(cuenta.id)
+            return None, None, False
         try:
             pc_id = int(crudo)
         except ValueError:
-            return _error(400, "pc: el número de una PC")
+            return None, _error(400, "pc: el número de una PC"), True
+        cuenta = request[CUENTA]
         if all(p.id != pc_id for p in self._cuentas.pcs_de(cuenta.id)):
-            return _error(404, "esa PC no es de tu cuenta")
-        receptor = next((r for r in self._receptores.de_cuenta(cuenta.id) if r.pc.id == pc_id), None)
+            return None, _error(404, "esa PC no es de tu cuenta"), True
+        return next((r for r in self._receptores.de_cuenta(cuenta.id) if r.pc.id == pc_id), None), None, True
+
+    def _receptor(self, request: web.Request) -> Receptor | web.Response | None:
+        """El receptor al que va el pedido: el de `?pc=<id>` (de la cuenta) o el elegido; None si no hay ninguno en
+        línea. Con un `?pc=` que no sirve, la respuesta de error."""
+        receptor, error, pedida = self._pc_pedida(request)
+        if error is not None:
+            return error
+        if not pedida:
+            return self._receptores.elegido(request[CUENTA].id)
         return receptor if receptor is not None and receptor.en_linea else None
 
     def _a_mostrar(self, cuenta_id: int) -> Receptor | None:
@@ -364,9 +373,22 @@ class Api:
         conocidos = self._receptores.de_cuenta(cuenta_id)
         return max(conocidos, key=lambda r: r.conectado_desde) if conocidos else None
 
+    @staticmethod
+    def _radio(receptor: Receptor) -> dict | None:
+        if receptor.estado is None:
+            return None
+        radio = dict(receptor.estado)
+        if "aviso" in radio:
+            radio["aviso"] = receptor.aviso_vigente()       # con el `hace` de ahora, y fuera cuando vence
+        return radio
+
     async def estado(self, request: web.Request) -> web.Response:
         cuenta = request[CUENTA]
-        receptor = self._a_mostrar(cuenta.id)
+        receptor, error, pedida = self._pc_pedida(request)     # con `?pc=`, esa PC (en línea o no)
+        if error is not None:
+            return error
+        if not pedida:
+            receptor = self._a_mostrar(cuenta.id)
         conocidos = {r.pc.id: r for r in self._receptores.de_cuenta(cuenta.id)}
         receptores = []
         for pc in self._cuentas.pcs_de(cuenta.id):
@@ -379,7 +401,7 @@ class Api:
             "receptor": None if receptor is None else {
                 "pc": receptor.pc.id, "nombre": receptor.pc.nombre, "en_linea": receptor.en_linea,
                 "visto_hace": receptor.visto_hace(),
-                "radio": dict(receptor.estado) if receptor.estado is not None else None},
+                "radio": self._radio(receptor)},
             "receptores": receptores, "calidades": list(CALIDADES), "trafico": self._trafico.estado()})
 
     async def _orden(self, request: web.Request, tipo: str, **campos) -> web.Response:
@@ -431,14 +453,19 @@ class Api:
                 emisoras.append({"nombre": e["nombre"], "icono": icono,
                                  "oyentes": oyentes.get((c["usuario"], e["nombre"]), [])})
             cadenas.append({"usuario": c["usuario"], "nombre": c["nombre"], "emisoras": emisoras})
-        return web.json_response({"cadenas": cadenas})
+        return self._con_etag(request, {"cadenas": cadenas})
 
     def _escuchando_sin(self, cuenta: Cuenta) -> list[dict]:
         return [e for e in escuchando(self._cuentas, self._cadenas, self._receptores) if e["usuario"] != cuenta.usuario]
 
     async def presencia(self, request: web.Request) -> web.Response:
         """Quién escucha qué (sin quien pregunta). Con ETag: la web pregunta seguido y casi siempre no cambió nada."""
-        cuerpo = json.dumps({"escuchando": self._escuchando_sin(request[CUENTA])}, ensure_ascii=False).encode()
+        return self._con_etag(request, {"escuchando": self._escuchando_sin(request[CUENTA])})
+
+    @staticmethod
+    def _con_etag(request: web.Request, datos: dict) -> web.Response:
+        """El JSON con su ETag (16 hex del SHA-256 del cuerpo); con `If-None-Match` igual, 304 sin cuerpo."""
+        cuerpo = json.dumps(datos, ensure_ascii=False).encode()
         etag = '"' + hashlib.sha256(cuerpo).hexdigest()[:16] + '"'
         encabezados = {"ETag": etag, "Cache-Control": "no-cache"}
         conocidos = [v.strip().removeprefix("W/") for v in request.headers.get("If-None-Match", "").split(",")]

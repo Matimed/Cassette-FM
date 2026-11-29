@@ -237,7 +237,7 @@ def _usado(relay):
 
 def test_cada_respuesta_cuenta_su_cuerpo_y_sus_encabezados(relay):
     for metodo, ruta, status in [("GET", "/api/estado", 401), ("GET", "/", 200), ("GET", "/web/favicon-32.png", 200),
-                                 ("GET", "/no-existe", 404), ("GET", "/salud", 200)]:
+                                 ("GET", "/no/existe", 404), ("GET", "/salud", 200)]:
         antes = _usado(relay)
         r = relay.pedir(metodo, ruta)
         assert r[0] == status and r[2], ruta

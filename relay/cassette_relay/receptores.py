@@ -34,6 +34,8 @@ _MAX_AUDIO = 4 * 1024 * 1024         # audio: son trozos de MP3, chicos
 _MAX_DESFASE = 86400                 # s: un desfase de reloj de un día o más no es creíble
 _MAX_ID = 40
 _MAX_NOMBRE = 100
+DURACION_AVISO = 120                 # s: cuánto dura el aviso de falla de la PC (igual que `radio.DURACION_AVISO` en la PC)
+_MAX_AVISO = 200                     # caracteres del texto del aviso de la PC que se muestra en la web
 _VENTANA = 60.0                      # s de la ventana del tope de `pedir_emisora`
 _MUCHOS_PEDIDOS = "demasiados pedidos: probá en un minuto"
 _HORA = 3600.0                       # s de la ventana del tope en bytes de las respuestas a `pedir_emisora`
@@ -115,6 +117,25 @@ def _apagada(receptor: "Receptor") -> bool:
     return (receptor.estado or {}).get("encendida") is False
 
 
+def _entero(valor: object) -> bool:
+    """Un entero (no booleano) de 0 para arriba."""
+    return isinstance(valor, int) and not isinstance(valor, bool) and valor >= 0
+
+
+def aviso_valido(valor: object) -> dict | None:
+    """El `aviso` del estado de la PC (`{"id", "emisora", "texto", "hace"}`: el último que falló y hace cuántos
+    segundos) si tiene esa forma y los topes de largo; solo esos cuatro campos. Si no, None: lo que sale a la web es
+    lo que se entiende."""
+    if not isinstance(valor, dict):
+        return None
+    ident, emisora, texto, hace = (valor.get(k) for k in ("id", "emisora", "texto", "hace"))
+    if not (_entero(ident) and _texto(emisora, _MAX_NOMBRE) and _texto(texto, _MAX_AVISO)):
+        return None
+    if isinstance(hace, bool) or not isinstance(hace, (int, float)) or not math.isfinite(hace) or hace < 0:
+        return None
+    return {"id": ident, "emisora": emisora, "texto": texto, "hace": hace}
+
+
 def _token(request: web.Request) -> str:
     encabezado = request.headers.get("Authorization", "")
     return encabezado[len("Bearer "):] if encabezado.startswith("Bearer ") else ""
@@ -164,6 +185,7 @@ class Receptor:
         self.estado: dict | None = None
         # `((usuario, emisora), catálogo, versión de la agenda)` de la última ajena que pidió (o que se le avisó)
         self.servida: tuple[tuple[str, str], dict, str | None] | None = None
+        self._aviso_desde: float | None = None       # cuándo (con `reloj`) empezó el aviso del último estado
         self.conectado_desde = 0.0                   # cuándo abrió el control vigente (con `reloj`)
         self.desconectado_desde: float | None = None  # cuándo se cortó su último control (con `reloj`)
         self.oyentes = Oyentes(self._mandar_demanda, gracia=ajustes.gracia, cola_segundos=ajustes.cola_segundos,
@@ -188,6 +210,15 @@ class Receptor:
     @property
     def en_linea(self) -> bool:
         return self._control is not None and self._control.saludo
+
+    def aviso_vigente(self) -> dict | None:
+        """El aviso del último estado con su `hace` de ahora (la PC lo calcula al mandar el estado y no vuelve a mandarlo
+        cuando vence); None si no hay o ya pasaron `DURACION_AVISO` segundos."""
+        aviso = (self.estado or {}).get("aviso")
+        if aviso is None or self._aviso_desde is None:
+            return None
+        hace = round(self._reloj() - self._aviso_desde)
+        return {**aviso, "hace": hace} if hace < DURACION_AVISO else None
 
     def oyentes_declarados(self) -> int:
         """Los oyentes que la PC dice tener en su último estado (0 si no lo dijo bien)."""
@@ -433,6 +464,9 @@ class Receptor:
         if "sintonia" in nuevo:                              # solo lo que se entiende: lo de más no sale a la web
             sintonia = sintonia_valida(nuevo["sintonia"])
             nuevo["sintonia"] = {"usuario": sintonia[0], "emisora": sintonia[1]} if sintonia else None
+        if "aviso" in nuevo:
+            nuevo["aviso"] = aviso_valido(nuevo["aviso"])
+            self._aviso_desde = self._reloj() - nuevo["aviso"]["hace"] if nuevo["aviso"] is not None else None
         if "desfase_reloj" in nuevo:
             nuevo["desfase_reloj"] = _desfase(nuevo["desfase_reloj"])
         anterior = self.estado or {}

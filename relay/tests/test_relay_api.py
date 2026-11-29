@@ -855,3 +855,133 @@ def test_lo_que_se_manda_a_la_pc_suma_al_trafico(relay):
         mandado += len(json.dumps(recibir_tipo(ws, tipo), ensure_ascii=False).encode()) + 6
     assert esperar(lambda: usado() - antes >= mandado)
     ws.close()
+
+
+# --- la API para la web: estado de una PC, ETag de cadenas, página de cada cadena, aviso ---
+
+def test_estado_de_la_pc_elegida(relay):
+    token = registrar(relay, "ana", "escritorio")
+    sesion = entrar(relay, token)
+    token2 = json.loads(_asociar(relay, _link_pc(relay, sesion))[2])["token"]
+    pc1 = relay.en_loop(lambda: relay.app[CUENTAS].pc_de_token(token)).id
+    pc2 = relay.en_loop(lambda: relay.app[CUENTAS].pc_de_token(token2)).id
+    pc_en_linea(relay, token, estacion="A")
+    pc_en_linea(relay, token2, estacion="B")              # el último que se conectó: la elegida
+    sin_pc = _json(relay.pedir("GET", "/api/estado", headers=sesion))
+    assert sin_pc["receptor"]["pc"] == pc2 and sin_pc["receptor"]["radio"]["estacion"] == "B"
+    de_la_otra = _json(relay.pedir("GET", f"/api/estado?pc={pc1}", headers=sesion))
+    assert de_la_otra["receptor"]["pc"] == pc1 and de_la_otra["receptor"]["radio"]["estacion"] == "A"
+    assert de_la_otra["receptores"] == sin_pc["receptores"] and len(sin_pc["receptores"]) == 2
+    otra = entrar(relay, registrar(relay, "beto"))
+    r = relay.pedir("GET", f"/api/estado?pc={pc1}", headers=otra)
+    assert (r[0], _json(r)) == (404, {"error": "esa PC no es de tu cuenta"})
+    assert relay.pedir("GET", "/api/estado?pc=x", headers=sesion)[0] == 400
+
+
+def test_estado_de_una_pc_fuera_de_linea(relay):
+    token = registrar(relay, "ana", "escritorio")
+    sesion = entrar(relay, token)
+    token2 = json.loads(_asociar(relay, _link_pc(relay, sesion))[2])["token"]
+    pc1 = relay.en_loop(lambda: relay.app[CUENTAS].pc_de_token(token)).id
+    ws1 = pc_en_linea(relay, token, estacion="A")
+    pc_en_linea(relay, token2, estacion="B")
+    ws1.close()
+    assert esperar(lambda: not _json(relay.pedir("GET", f"/api/estado?pc={pc1}", headers=sesion))["receptor"]["en_linea"])
+    r = _json(relay.pedir("GET", f"/api/estado?pc={pc1}", headers=sesion))["receptor"]
+    assert r["pc"] == pc1 and r["visto_hace"] >= 0 and r["radio"]["estacion"] == "A"
+    token3 = json.loads(_asociar(relay, _link_pc(relay, sesion))[2])["token"]       # una que nunca se conectó
+    pc3 = relay.en_loop(lambda: relay.app[CUENTAS].pc_de_token(token3)).id
+    assert _json(relay.pedir("GET", f"/api/estado?pc={pc3}", headers=sesion))["receptor"] is None
+
+
+def test_cadenas_con_etag(relay):
+    _, ana, ws_ana = _con_cadena(relay, "ana", ["Rock", "Jazz"])
+    _, beto, _ = _con_cadena(relay, "beto", [])
+    status, headers, cuerpo = relay.pedir("GET", "/api/cadenas", headers=beto)
+    assert status == 200 and headers["Cache-Control"] == "no-cache"
+    assert [c["usuario"] for c in json.loads(cuerpo)["cadenas"]] == ["beto", "ana"]
+    etag = headers["ETag"]
+    assert etag == '"' + hashlib.sha256(cuerpo).hexdigest()[:16] + '"'
+    status, headers, cuerpo = relay.pedir("GET", "/api/cadenas", headers={**beto, "If-None-Match": etag})
+    assert (status, cuerpo) == (304, b"") and headers["ETag"] == etag
+    assert relay.pedir("GET", "/api/cadenas", headers={**beto, "If-None-Match": '"otro"'})[0] == 200
+    ws_ana.send(json.dumps(estado(seq=2, sintonia=_sintonia("ana", "Rock"), oyentes=1)))        # alguien empieza a escuchar
+    assert esperar(lambda: relay.pedir("GET", "/api/cadenas", headers=beto)[1]["ETag"] != etag)
+    assert relay.pedir("GET", "/api/cadenas", headers={**beto, "If-None-Match": etag})[0] == 200
+
+
+def test_pagina_de_cadena_solo_con_usuario_valido(relay, tmp_path):
+    (tmp_path / "index.html").write_text("<!doctype html><title>pagina</title>")
+    for nombre in ("sw.js", "manifest.webmanifest", "favicon-32.png"):
+        (tmp_path / nombre).write_text("x")
+    r = RelayEnHilo(web_dir=tmp_path, **AJUSTES_RAPIDOS)
+    try:
+        for ruta in ("/juan", "/juan-2", "/ana", "/abc"):                 # exista o no la cuenta
+            status, headers, cuerpo = r.pedir("GET", ruta)
+            assert status == 200, ruta
+            assert headers["Cache-Control"] == "no-cache" and cuerpo == b"<!doctype html><title>pagina</title>"
+        reservados = ["/api", "/casa", "/admin", "/entrar", "/asociar"]      # `/web` ya es de los archivos estáticos
+        for ruta in ["/Juan", "/a", "/api2/x", "/juan/rock", "/-juan", "/juan-", "/ju_an", *reservados]:
+            assert r.pedir("GET", ruta)[0] == 404, ruta
+        assert r.pedir("GET", "/web")[0] != 200 and r.pedir("GET", "/web")[2] != cuerpo
+        assert r.pedir("GET", "/salud")[2] == b"ok"
+        assert r.pedir("GET", "/sw.js")[0] == 200 and r.pedir("GET", "/favicon.ico")[0] == 200
+        assert r.pedir("GET", "/")[0] == 200
+        assert r.pedir("GET", "/web/index.html")[0] == 200
+        assert r.pedir("GET", "/entrar/algo")[0] == 200
+        assert r.pedir("GET", "/manifest.webmanifest")[0] == 200
+    finally:
+        r.cerrar()
+
+
+def test_aviso_del_estado_normalizado(relay):
+    token = registrar(relay, "ana")
+    sesion = entrar(relay, token)
+    bueno = {"id": 4, "emisora": "Rock", "texto": "no pudo sonar", "hace": 3}
+    ws = pc_en_linea(relay, token, aviso=bueno)
+
+    def aviso():
+        return _json(relay.pedir("GET", "/api/estado", headers=sesion))["receptor"]["radio"]["aviso"]
+    assert aviso() == bueno
+    seq = 1
+    malos = [{**bueno, "texto": "t" * 201}, {**bueno, "emisora": "e" * 101}, {**bueno, "id": -1}, {**bueno, "hace": -1},
+             {**bueno, "id": 1.5}, {**bueno, "id": "4"}, {**bueno, "id": True}, {**bueno, "hace": True},
+             {**bueno, "hace": "3"}, {**bueno, "texto": 5}, {"id": 4}, [bueno], "aviso", 7, {}]
+    for malo in malos:
+        seq += 1
+        ws.send(json.dumps(estado(seq=seq, aviso=bueno)))
+        assert esperar(lambda: aviso() == bueno)
+        seq += 1
+        ws.send(json.dumps(estado(seq=seq, aviso=malo)))
+        assert esperar(lambda: aviso() is None), malo
+    seq += 1
+    ws.send(json.dumps(estado(seq=seq, aviso={**bueno, "id": 0, "hace": 0, "de_mas": "x"})))
+    assert esperar(lambda: aviso() == {"id": 0, "emisora": "Rock", "texto": "no pudo sonar", "hace": 0})
+    seq += 1
+    ws.send(json.dumps(estado(seq=seq, aviso=None)))
+    assert esperar(lambda: aviso() is None)
+
+
+def test_el_aviso_envejece_en_el_sitio_y_vence(relay):
+    """La PC calcula `hace` al mandar el estado y no vuelve a mandarlo cuando el aviso vence: el sitio lo envejece."""
+    token = registrar(relay, "ana")
+    sesion = entrar(relay, token)
+    ws = pc_en_linea(relay, token)
+    pc = relay.en_loop(lambda: relay.app[CUENTAS].pc_de_token(token))
+    receptor = relay.en_loop(lambda: next(r for r in relay.app[RECEPTORES].de_cuenta(pc.cuenta_id) if r.pc.id == pc.id))
+    ahora = [5000.0]
+    receptor._reloj = lambda: ahora[0]
+
+    def aviso():
+        return _json(relay.pedir("GET", "/api/estado", headers=sesion))["receptor"]["radio"]["aviso"]
+    ws.send(json.dumps(estado(seq=2, aviso={"id": 4, "emisora": "Rock", "texto": "no pudo sonar", "hace": 3})))
+    assert esperar(lambda: aviso() is not None)
+    assert aviso() == {"id": 4, "emisora": "Rock", "texto": "no pudo sonar", "hace": 3}
+    ahora[0] += 10
+    assert aviso()["hace"] == 13 and aviso()["texto"] == "no pudo sonar"
+    ahora[0] += 106                                         # 119 s desde que empezó
+    assert aviso()["hace"] == 119
+    ahora[0] += 1                                           # 120 s: vence
+    assert aviso() is None
+    ws.send(json.dumps(estado(seq=3, aviso={"id": 5, "emisora": "Rock", "texto": "otra", "hace": 0})))   # uno nuevo
+    assert esperar(lambda: aviso() is not None and aviso()["id"] == 5)

@@ -8,7 +8,7 @@ from .almacen import Almacen
 from .api import Api
 from .cadenas import Cadenas
 from .config import Ajustes
-from .cuentas import Cuentas
+from .cuentas import Cuentas, usuario_valido
 from .receptores import MAX_LOGO, Receptores
 from .trafico import Trafico
 
@@ -90,4 +90,10 @@ def crear_app(ajustes: Ajustes, almacen: Almacen, web_dir: Path | None = None) -
     app.router.add_get("/sw.js", service_worker)
     if carpeta.is_dir():
         app.router.add_static("/web", carpeta)
+
+    async def pagina_de_cadena(request: web.Request) -> web.FileResponse:     # `/<usuario>`: la web abre su cadena
+        if not usuario_valido(request.match_info["usuario"]):
+            raise web.HTTPNotFound()
+        return await pagina(request)
+    app.router.add_get("/{usuario}", pagina_de_cadena)    # al final: las demás rutas tienen prioridad
     return app
