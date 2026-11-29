@@ -406,8 +406,10 @@ def test_escuchar_suma_trafico(relay):
     for _ in range(3):
         audio.send(b"y" * 1000)
     assert r.read(3000) == b"y" * 3000
-    # el audio, más los encabezados del stream y los de la apertura del WebSocket de la PC
-    assert relay.en_loop(lambda: relay.app[TRAFICO].estado()["usado"]) - antes == 3000 + 2 * CABECERAS
+    # el audio, más los encabezados del stream y los de la apertura del WebSocket de la PC, más la `demanda` que el
+    # sitio le manda a la PC por el control cuando aparece el oyente
+    demanda = len(json.dumps({"tipo": "demanda", "calidades": [64]}, ensure_ascii=False).encode()) + 6
+    assert relay.en_loop(lambda: relay.app[TRAFICO].estado()["usado"]) - antes == 3000 + 2 * CABECERAS + demanda
     conexion.close()
     audio.close()
 
@@ -839,3 +841,17 @@ def test_pagina_y_sus_archivos_son_publicos(relay):
     assert status == 200 and headers["Content-Type"].startswith("application/manifest+json")
     status, headers, cuerpo = relay.pedir("GET", "/sw.js")
     assert status == 200 and "javascript" in headers["Content-Type"] and b"respondWith" not in cuerpo
+
+
+def test_lo_que_se_manda_a_la_pc_suma_al_trafico(relay):
+    """Los mensajes del control a la PC (la bienvenida, la demanda, el directorio…) cuentan para la cuota."""
+    token = registrar(relay, "ana")
+    usado = lambda: relay.en_loop(lambda: relay.app[TRAFICO].estado()["usado"])      # noqa: E731
+    ws = casa(relay, token=token)                       # el saludo del WebSocket ya está contado
+    antes = usado()
+    ws.send(json.dumps({"tipo": "hola", "protocolo": 2, "calidades": [32, 64, 96, 160]}))
+    mandado = 0
+    for tipo in ("bienvenida", "demanda", "directorio", "presencia"):
+        mandado += len(json.dumps(recibir_tipo(ws, tipo), ensure_ascii=False).encode()) + 6
+    assert esperar(lambda: usado() - antes >= mandado)
+    ws.close()

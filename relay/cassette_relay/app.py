@@ -30,8 +30,8 @@ def crear_app(ajustes: Ajustes, almacen: Almacen, web_dir: Path | None = None) -
     app = web.Application(client_max_size=MAX_LOGO + 64 * 1024)
     cuentas = Cuentas(almacen, ajustes)
     cadenas = Cadenas(almacen, lambda cuenta_id: cuentas.cuenta(cuenta_id) is not None)
-    receptores = Receptores(ajustes, cuentas, cadenas)
     trafico = Trafico(almacen, ajustes)
+    receptores = Receptores(ajustes, cuentas, cadenas, contar=trafico.sumar)     # lo que se manda a las PCs también cuenta
     app[AJUSTES] = ajustes
     app[ALMACEN] = almacen
     app[CUENTAS] = cuentas

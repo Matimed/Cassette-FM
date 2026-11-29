@@ -33,6 +33,7 @@ class Ajustes:
     entre_cadenas: float = 10.0   # s mínimos entre dos cadenas de una misma PC: más seguido se le corta el control
     entre_difusiones: float = 1.0  # s mínimos entre dos repartos del directorio (y dos de la presencia) a las PCs
     max_pedidos_emisora: int = 30  # `pedir_emisora` por minuto y por PC; los de más se contestan con un error
+    max_bytes_emisora_hora: int = 30_000_000  # bytes de respuestas a `pedir_emisora` por hora y por PC
 
 
 def _clave(env: Mapping[str, str], nombre: str, que_es: str) -> str:

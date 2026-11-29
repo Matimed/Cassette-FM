@@ -1,6 +1,7 @@
 import asyncio
 import calendar
 import http.client
+import json
 import logging
 
 from ayudas_relay import TRAFICO, casa, entrar, pc_en_linea, registrar
@@ -264,7 +265,9 @@ def test_el_audio_se_cuenta_una_sola_vez(relay):
         for _ in range(3):
             audio.send(b"y" * 1000)
         assert r.read(3000) == b"y" * 3000
-        assert _usado(relay) - antes == 3000 + CABECERAS          # lo escrito, más los encabezados del stream
+        demanda = len(json.dumps({"tipo": "demanda", "calidades": [64]}, ensure_ascii=False).encode()) + 6
+        # lo escrito, más los encabezados del stream y la `demanda` que el sitio le manda a la PC por el control
+        assert _usado(relay) - antes == 3000 + CABECERAS + demanda
     finally:
         conexion.close()
         audio.close()

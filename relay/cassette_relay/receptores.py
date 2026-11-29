@@ -36,6 +36,9 @@ _MAX_ID = 40
 _MAX_NOMBRE = 100
 _VENTANA = 60.0                      # s de la ventana del tope de `pedir_emisora`
 _MUCHOS_PEDIDOS = "demasiados pedidos: probá en un minuto"
+_HORA = 3600.0                       # s de la ventana del tope en bytes de las respuestas a `pedir_emisora`
+_MUCHOS_BYTES = "demasiados pedidos de emisoras: probá en un rato"
+_ENCABEZADO_WS = 6                   # bytes que se suman por mensaje al contar lo que sale por un WebSocket
 # la PC que está publicando (para no devolverle a ella lo que acaba de mandar): lo pone `_publicacion` mientras guarda
 _ORIGEN: contextvars.ContextVar[int | None] = contextvars.ContextVar("origen_de_publicacion", default=None)
 
@@ -102,6 +105,16 @@ def _desfase(valor: object) -> float | None:
     return valor if math.isfinite(valor) and abs(valor) < _MAX_DESFASE else None
 
 
+def _largo(mensaje: dict) -> int:
+    """Lo que pesa el mensaje serializado (como va por el WebSocket de control)."""
+    return len(json.dumps(mensaje, ensure_ascii=False).encode())
+
+
+def _apagada(receptor: "Receptor") -> bool:
+    """La PC dice en su último estado que la radio está apagada (si no lo dice, se la da por prendida)."""
+    return (receptor.estado or {}).get("encendida") is False
+
+
 def _token(request: web.Request) -> str:
     encabezado = request.headers.get("Authorization", "")
     return encabezado[len("Bearer "):] if encabezado.startswith("Bearer ") else ""
@@ -110,9 +123,10 @@ def _token(request: web.Request) -> str:
 class _Control:
     """Una conexión de control: manda en orden lo que se le encola, sin trabar a quien lo encola."""
 
-    def __init__(self, ws: web.WebSocketResponse, desde: float):
+    def __init__(self, ws: web.WebSocketResponse, desde: float, contar: Callable[[int], None] = lambda n: None):
         self.ws = ws
         self.desde = desde
+        self._contar = contar                         # cuenta cada mensaje mandado para la cuota del hosting
         self.saludo = False
         self.ultimo_seq = 0
         self.version_directorio: str | None = None    # lo último que se le mandó de cada cosa
@@ -126,10 +140,15 @@ class _Control:
     async def _enviar(self) -> None:
         while True:
             mensaje = await self._salida.get()
+            texto = json.dumps(mensaje, ensure_ascii=False)
             try:
-                await self.ws.send_str(json.dumps(mensaje, ensure_ascii=False))
+                await self.ws.send_str(texto)
             except (ConnectionError, RuntimeError):
                 return
+            try:
+                self._contar(len(texto.encode()) + _ENCABEZADO_WS)
+            except Exception:
+                _log.exception("no se pudo contar un mensaje de control")
 
     async def cerrar(self) -> None:
         self._envio.cancel()
@@ -140,7 +159,7 @@ class Receptor:
     """Una PC: su control, su audio por calidad, el último estado que mandó y los oyentes que se le reparten."""
 
     def __init__(self, pc: Pc, ajustes: Ajustes, cuentas: Cuentas, cadenas: Cadenas, grupo: "Receptores",
-                 reloj: Callable[[], float] = time.monotonic):
+                 reloj: Callable[[], float] = time.monotonic, contar: Callable[[int], None] = lambda n: None):
         self.pc = pc
         self.estado: dict | None = None
         # `((usuario, emisora), catálogo, versión de la agenda)` de la última ajena que pidió (o que se le avisó)
@@ -154,7 +173,10 @@ class Receptor:
         self._cadenas = cadenas
         self._reloj = reloj
         self._grupo = grupo
+        self._contar = contar
         self._pedidos_emisora: collections.deque[float] = collections.deque()   # cuándo (con `reloj`) pidió ajenas
+        # (cuándo con `reloj`, bytes) de cada respuesta ok a `pedir_emisora`, de la última hora
+        self._bytes_emisora: collections.deque[tuple[float, int]] = collections.deque()
         self._avisos: dict[str, float] = {}           # el último aviso de cada clase, para no llenar el log
         self._control: _Control | None = None
         self._audios: dict[int, web.WebSocketResponse] = {}
@@ -261,7 +283,7 @@ class Receptor:
     # --- control ---
 
     async def atender_control(self, ws: web.WebSocketResponse) -> None:
-        conexion = _Control(ws, self._reloj())
+        conexion = _Control(ws, self._reloj(), self._contar)
         viejo, self._control = self._control, conexion
         self.conectado_desde = conexion.desde
         if viejo is not None:
@@ -369,8 +391,8 @@ class Receptor:
 
     def _pedir_emisora(self, conexion: _Control, mensaje: dict) -> None:
         """`pedir_emisora` de la PC: el catálogo y la agenda de una emisora de la cadena de otro (o de ella misma).
-        Con a lo sumo `max_pedidos_emisora` por minuto; los inválidos se ignoran (sin gastar del tope) y los de más se
-        contestan con un error."""
+        Con a lo sumo `max_pedidos_emisora` por minuto y `max_bytes_emisora_hora` bytes de respuestas por hora; los
+        inválidos se ignoran (sin gastar del tope) y los de más se contestan con un error."""
         ident, usuario, emisora = mensaje.get("id"), mensaje.get("usuario"), mensaje.get("emisora")
         if not (_texto(ident, _MAX_ID) and _texto(usuario, _MAX_NOMBRE) and _texto(emisora, _MAX_NOMBRE)):
             self._avisar_poco("pedir_emisora inválido", "pedir_emisora inválido; se ignora")
@@ -383,6 +405,14 @@ class Receptor:
             self._avisar_poco("pedir_emisora de más", f"más de {self._a.max_pedidos_emisora} pedir_emisora por minuto")
             conexion.mandar({"tipo": "emisora", "id": ident, "ok": False, "error": _MUCHOS_PEDIDOS})
             return
+        gastados = self._bytes_emisora
+        while gastados and ahora - gastados[0][0] >= _HORA:
+            gastados.popleft()
+        if sum(n for _, n in gastados) >= self._a.max_bytes_emisora_hora:
+            self._avisar_poco("pedir_emisora en bytes de más",
+                              f"más de {self._a.max_bytes_emisora_hora} bytes de emisoras por hora")
+            conexion.mandar({"tipo": "emisora", "id": ident, "ok": False, "error": _MUCHOS_BYTES})
+            return
         recientes.append(ahora)
         dueno = self._cuentas.por_usuario(usuario)
         respuesta = self._grupo.mensaje_emisora(dueno, emisora) if dueno is not None else None
@@ -390,7 +420,9 @@ class Receptor:
             conexion.mandar({"tipo": "emisora", "id": ident, "ok": False, "error": "esa emisora no existe"})
             return
         self.servida = ((usuario, emisora), respuesta["catalogo"], _version((respuesta.get("agenda") or {}).get("version")))
-        conexion.mandar({"tipo": "emisora", "id": ident, **{k: v for k, v in respuesta.items() if k != "tipo"}})
+        enviado = {"tipo": "emisora", "id": ident, **{k: v for k, v in respuesta.items() if k != "tipo"}}
+        gastados.append((ahora, _largo(enviado)))
+        conexion.mandar(enviado)
 
     def _estado_nuevo(self, conexion: _Control, mensaje: dict) -> None:
         seq = mensaje.get("seq")
@@ -409,7 +441,8 @@ class Receptor:
         self.estado = nuevo
         if cambio:
             self._grupo.marcar_cambio()
-        if sintonia_de(self) != sintonia_anterior:
+        prendida = anterior.get("encendida") is not True and nuevo.get("encendida") is True
+        if sintonia_de(self) != sintonia_anterior or prendida:      # lo que se guardó para ella mientras no lo recibía
             self._grupo.agenda_al_sintonizar(self)
         if self.pc.publica:
             self._pedir_iconos(conexion, mensaje.get("iconos"))
@@ -450,8 +483,9 @@ class Receptor:
 
 class Receptores:
     def __init__(self, ajustes: Ajustes, cuentas: Cuentas, cadenas: Cadenas,
-                 reloj: Callable[[], float] = time.monotonic):
+                 reloj: Callable[[], float] = time.monotonic, contar: Callable[[int], None] = lambda n: None):
         self._a = ajustes
+        self._contar = contar
         self._cuentas = cuentas
         self._cadenas = cadenas
         self._reloj = reloj
@@ -557,25 +591,46 @@ class Receptores:
         if que == "agenda":
             agenda = self._cadenas.agenda_de(cuenta_id, nombre)
             for r in self._sintonizados(dueno.usuario, nombre, origen) if agenda is not None else ():
+                if not self._recibe_avisos(r, dueno, nombre):
+                    continue
                 r.avisar({"tipo": "agenda_ajena", "usuario": dueno.usuario, "emisora": nombre, "agenda": agenda})
                 if r.servida is not None and r.servida[0] == (dueno.usuario, nombre):
                     r.servida = (r.servida[0], r.servida[1], _version(agenda.get("version")))
         elif que == "cadena":
             self._cadena_nueva(dueno, origen)
 
+    def _recibe_avisos(self, receptor: "Receptor", dueno, nombre: str) -> bool:
+        """Si vale mandarle a esa PC (ya sintonizada en la emisora) lo que cambió de ella: no a una radio apagada (se
+        pone al día cuando prende) ni a otra PC de la cuenta del dueño que no la pidió (la toca de su copia local)."""
+        if _apagada(receptor):
+            return False
+        if receptor.pc.cuenta_id == dueno.id:
+            return receptor.servida is not None and receptor.servida[0] == (dueno.usuario, nombre)
+        return True
+
     def agenda_al_sintonizar(self, receptor: "Receptor") -> None:
-        """La PC acaba de figurar sintonizada en otra emisora (su `estado` con la `sintonia` nueva): si ya le habíamos
-        servido esa emisora y su agenda cambió desde entonces, se la manda (hasta ahora no figuraba como sintonizada y
-        el aviso no le llegó)."""
+        """La PC acaba de figurar sintonizada en otra emisora, o de prender la radio (su `estado` nuevo): si ya le
+        habíamos servido esa emisora y su catálogo o su agenda cambiaron desde entonces, se los manda (hasta ahora no
+        figuraba como sintonizada, o estaba apagada, y el aviso no le llegó)."""
         sintonia, servida = sintonia_de(receptor), receptor.servida
-        if sintonia is None or servida is None or servida[0] != sintonia or not receptor.en_linea:
+        if sintonia is None or servida is None or servida[0] != sintonia or not receptor.en_linea \
+                or _apagada(receptor):
             return
         dueno = self._cuentas.por_usuario(sintonia[0])
-        agenda = self._cadenas.agenda_de(dueno.id, sintonia[1]) if dueno is not None else None
-        if agenda is None or _version(agenda.get("version")) == servida[2]:
+        mensaje = self.mensaje_emisora(dueno, sintonia[1]) if dueno is not None else None
+        if mensaje is None:                       # ya no está: se lo dice `_emisoras_quitadas`
             return
-        receptor.servida = (servida[0], servida[1], _version(agenda.get("version")))
-        receptor.avisar({"tipo": "agenda_ajena", "usuario": sintonia[0], "emisora": sintonia[1], "agenda": agenda})
+        agenda = mensaje["agenda"]
+        version_agenda = _version((agenda or {}).get("version"))
+        catalogo_nuevo = not (servida[1] is mensaje["catalogo"] or servida[1] == mensaje["catalogo"])
+        agenda_nueva = agenda is not None and version_agenda != servida[2]
+        if not (catalogo_nuevo or agenda_nueva):
+            return
+        receptor.servida = (servida[0], mensaje["catalogo"], version_agenda)
+        if catalogo_nuevo:
+            receptor.avisar(mensaje)
+        if agenda_nueva:
+            receptor.avisar({"tipo": "agenda_ajena", "usuario": sintonia[0], "emisora": sintonia[1], "agenda": agenda})
 
     def _cadena_nueva(self, dueno, origen: int | None) -> None:
         """La cadena de `dueno` se reemplazó: a quien está en una emisora que ya no está, que se quitó; a quien está en
@@ -586,6 +641,8 @@ class Receptores:
             if not r.en_linea or r.pc.id == origen or sintonia is None or sintonia[0] != dueno.usuario:
                 continue
             if sintonia[1] not in nombres:                    # ya no está: se lo dice `_emisoras_quitadas`
+                continue
+            if not self._recibe_avisos(r, dueno, sintonia[1]):
                 continue
             mensaje = self.mensaje_emisora(dueno, sintonia[1])
             previo = r.servida[1] if r.servida is not None and r.servida[0] == sintonia else None
@@ -657,7 +714,8 @@ class Receptores:
     def _receptor(self, pc: Pc) -> Receptor:
         receptor = self._por_pc.get(pc.id)
         if receptor is None:
-            receptor = self._por_pc[pc.id] = Receptor(pc, self._a, self._cuentas, self._cadenas, self, self._reloj)
+            receptor = self._por_pc[pc.id] = Receptor(pc, self._a, self._cuentas, self._cadenas, self, self._reloj,
+                                                  self._contar)
         return receptor
 
     # --- control ---
