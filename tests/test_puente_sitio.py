@@ -15,6 +15,7 @@ from websockets.sync.server import serve
 
 from cassette_fm.biblioteca import Estacion
 from cassette_fm.config import ConfigDJ
+from cassette_fm.ajenas import EmisoraAjenaInexistente, SinSitio
 from cassette_fm.puente_sitio import CALIDADES, PROTOCOLO, Espera, PuenteSitio, mensaje_estado
 from cassette_fm.radio import SinEstaciones
 
@@ -206,7 +207,7 @@ def test_estado_sin_volumen_ni_rutas(relay, armar, tmp_path):
 def test_mensaje_estado_tiene_los_campos_del_status_de_la_lan_con_oyentes():
     m = mensaje_estado(RadioFalsa().estado() | {"oyentes": 2, "oyentes_red": 1}, 7)
     assert set(m) == {"tipo", "seq", "encendida", "estacion", "pista", "estaciones", "fuente", "segundo", "oyentes",
-                      "iconos"}
+                      "iconos", "sintonia", "desfase_reloj"}
     assert m["seq"] == 7 and m["oyentes"] == 2
 
 
@@ -942,3 +943,232 @@ def test_dos_cadenas_seguidas_salen_con_el_respiro_que_pide_el_sitio(relay, arma
     assert [e["nombre"] for e in recibidos[-1]["emisoras"]] == ["Rock", "Jazz"]
     assert all(m.get("emisora") != "Jazz" for m in recibidos if m["tipo"] == "agenda")   # ninguna antes de su cadena
     assert relay.recibir_tipo(c, "agenda")["emisora"] == "Jazz"
+
+
+# --- emisoras ajenas (protocolo 2: pedir_emisora, pushes del sitio, sintonía y desfase) ---
+
+def _pedir_en_hilo(p, usuario="juan", nombre="Rock", **kw):
+    resultado = {}
+
+    def pedir():
+        try:
+            resultado["r"] = p.pedir_emisora(usuario, nombre, **kw)
+        except Exception as e:
+            resultado["e"] = e
+
+    hilo = threading.Thread(target=pedir, daemon=True)
+    hilo.start()
+    return hilo, resultado
+
+
+def test_pedir_emisora_ida_y_vuelta(relay, armar):
+    p = armar()
+    c = relay.control()
+    relay.recibir_tipo(c, "estado")
+    hilo, resultado = _pedir_en_hilo(p)
+    pedido = relay.recibir_tipo(c, "pedir_emisora")
+    assert pedido["usuario"] == "juan" and pedido["emisora"] == "Rock" and isinstance(pedido["id"], str)
+    relay.mandar(c, {"tipo": "emisora", "id": "otro-id", "ok": True})          # un id que nadie espera se ignora
+    relay.mandar(c, {"tipo": "emisora", "id": pedido["id"], "ok": True, "usuario": "juan", "emisora": "Rock",
+                     "catalogo": {"dj": {}, "temas": []}, "agenda": None, "desfase_dueno": 1.5})
+    hilo.join(3)
+    assert resultado["r"]["ok"] is True and resultado["r"]["desfase_dueno"] == 1.5
+    assert resultado["r"]["id"] == pedido["id"]
+
+
+def test_pedir_emisora_con_ids_distintos_por_pedido(relay, armar):
+    p = armar()
+    c = relay.control()
+    relay.recibir_tipo(c, "estado")
+    h1, r1 = _pedir_en_hilo(p, nombre="Uno")
+    h2, r2 = _pedir_en_hilo(p, nombre="Dos")
+    a, b = relay.recibir_tipo(c, "pedir_emisora"), relay.recibir_tipo(c, "pedir_emisora")
+    assert a["id"] != b["id"]
+    for m in (b, a):                                  # contestados al revés
+        relay.mandar(c, {"tipo": "emisora", "id": m["id"], "ok": True, "emisora": m["emisora"]})
+    h1.join(3), h2.join(3)
+    assert (r1["r"]["emisora"], r2["r"]["emisora"]) == ("Uno", "Dos")
+
+
+def test_pedir_emisora_sin_control(relay):
+    p = PuenteSitio(RadioFalsa(), None, relay.sitio, lambda: CLAVE, False, lambda n: ConfigDJ())     # sin iniciar
+    with pytest.raises(SinSitio, match="no hay conexión con el sitio central"):
+        p.pedir_emisora("juan", "Rock")
+
+
+def test_pedir_emisora_sin_respuesta_a_tiempo(relay, armar):
+    p = armar()
+    c = relay.control()
+    relay.recibir_tipo(c, "estado")
+    inicio = time.monotonic()
+    with pytest.raises(SinSitio):
+        p.pedir_emisora("juan", "Rock", timeout=0.2)
+    assert time.monotonic() - inicio < 2
+    assert p._esperas == {}                           # no deja el pedido colgado
+
+
+def test_pedir_emisora_se_corta_si_cae_el_control(relay, armar):
+    p = armar()
+    c = relay.control()
+    relay.recibir_tipo(c, "estado")
+    hilo, resultado = _pedir_en_hilo(p, timeout=10)
+    relay.recibir_tipo(c, "pedir_emisora")
+    inicio = time.monotonic()
+    c.ws.close()
+    hilo.join(5)
+    assert isinstance(resultado.get("e"), SinSitio) and time.monotonic() - inicio < 4
+
+
+def test_mensaje_estado_sintonia():
+    propia = RadioFalsa().estado()
+    assert mensaje_estado(propia | {"usuario": None}, 1, propio="ana", desfase=0.25)["sintonia"] == \
+        {"usuario": "ana", "emisora": "A"}
+    assert mensaje_estado(propia | {"usuario": "juan"}, 1, propio="ana")["sintonia"] == {"usuario": "juan", "emisora": "A"}
+    assert mensaje_estado(propia, 1)["sintonia"] is None                        # sin usuario propio ni ajeno
+    assert mensaje_estado(propia | {"estacion": None}, 1, propio="ana")["sintonia"] is None
+    assert mensaje_estado(propia, 1, desfase=0.25)["desfase_reloj"] == 0.25
+    assert mensaje_estado(propia, 1)["desfase_reloj"] is None
+
+
+def test_estado_lleva_sintonia_y_desfase(relay, armar):
+    relay.bienvenida.update(usuario="caro", hora=time.time() + 100.0)
+    radio = RadioFalsa()
+    radio.datos["usuario"] = "juan"
+    armar(radio)
+    c = relay.control()
+    estado = relay.recibir_tipo(c, "estado")
+    assert estado["sintonia"] == {"usuario": "juan", "emisora": "A"} and 99.0 < estado["desfase_reloj"] < 101.0
+    radio.cambiar(usuario=None)
+    estado = relay.recibir_tipo(c, "estado")
+    assert estado["sintonia"] == {"usuario": "caro", "emisora": "A"}            # la propia: el usuario del sitio
+
+
+def test_desfase_con_ida_y_vuelta(relay, armar):
+    horas = iter([100.0, 104.0])                     # antes del hola, al llegar la bienvenida
+    relay.bienvenida["hora"] = 1000.0
+    p = armar(hora=lambda: next(horas))
+    relay.recibir_tipo(relay.control(), "estado")
+    assert p.desfase_reloj == 1000.0 - 102.0
+
+
+class AjenasFalsas:
+    def __init__(self, falla=None):
+        self.sintonizadas, self.mensajes, self.falla = [], [], falla
+
+    def sintonizar(self, usuario, nombre, oir_aca=True):
+        if self.falla:
+            raise self.falla
+        self.sintonizadas.append((usuario, nombre, oir_aca))
+
+
+def test_orden_sintonizar_ajena(relay, armar):
+    radio, ajenas = RadioFalsa(), AjenasFalsas()
+    p = armar(radio)
+    p.ajenas = ajenas
+    c = relay.control()
+    relay.mandar(c, {"tipo": "sintonizar", "id": "o1", "usuario": "juan", "estacion": "Rock"})
+    assert relay.recibir_tipo(c, "resultado") == {"tipo": "resultado", "id": "o1", "ok": True}
+    assert ajenas.sintonizadas == [("juan", "Rock", False)] and radio.ordenes == []
+
+
+def test_orden_sintonizar_propia_con_usuario_va_a_la_radio(relay, armar):
+    radio, ajenas = RadioFalsa(), AjenasFalsas()
+    p = armar(radio)
+    p.ajenas = ajenas
+    c = relay.control()
+    relay.recibir_tipo(c, "estado")
+    relay.mandar(c, {"tipo": "sintonizar", "id": "o1", "usuario": "ana", "estacion": "B"})
+    assert relay.recibir_tipo(c, "resultado")["ok"] is True
+    assert radio.ordenes == [("sintonizar", "B", False)] and ajenas.sintonizadas == []
+
+
+def test_orden_sintonizar_propia_que_esta_pc_no_tiene_se_pide_al_sitio(relay, armar):
+    radio, ajenas = RadioFalsa(), AjenasFalsas()
+    p = armar(radio)
+    p.ajenas = ajenas
+    c = relay.control()
+    relay.recibir_tipo(c, "estado")
+    relay.mandar(c, {"tipo": "sintonizar", "id": "o1", "usuario": "ana", "estacion": "De otra PC"})
+    assert relay.recibir_tipo(c, "resultado")["ok"] is True
+    assert ajenas.sintonizadas == [("ana", "De otra PC", False)]
+
+
+@pytest.mark.parametrize("falla, error", [(EmisoraAjenaInexistente("x"), "esa emisora no existe"),
+                                          (SinSitio(), "no hay conexión con el sitio central")])
+def test_orden_sintonizar_ajena_inexistente(relay, armar, falla, error):
+    p = armar()
+    p.ajenas = AjenasFalsas(falla)
+    c = relay.control()
+    relay.mandar(c, {"tipo": "sintonizar", "id": "o1", "usuario": "juan", "estacion": "Rock"})
+    assert relay.recibir_tipo(c, "resultado") == {"tipo": "resultado", "id": "o1", "ok": False, "error": error}
+
+
+def test_siguiente_sin_sitio_es_un_error_claro(relay, armar):
+    radio = RadioFalsa()
+    radio.siguiente = lambda oir_aca=True: (_ for _ in ()).throw(SinSitio())
+    armar(radio)
+    c = relay.control()
+    relay.mandar(c, {"tipo": "siguiente", "id": 1})
+    assert relay.recibir_tipo(c, "resultado")["error"] == "no hay conexión con el sitio central"
+
+
+def test_orden_sintonizar_ajena_sin_ajenas(relay, armar):
+    armar()
+    c = relay.control()
+    relay.mandar(c, {"tipo": "sintonizar", "id": "o1", "usuario": "juan", "estacion": "A"})     # "A" es de ana, no de juan
+    assert relay.recibir_tipo(c, "resultado")["ok"] is False
+
+
+def test_mensajes_al_mensaje(relay, armar):
+    recibidos = queue.Queue()
+    p = armar()
+    p.al_mensaje = recibidos.put
+    c = relay.control()
+    relay.recibir_tipo(c, "estado")
+    enviados = [{"tipo": "directorio", "version": "d", "cadenas": []},
+                {"tipo": "presencia", "version": "p", "escuchando": []},
+                {"tipo": "agenda_ajena", "usuario": "juan", "emisora": "Rock", "agenda": {}},
+                {"tipo": "emisora", "ok": True, "usuario": "juan", "emisora": "Rock"},
+                {"tipo": "emisora_quitada", "usuario": "juan", "emisora": "Rock"}]
+    for m in enviados:
+        relay.mandar(c, m)
+    assert [recibidos.get(timeout=3) for _ in enviados] == enviados
+
+
+def test_un_al_mensaje_que_falla_no_corta_el_control(relay, armar):
+    vistos = []
+
+    def al_mensaje(m):
+        vistos.append(m["tipo"])
+        if m["tipo"] == "directorio":
+            raise RuntimeError("boom")
+
+    p = armar()
+    p.al_mensaje = al_mensaje
+    c = relay.control()
+    relay.mandar(c, {"tipo": "directorio", "cadenas": []})
+    relay.mandar(c, {"tipo": "presencia", "escuchando": []})
+    assert esperar(lambda: vistos == ["directorio", "presencia"]) and len(relay.conexiones) == 1
+
+
+def test_publica_emisora(relay, armar):
+    from cassette_fm.biblioteca import Pista
+    relay.bienvenida["publica"] = True
+    radio = RadioFalsa()
+    tema = Pista(ruta=None, duracion=100.0, titulo="T", fuente="spotify", uri="spotify:track:" + "a" * 22)
+    radio.estaciones = lambda: [Estacion("Rock", (tema,), fuente="spotify"), Estacion("Carpeta", ())]
+    p = armar(radio, publica=True)
+    assert p.publica_emisora("Rock") is False        # todavía no se publicó nada
+    relay.recibir_tipo(relay.control(), "cadena")
+    assert esperar(lambda: p.publica_emisora("Rock"))
+    assert p.publica_emisora("Carpeta") is False and p.publica_emisora("Otra") is False
+
+
+def test_pc_que_no_publica_no_publica_emisora(relay, armar):
+    from cassette_fm.biblioteca import Pista
+    radio = RadioFalsa()
+    tema = Pista(ruta=None, duracion=100.0, titulo="T", fuente="spotify", uri="spotify:track:" + "a" * 22)
+    radio.estaciones = lambda: [Estacion("Rock", (tema,), fuente="spotify")]
+    p = armar(radio, publica=False)
+    relay.recibir_tipo(relay.control(), "estado")
+    assert p.publica_emisora("Rock") is False

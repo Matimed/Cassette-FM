@@ -17,6 +17,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+import uuid
 from collections.abc import Callable
 from pathlib import Path
 
@@ -24,6 +25,7 @@ from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidSta
 from websockets.sync.client import connect
 
 from cassette_fm import publicacion
+from cassette_fm.ajenas import SIN_SITIO, EmisoraAjenaInexistente, SinSitio
 from cassette_fm.config import ConfigDJ
 from cassette_fm.cuenta import _abrir as _abrir_sin_redireccion, url_puente
 from cassette_fm.lan_server import TIPOS_IMAGEN, estado_publico, version_logo
@@ -43,17 +45,23 @@ _CONEXION_ESTABLE = 60.0       # una conexión que duró más que esto vuelve la
 _VUELTA_LECTURA = 0.05         # cada cuánto el control mira si hay un estado para mandar
 _VUELTA_AUDIO = 0.2            # cada cuánto una conexión de audio mira si sigue pedida
 _BUFFER_ENVIO_BYTES = 8192     # como en la LAN: que el atraso no se esconda en el kernel
+# lo que el sitio empuja sobre emisoras de otras cadenas y sobre quién escucha: se le pasa a `PuenteSitio.al_mensaje`
+_EMPUJES = ("directorio", "presencia", "agenda_ajena", "emisora_quitada")
 
 
-def mensaje_estado(estado: dict, seq: int) -> dict:
+def mensaje_estado(estado: dict, seq: int, propio: str | None = None, desfase: float | None = None) -> dict:
     """Lo mismo que el `/status` de la LAN (con `oyentes`: el sitio elige por eso a qué receptor hablarle), pero
-    `iconos` lleva solo la versión de cada logo (el sitio pide los que no tiene)."""
+    `iconos` lleva solo la versión de cada logo (el sitio pide los que no tiene). Suma la `sintonia` (de quién es la
+    emisora que suena: la de otra cadena o, si no, la `propio` de esta cuenta) y el `desfase_reloj` de esta PC."""
+    usuario = estado.get("usuario") or propio
+    sintonia = {"usuario": usuario, "emisora": estado["estacion"]} if estado.get("estacion") and usuario else None
     iconos = {}
     for nombre, ruta in (estado.get("iconos") or {}).items():
         version = version_logo(Path(ruta))
         if version:
             iconos[nombre] = version
-    return {"tipo": "estado", "seq": seq, **estado_publico(estado), "iconos": iconos}
+    return {"tipo": "estado", "seq": seq, **estado_publico(estado), "iconos": iconos, "sintonia": sintonia,
+            "desfase_reloj": desfase}
 
 
 def url_icono(sitio: str, emisora: str, version: str) -> str:
@@ -118,7 +126,7 @@ class PuenteSitio:
                  intervalo_estado: float = 0.5, espera_401: float = 300.0, gracia_control: float = 60.0,
                  espera: Espera | None = None, timeout_envio_audio: float = 10.0, latido_segundos: float = 120.0,
                  intervalo_publicacion: float = 5.0, espera_bienvenida: float = 10.0, usuario: str | None = None,
-                 entre_cadenas: float = 11.0):
+                 entre_cadenas: float = 11.0, hora: Callable[[], float] = time.time):
         self._radio = radio
         self._difusores = difusores
         self._sitio = sitio.rstrip("/")
@@ -128,6 +136,7 @@ class PuenteSitio:
         self._conectar = conectar
         self._subir = subir or subir_icono
         self._reloj = reloj
+        self._hora = hora                          # la hora de pared, para medir el desfase con la del sitio
         self._ping = ping_segundos
         self._intervalo_estado = intervalo_estado
         self._espera_401 = espera_401
@@ -164,6 +173,12 @@ class PuenteSitio:
         self._sitio_agendas: dict[str, str] = {}
         self._cadena_cache: tuple | None = None  # (lo que la define, la cadena): no rearmarla si no cambió
         self._cadena_pesada: str | None = None   # la versión que no se pudo mandar por pesada (no se reintenta)
+        self._publicados: frozenset[str] = frozenset()   # las emisoras de la última cadena que el sitio tiene de esta PC
+        # emisoras ajenas: lo conecta el servicio
+        self.al_mensaje: Callable[[dict], None] | None = None   # recibe lo que el sitio empuja (`_EMPUJES` y `emisora`)
+        self.ajenas = None                                       # `Ajenas`: las órdenes de sintonizar emisoras de otros
+        self._ws_sesion = None                   # el control, ya con la bienvenida (antes no se le pide nada al sitio)
+        self._esperas: dict[str, tuple[threading.Event, list]] = {}   # pedir_emisora en curso, por id (bajo `_lock`)
 
     # --- ciclo de vida ---
 
@@ -258,8 +273,10 @@ class PuenteSitio:
                 _log.exception("puente al sitio: error inesperado en el control; se reconecta")
             finally:
                 with self._lock:
-                    self._ws = self._desde = None
+                    self._ws = self._ws_sesion = self._desde = None
                     self._control_caido_desde = self._reloj()
+                    for evento, _ in self._esperas.values():       # los pedidos en curso no esperan una respuesta que no viene
+                        evento.set()
                 ws.close()
             if self._parar.is_set():
                 break
@@ -283,16 +300,20 @@ class PuenteSitio:
     def _sesion(self, ws) -> None:
         seq = 0
         try:
+            antes = self._hora()
             self._mandar(ws, {"tipo": "hola", "protocolo": PROTOCOLO, "calidades": list(CALIDADES)})
-            bienvenida = self._esperar_bienvenida(ws)
-            if bienvenida is None:
+            esperada = self._esperar_bienvenida(ws)
+            if esperada is None:
                 return
-            self._saludo(bienvenida)
+            bienvenida, llegada = esperada
+            self._saludo(bienvenida, antes, llegada)
+            with self._lock:
+                self._ws_sesion = ws
             self._cambio.clear()
             self._revisar.clear()
             self._publicar(ws)                   # antes del estado: el sitio pide los logos de lo que ya tiene
             seq += 1
-            self._mandar(ws, mensaje_estado(self._radio.estado(), seq))
+            self._mandar(ws, self._estado(seq))
             ultimo = revisado = self._reloj()
             oyentes = self._radio.oyentes()
             while not self._parar.is_set():
@@ -324,15 +345,21 @@ class PuenteSitio:
                 if self._cambio.is_set() and self._reloj() - ultimo >= self._intervalo_estado:
                     self._cambio.clear()
                     seq += 1
-                    self._mandar(ws, mensaje_estado(self._radio.estado(), seq))
+                    self._mandar(ws, self._estado(seq))
                     ultimo = self._reloj()
                 if self._reloj() - self._ultimo_envio >= self._latido:
                     self._mandar(ws, {"tipo": "latido"})
         except ConnectionClosed:
             pass
 
-    def _esperar_bienvenida(self, ws) -> dict | None:
-        """Lo que llegue antes de la bienvenida se atiende igual; sin bienvenida a tiempo, se corta y se reintenta."""
+    def _estado(self, seq: int) -> dict:
+        with self._lock:
+            propio = self._usuario
+        return mensaje_estado(self._radio.estado(), seq, propio, self.desfase_reloj)
+
+    def _esperar_bienvenida(self, ws) -> tuple[dict, float] | None:
+        """La bienvenida y la hora (de pared) a la que llegó. Lo que llegue antes se atiende igual; sin bienvenida a
+        tiempo, se corta y se reintenta."""
         fin = self._reloj() + self._espera_bienvenida
         while not self._parar.is_set() and self._reloj() < fin:
             try:
@@ -343,18 +370,20 @@ class PuenteSitio:
             if mensaje is None:
                 continue
             if mensaje["tipo"] == "bienvenida":
-                return mensaje
+                return mensaje, self._hora()
             self._atender(ws, mensaje)
         if not self._parar.is_set():
             _log.warning("puente al sitio: el sitio no mandó la bienvenida en %.0f s; se reconecta",
                          self._espera_bienvenida)
         return None
 
-    def _saludo(self, bienvenida: dict) -> None:
-        """La bienvenida: quién es esta PC para el sitio, la hora del sitio y las versiones que ya tiene publicadas."""
+    def _saludo(self, bienvenida: dict, antes: float, llegada: float) -> None:
+        """La bienvenida: quién es esta PC para el sitio, la hora del sitio y las versiones que ya tiene publicadas.
+        `antes` y `llegada`: la hora de esta PC al mandar el `hola` y al llegar la bienvenida; el sitio puso su hora a
+        mitad de camino, así que el desfase es `hora − (antes + llegada) / 2`."""
         hora = bienvenida.get("hora")
         if isinstance(hora, (int, float)) and not isinstance(hora, bool) and math.isfinite(hora):
-            self.desfase_reloj = hora - time.time()
+            self.desfase_reloj = hora - (antes + llegada) / 2
         usuario, publica = bienvenida.get("usuario"), bienvenida.get("publica")
         with self._lock:
             if isinstance(usuario, str):
@@ -378,7 +407,9 @@ class PuenteSitio:
         estaciones = self._radio.estaciones()
         cadena = self._cadena(estaciones)
         nueva = False
-        if cadena["version"] != self._sitio_cadena:
+        if cadena["version"] == self._sitio_cadena:
+            self._publicados = frozenset(e["nombre"] for e in cadena["emisoras"])   # el sitio ya la tiene
+        else:
             if self._ultima_cadena is not None and self._reloj() - self._ultima_cadena < self._entre_cadenas:
                 return False                  # sale en una próxima revisión; sus agendas, recién con ella
             if cadena["version"] == self._cadena_pesada:
@@ -395,6 +426,7 @@ class PuenteSitio:
             self._ultima_cadena = self._reloj()
             self._sitio_cadena = cadena["version"]
             nombres = {e["nombre"] for e in cadena["emisoras"]}
+            self._publicados = frozenset(nombres)
             self._sitio_agendas = {n: v for n, v in self._sitio_agendas.items() if n in nombres}
             nueva = True
             _log.info("puente al sitio: se publicó la cadena (%d emisoras)", len(nombres))
@@ -444,8 +476,64 @@ class PuenteSitio:
                 self._logos.put(nombre)
         elif tipo == "demanda":
             self._demanda(mensaje)
+        elif tipo == "emisora":
+            self._emisora(ws, mensaje)
+        elif tipo in _EMPUJES:
+            self._ordenes.put((ws, mensaje))      # a su hilo: actualizar la radio puede tardar y el control sigue leyendo
         else:
             _log.warning("puente al sitio: tipo de mensaje desconocido %r; se ignora", str(tipo)[:40])
+
+    # --- emisoras de otras cadenas ---
+
+    def publica_emisora(self, nombre: str) -> bool:
+        """Esta PC publica y `nombre` está en la última cadena que se publicó (sus salteos son locales, no de la
+        agenda compartida). Sin tomar locks: la radio la llama con el suyo tomado."""
+        return self._publica and nombre in self._publicados
+
+    def pedir_emisora(self, usuario: str, nombre: str, timeout: float = 10.0) -> dict:
+        """Le pide al sitio el catálogo y la agenda de una emisora de la cadena de `usuario` y espera su `emisora`.
+        `SinSitio` si no hay control o el sitio no contesta a tiempo. No desde el hilo del control (que es el que
+        entrega la respuesta)."""
+        ident = uuid.uuid4().hex
+        espera: tuple[threading.Event, list] = (threading.Event(), [])
+        with self._lock:
+            ws = self._ws_sesion
+            if ws is None:
+                raise SinSitio()
+            self._esperas[ident] = espera
+        try:
+            try:
+                self._mandar(ws, {"tipo": "pedir_emisora", "id": ident, "usuario": usuario, "emisora": nombre})
+            except (ConnectionClosed, OSError):
+                raise SinSitio() from None
+            if not espera[0].wait(timeout) or not espera[1]:
+                raise SinSitio()
+            return espera[1][0]
+        finally:
+            with self._lock:
+                self._esperas.pop(ident, None)
+
+    def _emisora(self, ws, mensaje: dict) -> None:
+        """Una `emisora`: con `id`, la respuesta a un `pedir_emisora` (quien espera la recibe; si nadie, se ignora); sin
+        `id`, la emisora sintonizada que cambió de catálogo."""
+        ident = mensaje.get("id")
+        if ident is None:
+            self._ordenes.put((ws, mensaje))
+            return
+        with self._lock:
+            espera = self._esperas.get(ident) if isinstance(ident, str) else None
+            if espera is not None:
+                espera[1].append(mensaje)
+                espera[0].set()
+
+    def _entregar(self, mensaje: dict) -> None:
+        al_mensaje = self.al_mensaje
+        if al_mensaje is None:
+            return
+        try:
+            al_mensaje(mensaje)
+        except Exception:
+            _log.exception("puente al sitio: error al atender un %r del sitio", str(mensaje.get("tipo"))[:40])
 
     # --- audio ---
 
@@ -562,6 +650,9 @@ class PuenteSitio:
             if item is None:
                 return
             ws, mensaje = item
+            if mensaje["tipo"] in _EMPUJES or mensaje["tipo"] == "emisora":
+                self._entregar(mensaje)
+                continue
             respuesta = self._ejecutar(mensaje)
             if respuesta is None:
                 continue
@@ -574,8 +665,15 @@ class PuenteSitio:
         tipo = mensaje["tipo"]
         try:
             if tipo == "sintonizar":
-                nombre = mensaje.get("estacion")
-                if nombre not in [e.nombre for e in self._radio.estaciones()]:
+                nombre, usuario = mensaje.get("estacion"), mensaje.get("usuario")
+                propias = [e.nombre for e in self._radio.estaciones()]
+                with self._lock:
+                    propio = self._usuario
+                # la de otra cadena, o de la propia cuenta pero que esta PC no tiene (no publica): se pide al sitio
+                if self.ajenas is not None and isinstance(usuario, str) and (usuario != propio or nombre not in propias):
+                    self.ajenas.sintonizar(usuario, nombre, oir_aca=False)
+                    return {"ok": True}
+                if nombre not in propias or (isinstance(usuario, str) and usuario != propio):   # sin `ajenas`: de otro, no
                     return {"ok": False, "error": "esa emisora no existe"}
                 self._radio.sintonizar(nombre, oir_aca=False)
             elif tipo == "siguiente":
@@ -586,6 +684,10 @@ class PuenteSitio:
                 return None
         except SinEstaciones:
             return {"ok": False, "error": "no hay estaciones"}
+        except EmisoraAjenaInexistente:
+            return {"ok": False, "error": "esa emisora no existe"}
+        except SinSitio:
+            return {"ok": False, "error": SIN_SITIO}
         except Exception:
             _log.exception("puente al sitio: error al ejecutar %r", tipo)
             return {"ok": False, "error": "error interno"}

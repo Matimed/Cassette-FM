@@ -1,0 +1,261 @@
+import pytest
+
+from cassette_fm.ajenas import Ajenas, EmisoraAjenaInexistente, SinSitio, estacion_de
+from cassette_fm.biblioteca import Estacion, Pedido, Pista
+
+URI_1 = "spotify:track:" + "a" * 22
+URI_2 = "spotify:track:" + "b" * 22
+URI_3 = "spotify:track:" + "c" * 22
+
+
+def tema(uri=URI_1, duracion=200.0, titulo="Ana - Uno", artista="Ana", cancion="Uno", album="Disco", isrc="ISRC1"):
+    return {"uri": uri, "duracion": duracion, "titulo": titulo, "artista": artista, "cancion": cancion,
+            "album": album, "isrc": isrc}
+
+
+CATALOGO = {"dj": {"voz": "x", "idioma": "es"}, "temas": [tema(URI_1), tema(URI_2, 100.0, "Beto - Dos", "Beto", "Dos")]}
+AGENDA = {"version": "v1", "corrimiento": 12.5, "pedidos": [{"inicio": 1000.0, "tema": tema(URI_3, 50.0, "C - Tres")}]}
+
+
+def respuesta(nombre="Rock", catalogo=CATALOGO, agenda=AGENDA, desfase_dueno=None, **extra):
+    return {"tipo": "emisora", "id": "x", "ok": True, "usuario": "juan", "emisora": nombre, "catalogo": catalogo,
+            "agenda": agenda, "desfase_dueno": desfase_dueno, **extra}
+
+
+class RadioFalsa:
+    def __init__(self, propias=("Mi Rock",), sintonia=None):
+        self.propias = list(propias)
+        self.llamadas = []
+        self._sintonia = sintonia
+
+    def estaciones(self):
+        return [Estacion(n, ()) for n in self.propias]
+
+    def sintonia(self):
+        return self._sintonia
+
+    def sintonizar(self, nombre, oir_aca=True):
+        self.llamadas.append(("sintonizar", nombre, oir_aca))
+        self._sintonia = (None, nombre)
+
+    def sintonizar_ajena(self, usuario, estacion, ajuste_reloj=0.0, oir_aca=True):
+        self.llamadas.append(("sintonizar_ajena", usuario, estacion, ajuste_reloj, oir_aca))
+        self._sintonia = (usuario, estacion.nombre)
+
+    def actualizar_ajena(self, usuario, estacion):
+        self.llamadas.append(("actualizar_ajena", usuario, estacion))
+
+    def quitar_ajena(self, usuario, nombre):
+        self.llamadas.append(("quitar_ajena", usuario, nombre))
+
+
+class Sitio:
+    """El `pedir` de Ajenas: contesta lo que se le diga y anota lo pedido."""
+
+    def __init__(self, *respuestas):
+        self.respuestas = list(respuestas)
+        self.pedidos = []
+
+    def __call__(self, usuario, nombre):
+        self.pedidos.append((usuario, nombre))
+        r = self.respuestas.pop(0)
+        if isinstance(r, Exception):
+            raise r
+        return r
+
+
+def armar(radio=None, sitio=None, propio="ana", desfase=0.0):
+    radio = radio or RadioFalsa()
+    sitio = sitio or Sitio()
+    return Ajenas(radio, sitio, lambda: propio, lambda: desfase), radio, sitio
+
+
+# --- estacion_de ---
+
+def test_estacion_de_arma_las_pistas():
+    e = estacion_de("Rock", CATALOGO, AGENDA)
+    assert isinstance(e, Estacion) and e.nombre == "Rock" and e.fuente == "spotify"
+    assert e.pistas == (
+        Pista(ruta=None, duracion=200.0, titulo="Ana - Uno", fuente="spotify", artista="Ana", cancion="Uno",
+              album="Disco", isrc="ISRC1", uri=URI_1),
+        Pista(ruta=None, duracion=100.0, titulo="Beto - Dos", fuente="spotify", artista="Beto", cancion="Dos",
+              album="Disco", isrc="ISRC1", uri=URI_2))
+    assert e.corrimiento == 12.5
+    assert e.pedidos == (Pedido(Pista(ruta=None, duracion=50.0, titulo="C - Tres", fuente="spotify", artista="Ana",
+                                      cancion="Uno", album="Disco", isrc="ISRC1", uri=URI_3), 1000.0),)
+
+
+def test_estacion_de_sin_agenda():
+    e = estacion_de("Rock", CATALOGO, None)
+    assert e.corrimiento == 0.0 and e.pedidos == ()
+
+
+@pytest.mark.parametrize("catalogo", [{"temas": []}, {}, {"temas": "no"}, {"temas": [{"uri": URI_1}]}])
+def test_estacion_de_sin_temas(catalogo):
+    with pytest.raises(ValueError):
+        estacion_de("Rock", catalogo, None)
+
+
+# --- sintonizar ---
+
+def test_sintonizar_ajena_con_ajuste_de_reloj():
+    ajenas, radio, sitio = armar(sitio=Sitio(respuesta(desfase_dueno=-1.0)), desfase=2.0)
+    ajenas.sintonizar("juan", "Rock", oir_aca=False)
+    assert sitio.pedidos == [("juan", "Rock")]
+    (_, usuario, estacion, ajuste, oir_aca), = radio.llamadas
+    assert (usuario, estacion.nombre, ajuste, oir_aca) == ("juan", "Rock", 3.0, False)
+    assert estacion.corrimiento == 12.5
+
+
+def test_sintonizar_ajena_sin_desfases_conocidos():
+    ajenas, radio, _ = armar(sitio=Sitio(respuesta(desfase_dueno=None)))
+    ajenas._desfase = lambda: None
+    ajenas.sintonizar("juan", "Rock")
+    assert radio.llamadas[0][3] == 0.0
+
+
+def test_sintonizar_propia_va_a_la_radio():
+    ajenas, radio, sitio = armar()
+    ajenas.sintonizar(None, "Mi Rock", oir_aca=False)
+    ajenas.sintonizar("ana", "Mi Rock")
+    assert radio.llamadas == [("sintonizar", "Mi Rock", False), ("sintonizar", "Mi Rock", True)]
+    assert sitio.pedidos == []
+
+
+def test_propia_desde_una_pc_que_no_publica_va_al_sitio():
+    # la emisora es de la cuenta pero esta PC no la tiene: se pide al sitio como cualquier otra
+    ajenas, radio, sitio = armar(sitio=Sitio(respuesta("De otra PC")))
+    ajenas.sintonizar("ana", "De otra PC")
+    assert sitio.pedidos == [("ana", "De otra PC")]
+    assert radio.llamadas[0][:2] == ("sintonizar_ajena", "ana")
+
+
+def test_sintonizar_inexistente():
+    ajenas, radio, _ = armar(sitio=Sitio({"tipo": "emisora", "id": "x", "ok": False, "error": "esa emisora no existe"}))
+    with pytest.raises(EmisoraAjenaInexistente, match="esa emisora no existe"):
+        ajenas.sintonizar("juan", "Nada")
+    assert radio.llamadas == []
+
+
+def test_sintonizar_con_catalogo_sin_temas_es_inexistente():
+    ajenas, radio, _ = armar(sitio=Sitio(respuesta(catalogo={"dj": {}, "temas": []})))
+    with pytest.raises(EmisoraAjenaInexistente):
+        ajenas.sintonizar("juan", "Rock")
+    assert radio.llamadas == []
+
+
+def test_sin_sitio_la_ajena_sigue_y_otra_falla():
+    radio = RadioFalsa(sintonia=("juan", "Rock"))
+    ajenas, _, _ = armar(radio=radio, sitio=Sitio(SinSitio("no hay conexión con el sitio central")))
+    with pytest.raises(SinSitio, match="no hay conexión con el sitio central"):
+        ajenas.sintonizar("pedro", "Jazz")
+    assert radio.llamadas == [] and radio.sintonia() == ("juan", "Rock")
+    ajenas.sintonizar(None, "Mi Rock")                      # las propias andan igual
+    assert radio.llamadas == [("sintonizar", "Mi Rock", True)]
+
+
+def test_las_excepciones_son_las_pedidas():
+    assert str(SinSitio()) == "no hay conexión con el sitio central" and issubclass(EmisoraAjenaInexistente, Exception)
+
+
+# --- lo que el sitio avisa ---
+
+def sintonizada(**kw):
+    ajenas, radio, sitio = armar(sitio=Sitio(respuesta()), **kw)
+    ajenas.sintonizar("juan", "Rock")
+    radio.llamadas.clear()
+    return ajenas, radio
+
+
+def test_agenda_ajena_actualiza_la_sintonizada():
+    ajenas, radio = sintonizada()
+    nueva = {"version": "v2", "corrimiento": 30.0, "pedidos": []}
+    ajenas.al_mensaje({"tipo": "agenda_ajena", "usuario": "juan", "emisora": "Rock", "agenda": nueva})
+    (_, usuario, estacion), = radio.llamadas
+    assert usuario == "juan" and estacion.nombre == "Rock" and estacion.corrimiento == 30.0 and estacion.pedidos == ()
+    assert [p.uri for p in estacion.pistas] == [URI_1, URI_2]             # el catálogo de la sintonía
+
+
+def test_emisora_sin_id_actualiza_catalogo_y_agenda():
+    ajenas, radio = sintonizada()
+    catalogo = {"dj": {}, "temas": [tema(URI_3, 70.0)]}
+    ajenas.al_mensaje({**respuesta(catalogo=catalogo), "id": None})
+    ajenas.al_mensaje({"tipo": "emisora", "ok": True, "usuario": "juan", "emisora": "Rock", "catalogo": catalogo,
+                       "agenda": AGENDA, "desfase_dueno": 0.0})
+    assert [c[2].pistas[0].uri for c in radio.llamadas] == [URI_3, URI_3]
+    # lo siguiente de la agenda usa el catálogo nuevo
+    ajenas.al_mensaje({"tipo": "agenda_ajena", "usuario": "juan", "emisora": "Rock", "agenda": AGENDA})
+    assert [p.uri for p in radio.llamadas[-1][2].pistas] == [URI_3]
+
+
+def test_agenda_de_otra_se_ignora():
+    ajenas, radio = sintonizada()
+    ajenas.al_mensaje({"tipo": "agenda_ajena", "usuario": "juan", "emisora": "Jazz", "agenda": AGENDA})
+    ajenas.al_mensaje({"tipo": "agenda_ajena", "usuario": "pedro", "emisora": "Rock", "agenda": AGENDA})
+    ajenas.al_mensaje({"tipo": "emisora_quitada", "usuario": "pedro", "emisora": "Rock"})
+    assert radio.llamadas == []
+
+
+def test_agenda_de_una_propia_se_ignora():
+    ajenas, radio, _ = armar(radio=RadioFalsa(sintonia=(None, "Rock")))
+    ajenas.al_mensaje({"tipo": "agenda_ajena", "usuario": "juan", "emisora": "Rock", "agenda": AGENDA})
+    assert radio.llamadas == []
+
+
+def test_emisora_quitada_apaga_la_radio():
+    ajenas, radio = sintonizada()
+    ajenas.al_mensaje({"tipo": "emisora_quitada", "usuario": "juan", "emisora": "Rock"})
+    assert radio.llamadas == [("quitar_ajena", "juan", "Rock")]
+
+
+def test_mensaje_roto_no_rompe():
+    ajenas, radio = sintonizada()
+    ajenas.al_mensaje({"tipo": "agenda_ajena", "usuario": "juan", "emisora": "Rock", "agenda": "roto"})
+    ajenas.al_mensaje({"tipo": "agenda_ajena", "usuario": 3, "emisora": None})
+    ajenas.al_mensaje({"tipo": "directorio", "cadenas": "no"})
+    assert radio.llamadas == [] and ajenas.directorio() is None
+
+
+def test_directorio_y_presencia():
+    ajenas, _, _ = armar()
+    assert ajenas.directorio() is None and ajenas.presencia() is None
+    cadenas = [{"usuario": "juan", "nombre": "Juan", "emisoras": [{"nombre": "Rock", "icono": None}]}]
+    quienes = [{"usuario": "juan", "nombre": "Juan", "sintonia": {"usuario": "ana", "emisora": "A"}}]
+    ajenas.al_mensaje({"tipo": "directorio", "version": "d", "cadenas": cadenas})
+    ajenas.al_mensaje({"tipo": "presencia", "version": "p", "escuchando": quienes})
+    assert ajenas.directorio() == cadenas and ajenas.presencia() == quienes
+
+
+# --- rotar ---
+
+def directorio_de_prueba():
+    return [{"usuario": "ana", "nombre": "Ana", "emisoras": []},
+            {"usuario": "juan", "nombre": "Juan", "emisoras": [
+                {"nombre": "Rock", "icono": None}, {"nombre": "Jazz", "icono": "v"}, {"nombre": "Pop", "icono": None}]}]
+
+
+@pytest.mark.parametrize("paso, desde, hacia", [(+1, "Rock", "Jazz"), (+1, "Pop", "Rock"), (-1, "Rock", "Pop"),
+                                               (-1, "Jazz", "Rock")])
+def test_rotar_da_la_vuelta_en_la_cadena(paso, desde, hacia):
+    radio = RadioFalsa(sintonia=("juan", desde))
+    ajenas, _, sitio = armar(radio=radio, sitio=Sitio(respuesta(hacia)))
+    ajenas.al_mensaje({"tipo": "directorio", "version": "d", "cadenas": directorio_de_prueba()})
+    ajenas.rotar(paso, False)
+    assert sitio.pedidos == [("juan", hacia)]
+    assert radio.llamadas[0][1:3] == ("juan", radio.llamadas[0][2]) and radio.llamadas[0][2].nombre == hacia
+    assert radio.llamadas[0][4] is False
+
+
+def test_rotar_sin_directorio_es_sin_sitio():
+    ajenas, radio, _ = armar(radio=RadioFalsa(sintonia=("juan", "Rock")))
+    with pytest.raises(SinSitio):
+        ajenas.rotar(+1, True)
+    assert radio.llamadas == []
+
+
+def test_rotar_con_la_emisora_fuera_del_directorio():
+    ajenas, radio, _ = armar(radio=RadioFalsa(sintonia=("juan", "Fantasma")))
+    ajenas.al_mensaje({"tipo": "directorio", "version": "d", "cadenas": directorio_de_prueba()})
+    with pytest.raises(EmisoraAjenaInexistente):
+        ajenas.rotar(+1, True)
+    assert radio.llamadas == []

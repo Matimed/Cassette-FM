@@ -4,6 +4,7 @@ import threading
 import time
 from collections.abc import Callable, Sequence
 
+from cassette_fm.ajenas import Ajenas
 from cassette_fm.api import crear_servidor
 from cassette_fm.audio_router import AudioRouter, AudioRouterError
 from cassette_fm.avisos import Notificador
@@ -133,9 +134,9 @@ def iniciar_lan(config: Config, rutas: Rutas, radio, router, difusores: Difusore
 
 
 def iniciar_sitio(config: Config, rutas: Rutas, radio, router, difusores, dj_de: Callable[[str], ConfigDJ],
-                  crear_puente=None) -> tuple[Callable[[], None], Callable[[], dict]] | None:
-    """Conecta con el sitio central si esta PC tiene cuenta (`cassette registrar`). Devuelve (cerrar, info), o None si
-    no corresponde (sin cuenta, con la cuenta rota o sin bus de audio). Una cuenta nueva o borrada rige al reiniciar."""
+                  crear_puente=None) -> tuple[Callable[[], None], Callable[[], dict], Ajenas] | None:
+    """Conecta con el sitio central si esta PC tiene cuenta (`cassette registrar`). Devuelve (cerrar, info, ajenas), o
+    None si no corresponde (sin cuenta, con la cuenta rota o sin bus de audio). Una cuenta nueva o borrada rige al reiniciar."""
     try:
         leida = cuenta.leer(rutas)
     except cuenta.ErrorCuenta as e:
@@ -151,6 +152,12 @@ def iniciar_sitio(config: Config, rutas: Rutas, radio, router, difusores, dj_de:
         from cassette_fm.puente_sitio import PuenteSitio
         crear_puente = PuenteSitio
     puente = crear_puente(radio, difusores, local.sitio, lambda: token, local.publica, dj_de, usuario=local.usuario)
+    # las emisoras de otras cadenas: antes de iniciar, para no perderse nada de lo que el sitio mande al conectar
+    ajenas = Ajenas(radio, puente.pedir_emisora, lambda: puente.info()["usuario"], lambda: puente.desfase_reloj)
+    puente.al_mensaje = ajenas.al_mensaje
+    puente.ajenas = ajenas
+    radio.publicada = puente.publica_emisora
+    radio.rotar_ajena = ajenas.rotar
     puente.iniciar()
     _log.info("puente al sitio central %s (cuenta «%s»%s)", local.sitio, local.usuario,
               ", publica las emisoras" if local.publica else "")
@@ -160,7 +167,7 @@ def iniciar_sitio(config: Config, rutas: Rutas, radio, router, difusores, dj_de:
         return {clave: datos[clave] for clave in ("conectado", "conectado_hace", "error", "subiendo", "usuario",
                                                    "publica")}
 
-    return puente.cerrar, info
+    return puente.cerrar, info, ajenas
 
 
 def preparar_recuperacion(radio, rutas: Rutas, soloist) -> threading.Thread | None:

@@ -1002,8 +1002,13 @@ class PuenteFalso:
         self.iniciado = self.cerrado = False
         PuenteFalso.creados.append(self)
 
+    al_mensaje = ajenas = None
+    desfase_reloj = 1.5
+
     def iniciar(self): self.iniciado = True
     def cerrar(self): self.cerrado = True
+    def publica_emisora(self, nombre): return nombre == "Rock"
+    def pedir_emisora(self, usuario, nombre, timeout=10.0): return {"ok": False, "error": "no"}
 
     def info(self):
         return {"conectado": True, "conectado_hace": 12.0, "error": None, "subiendo": [96], "usuario": "ana",
@@ -1033,8 +1038,8 @@ def test_con_cuenta_arranca_el_puente_y_cierra(tmp_path):
     PuenteFalso.creados.clear()
     rutas, radio, difusores = _rutas_lan(tmp_path), RadioDeLan(), object()
     _con_cuenta(rutas, publica=False)
-    cerrar, info = servicio.iniciar_sitio(Config(bus_audio=True), rutas, radio, object(), difusores, _dj_de,
-                                          crear_puente=PuenteFalso)
+    cerrar, info, ajenas = servicio.iniciar_sitio(Config(bus_audio=True), rutas, radio, object(), difusores, _dj_de,
+                                                  crear_puente=PuenteFalso)
     p = PuenteFalso.creados[0]
     assert p.iniciado and p.radio is radio and p.difusores is difusores and p.dj_de is _dj_de
     assert (p.sitio, p.token(), p.publica, p.usuario) == ("https://radio.ejemplo.com", "token-de-la-pc", False, "ana")
@@ -1042,6 +1047,21 @@ def test_con_cuenta_arranca_el_puente_y_cierra(tmp_path):
                       "publica": True}
     cerrar()
     assert p.cerrado
+
+
+def test_iniciar_sitio_conecta_ajenas(tmp_path):
+    from cassette_fm.ajenas import Ajenas
+    PuenteFalso.creados.clear()
+    rutas, radio = _rutas_lan(tmp_path), RadioDeLan()
+    _con_cuenta(rutas, publica=False)
+    cerrar, info, ajenas = servicio.iniciar_sitio(Config(bus_audio=True), rutas, radio, object(), object(), _dj_de,
+                                                  crear_puente=PuenteFalso)
+    p = PuenteFalso.creados[0]
+    assert isinstance(ajenas, Ajenas) and p.ajenas is ajenas and p.al_mensaje == ajenas.al_mensaje
+    assert radio.publicada == p.publica_emisora and radio.rotar_ajena == ajenas.rotar
+    # propio y desfase salen del puente
+    assert ajenas._propio() == "ana" and ajenas._desfase() == 1.5
+    cerrar()
 
 
 def test_cuenta_sin_bus_no_arranca(tmp_path, caplog):
@@ -1083,7 +1103,7 @@ def test_estado_del_servicio_trae_el_sitio(tmp_path, dir_corto, crear_mp3, monke
 
     def iniciar_sitio(config, rutas, radio, router, difusores, dj_de, crear_puente=None):
         llamadas.append(dj_de)
-        return (lambda: cerrados.append(1)), (lambda: info)
+        return (lambda: cerrados.append(1)), (lambda: info), None
 
     monkeypatch.setattr(servicio, "iniciar_sitio", iniciar_sitio)
     puerto, parar, hilo = _servir_con_musica(tmp_path, dir_corto, crear_mp3)
