@@ -108,6 +108,14 @@ class Radio:
         # cuántas conexiones de audio hay por la red (LAN y sitio central): lo conecta el servicio a los `Difusores`
         self.oyentes_red: Callable[[], int] = lambda: 0
         self.ultima_sintonia = 0.0        # cuándo se eligió emisora por última vez: el vigilante no duerme en esa gracia
+        # la emisora de otra cadena sintonizada (o recordada si la radio se durmió): (usuario, emisora, ajuste del reloj).
+        # Solo vive acá: no se guarda en `Estado` ni sobrevive a un reinicio. Sintonizar una propia la olvida.
+        self._ajena: tuple[str, Estacion, float] | None = None
+        # si una emisora propia (de Spotify) está publicada: suena como compartida (los salteos son locales)
+        self.publicada: Callable[[str], bool] = lambda nombre: False
+        # lo conecta el servicio: (+1/-1, oir_aca) rota por las emisoras de las cadenas; sin él, siguiente/anterior
+        # con una ajena sintonizada rotan las propias
+        self.rotar_ajena: Callable[[int, bool], None] | None = None
         self._probando_otra = False       # una emisora falló y se pasó a otra: si esta también falla, ya no se prueba otra
         # el último recurso antes de apagar cuando no hay otra emisora que probar: (emisora, motivo) -> True si pidió reiniciar
         # el servicio (la radio no se apaga: se retoma al volver); False o None: se apaga
@@ -137,6 +145,48 @@ class Radio:
         with self._lock:
             self._sintonizar(self._buscar(nombre), oir_aca)
 
+    def sintonizar_ajena(self, usuario: str, estacion: Estacion, ajuste_reloj: float = 0.0,
+                         oir_aca: bool = True) -> None:
+        """Sintoniza la emisora `estacion` de la cadena de `usuario`, que suena según la hora de su dueño
+        (`ajuste_reloj` se suma al reloj). Sin DJ, y sin tocar `Estado.estacion` ni `Estado.agendas`."""
+        with self._lock:
+            self._sintonizar(estacion, oir_aca, ajena=(usuario, ajuste_reloj))
+
+    def actualizar_ajena(self, usuario: str, estacion: Estacion) -> None:
+        """La emisora ajena cambió de agenda o de catálogo en el sitio: si es la sintonizada (o recordada), la toma."""
+        with self._lock:
+            if not self._es_la_ajena(usuario, estacion.nombre):
+                return
+            ajuste = self._ajena[2]
+            plegada = plegar_vencidos(estacion, self._reloj() + ajuste)
+            self._ajena = (usuario, plegada, ajuste)
+            if self.encendida:
+                self._reproductor.reacomodar(plegada)
+
+    def quitar_ajena(self, usuario: str, nombre: str) -> None:
+        """El dueño la sacó de su cadena: se olvida y, si sonaba, la radio se apaga con un aviso."""
+        with self._lock:
+            if not self._es_la_ajena(usuario, nombre):
+                return
+            sonaba = self.encendida
+            suya = self._ajena[1].nombre
+            self._ajena = None
+            if sonaba:
+                self._apagar()
+        if sonaba and self._avisar is not None:
+            self._avisar(suya, f"la emisora ya no está en la cadena de {usuario}")
+
+    def sintonia(self) -> tuple[str | None, str] | None:
+        """(None, nombre) si la emisora es propia, (usuario, nombre) si es ajena (sintonizada o recordada); None si
+        nunca hubo una."""
+        with self._lock:
+            if self._ajena is not None:
+                return self._ajena[0], self._ajena[1].nombre
+            return (None, self._estado.estacion) if self._estado.estacion is not None else None
+
+    def _es_la_ajena(self, usuario: str, nombre: str) -> bool:
+        return self._ajena is not None and self._ajena[0] == usuario and self._ajena[1].nombre == nombre
+
     def escuchar_cambios(self, funcion: Callable[[], None]) -> None:
         self._interesados.append(funcion)
 
@@ -148,9 +198,13 @@ class Radio:
 
     def encender(self) -> None:
         with self._lock:
-            self._requerir_estaciones()
+            if self._ajena is None:
+                self._requerir_estaciones()
             if self._router is not None and self.encendida:
                 self._escuchar()          # ya transmite al bus: solo se vuelve a oír, sin re-sintonizar
+                return
+            if self._ajena is not None:
+                self._retomar_ajena(escuchar_aca=True)
                 return
             actual = self._indice_actual()
             self._sintonizar(self._estaciones[0 if actual is None else actual], escuchar_aca=True)
@@ -187,11 +241,14 @@ class Radio:
         with self._lock:
             if self.encendida:
                 return
-            if not self._estaciones:
+            if not self._estaciones and self._ajena is None:
                 _log.info("se conectó un oyente pero no hay emisoras que sintonizar")
                 return
             if self._router is not None and self._router.local_monitor_enabled:
                 self._poner_monitor(False)     # tras un apagado por falla el monitor pudo quedar prendido: un teléfono no hace sonar esta PC
+            if self._ajena is not None:
+                self._retomar_ajena(oir_aca=False)
+                return
             actual = self._indice_actual()
             self._sintonizar(self._estaciones[0 if actual is None else actual], oir_aca=False)
 
@@ -252,13 +309,20 @@ class Radio:
                 self._poner_monitor(False)
             return activo
 
+    def _retomar_ajena(self, oir_aca: bool = True, escuchar_aca: bool = False) -> None:
+        """Con el lock tomado: vuelve a sintonizar la ajena recordada."""
+        usuario, estacion, ajuste = self._ajena
+        self._sintonizar(estacion, oir_aca, escuchar_aca=escuchar_aca, ajena=(usuario, ajuste))
+
     def rescan(self) -> None:
         nuevas = list(self._escanear())   # fuera del lock: puede tardar con bibliotecas grandes
         with self._lock:
             nuevas = aplicar_agendas(nuevas, self._estado.agendas, self._reloj())
             self._estaciones = nuevas
             actual = self._indice_actual()
-            if self.encendida and actual is None:
+            if self._ajena is not None:
+                pass                              # suena una ajena: el rescan de las propias no la toca
+            elif self.encendida and actual is None:
                 if self._estaciones:
                     self._sintonizar(self._estaciones[0])
                 else:
@@ -274,7 +338,8 @@ class Radio:
             segundo = self._reproductor.posicion() if self.encendida and pista else None
             return {
                 "encendida": self.encendida,
-                "estacion": self._estado.estacion,
+                "estacion": self._ajena[1].nombre if self._ajena is not None else self._estado.estacion,
+                "usuario": self._ajena[0] if self._ajena is not None else None,
                 "pista": pista.titulo if self.encendida and pista else None,
                 "volumen": self._estado.volumen,
                 "estaciones": [e.nombre for e in self._estaciones],
@@ -290,7 +355,7 @@ class Radio:
             pista = self._reproductor.pista_actual
             if not self.encendida or pista is None:
                 return None
-            return self._estado.estacion, pista
+            return (self._ajena[1].nombre if self._ajena is not None else self._estado.estacion), pista
 
     def _avisar_cambio(self) -> None:
         for funcion in ([self.al_cambiar] if self.al_cambiar is not None else []) + list(self._interesados):
@@ -300,8 +365,14 @@ class Radio:
                 _log.exception("error al avisar un cambio de la radio")
 
     def _fuente_actual(self) -> str | None:
+        if self._ajena is not None:
+            return self._ajena[1].fuente
         i = self._indice_actual()
         return self._estaciones[i].fuente if i is not None else None
+
+    def _requerir_propia(self) -> None:
+        if self._ajena is not None:
+            raise DJInactivo("el DJ solo trabaja las emisoras propias")
 
     def _requerir_estaciones(self) -> None:
         if not self._estaciones:
@@ -325,6 +396,10 @@ class Radio:
         raise EstacionInexistente(f"la estación {nombre!r} {motivo}")
 
     def _rotar(self, paso: int, oir_aca: bool = True) -> None:
+        rotar = self.rotar_ajena
+        if rotar is not None and self._ajena is not None:
+            rotar(paso, oir_aca)         # fuera del lock: puede pedirle emisoras al sitio
+            return
         with self._lock:
             self._requerir_estaciones()
             actual = self._indice_actual()
@@ -335,24 +410,33 @@ class Radio:
             self._sintonizar(self._estaciones[destino], oir_aca)
 
     def _sintonizar(self, estacion: Estacion, oir_aca: bool = True, por_falla: bool = False,
-                    escuchar_aca: bool = False) -> None:
-        """`escuchar_aca`: un pedido explícito de oír en esta PC (encender, dial, subir el volumen): vale aunque haya otros."""
+                    escuchar_aca: bool = False, ajena: tuple[str, float] | None = None) -> None:
+        """`escuchar_aca`: un pedido explícito de oír en esta PC (encender, dial, subir el volumen): vale aunque haya otros.
+        `ajena` = (usuario, ajuste del reloj): la emisora es de otra cadena; no pasa por `Estado`, ni por el DJ."""
         # quien elige emisora cuando nadie escucha pasa a ser el primer oyente; con otro oyente solo cambia la emisora
         ser_oyente = oir_aca and (escuchar_aca or self._router is None or self.oyentes() == 0)
         if ser_oyente and self._estado.volumen == 0:
             self._estado.volumen = self._poner_volumen(VOLUMEN_MINIMO)
-        plegada = plegar_vencidos(estacion, self._reloj())   # la lista que se manda empieza donde corresponde
+        ajuste = ajena[1] if ajena is not None else 0.0
+        plegada = plegar_vencidos(estacion, self._reloj() + ajuste)   # la lista que se manda empieza donde corresponde
         if plegada is not estacion:
-            self._reemplazar(plegada)
+            if ajena is None:
+                self._reemplazar(plegada)
             estacion = plegada
         anterior = self._estado.estacion
-        self._estado.estacion = estacion.nombre
+        if ajena is None:
+            self._estado.estacion = estacion.nombre
         self._primera_pista = True
+        compartida = ajena is not None or bool(self.publicada(estacion.nombre))
         try:
-            self._reproductor.sintonizar(estacion)
+            if compartida:
+                self._reproductor.sintonizar(estacion, compartida=True, ajuste_reloj=ajuste)
+            else:
+                self._reproductor.sintonizar(estacion)
         except Exception:
             self._estado.estacion = anterior
             raise
+        self._ajena = (ajena[0], estacion, ajuste) if ajena is not None else None
         if self._router is not None and ser_oyente:
             self._estado.monitor_local = self._prender_monitor()
         self._guardar(self._estado)
@@ -360,9 +444,12 @@ class Radio:
         self.ultima_sintonia = self._reloj()
         self._probando_otra = por_falla
         if self._dj is not None:
-            self._dj.al_sintonizar(estacion.nombre)
+            self._dj.al_sintonizar(estacion.nombre if ajena is None else None)
         if self._planificador is not None:
-            self._planificador.al_sintonizar(estacion)
+            if ajena is None:
+                self._planificador.al_sintonizar(estacion)
+            else:
+                self._planificador.al_apagar()       # el DJ solo trabaja emisoras propias
         self._avisar_cambio()
 
     def _aplicar_monitor(self, activo: bool) -> None:
@@ -419,11 +506,11 @@ class Radio:
         self._avisar_cambio()
 
     def _al_cambiar_pista(self, pista, estacion) -> None:
-        if estacion is not None and estacion.nombre == self._estado.estacion:
+        if estacion is not None and self._ajena is None and estacion.nombre == self._estado.estacion:
             self._probando_otra = False       # la emisora suena: el rescate terminó bien
         if self._avisar is not None and estacion is not None:
             self._avisar(estacion.nombre, pista.titulo)
-        if self._dj is not None and estacion is not None:
+        if self._dj is not None and estacion is not None and self._ajena is None:
             desfase = self._medir_desfase(pista, estacion)
             self._dj.pista_iniciada(pista, estacion.nombre, desfase)
         self._avisar_cambio()
@@ -441,6 +528,12 @@ class Radio:
         """El reproductor vio empezar un pedido (`nuevo`) o terminar los que había. Las pistas son de la radio (un
         rescan pudo cambiarlas mientras tanto); del reproductor se toman el corrimiento y los pedidos."""
         with self._lock:
+            if self._ajena is not None:        # un pedido en una ajena corre solo su copia en memoria
+                usuario, suya, ajuste = self._ajena
+                if estacion.nombre == suya.nombre:
+                    self._ajena = (usuario, replace(suya, corrimiento=estacion.corrimiento,
+                                                    pedidos=estacion.pedidos), ajuste)
+                return
             suya = next((e for e in self._estaciones if e.nombre == estacion.nombre), None)
             if suya is not None:
                 estacion = replace(suya, corrimiento=estacion.corrimiento, pedidos=estacion.pedidos)
@@ -450,12 +543,12 @@ class Radio:
 
     def _al_encolado(self, pista: Pista, estacion: Estacion, fin_actual: float) -> None:
         """Encolaron un tema que va a sonar cuando termine el actual (`fin_actual`, epoch)."""
-        if self._planificador is not None:
+        if self._planificador is not None and self._ajena is None:
             self._planificador.al_encolado(pista, estacion, fin_actual)
 
     def _al_desencolado(self, clave: str) -> None:
         """Sacaron de la cola de la app el tema encolado que iba a sonar."""
-        if self._planificador is not None:
+        if self._planificador is not None and self._ajena is None:
             self._planificador.al_desencolado(clave)
 
     def _medir_desfase(self, pista, estacion) -> float:
@@ -494,6 +587,7 @@ class Radio:
         if self._planificador is None:
             raise DJInactivo("el DJ no está activo o no tiene la url del servicio")
         with self._lock:
+            self._requerir_propia()
             if not self.encendida or self._estado.estacion is None:
                 raise RadioApagada("no hay una estación sintonizada")
         return self._planificador.pedir_ahora(en_segundos)
@@ -509,6 +603,7 @@ class Radio:
         if self._dj is None:
             raise DJInactivo("el DJ está apagado")
         with self._lock:
+            self._requerir_propia()
             estacion = next((e for e in self._estaciones if e.nombre == self._estado.estacion), None)
             if not self.encendida or estacion is None:
                 raise RadioApagada("no hay una estación sintonizada")
@@ -551,29 +646,38 @@ class Radio:
         """Una emisora no puede sonar. En vez de apagar la radio: 1) se prueba con otra emisora (una sola vez seguida);
         2) si no hay otra, o también falla, el último recurso (reiniciar el servicio); 3) recién si eso no se puede, se apaga."""
         with self._lock:
-            # el aviso llega con la estación que falló: si el usuario ya cambió, no se la toca
-            if not (self.encendida and self._estado.estacion == estacion.nombre):
-                return
-            alterna = None if self._probando_otra else self._alterna_de(estacion)
-            if alterna is not None:
-                try:
-                    self._sintonizar(alterna, oir_aca=False, por_falla=True)    # sin tocar el monitor ni el volumen
-                except Exception:
-                    _log.exception("no se pudo pasar a la emisora %r tras fallar %r", alterna.nombre, estacion.nombre)
-                    alterna = None
-            reinicia = False
-            if alterna is None:
-                reinicia = self._pedir_ultimo_recurso(estacion, motivo)
-                if not reinicia:
-                    self._apagar()
+            if self._ajena is not None:
+                # una ajena que falla no prueba otra ni reinicia el servicio: la radio se apaga con el aviso
+                if not (self.encendida and estacion.nombre == self._ajena[1].nombre):
+                    return
+                self._apagar()
+                alterna = None
+                reinicia = False
+            else:
+                # el aviso llega con la estación que falló: si el usuario ya cambió, no se la toca
+                if not (self.encendida and self._estado.estacion == estacion.nombre):
+                    return
+                alterna = None if self._probando_otra else self._alterna_de(estacion)
+                if alterna is not None:
+                    try:
+                        self._sintonizar(alterna, oir_aca=False, por_falla=True)    # sin tocar el monitor ni el volumen
+                    except Exception:
+                        _log.exception("no se pudo pasar a la emisora %r tras fallar %r", alterna.nombre,
+                                       estacion.nombre)
+                        alterna = None
+                reinicia = False
+                if alterna is None:
+                    reinicia = self._pedir_ultimo_recurso(estacion, motivo)
+                    if not reinicia:
+                        self._apagar()
         if self._avisar is None:
             return
         if alterna is not None:
             self._avisar(estacion.nombre, f"{motivo or 'no pudo sonar'} · se pasó a {alterna.nombre}")
         elif reinicia:
             self._avisar(estacion.nombre, f"{motivo or 'no pudo sonar'} · reiniciando el servicio")
-        elif motivo:
-            self._avisar(estacion.nombre, motivo)
+        elif motivo or self._ajena is not None:
+            self._avisar(estacion.nombre, motivo or "no pudo sonar")
 
     def _pedir_ultimo_recurso(self, estacion, motivo: str | None) -> bool:
         if self.ultimo_recurso is None:

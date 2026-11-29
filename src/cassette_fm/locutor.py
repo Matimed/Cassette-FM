@@ -66,7 +66,8 @@ class Locutor:
                 # la voz empieza antes del corte y el tema de origen ya está sonando: nadie va a avisar su arranque
                 self._anclar(i, i.inicio - (ahora - self._actual[1]), self._sesion)
 
-    def al_sintonizar(self, estacion: str) -> None:
+    def al_sintonizar(self, estacion: str | None) -> None:
+        """Con `None` (una emisora de otra cadena) no queda ninguna sintonizada: no habla hasta la próxima."""
         with self._lock:
             self._sesion += 1
             self._cancelar_anclajes()
@@ -75,6 +76,8 @@ class Locutor:
             self._reproducidas.clear()
             self._expirar()
             self._sintonizada = estacion
+            if estacion is None:
+                return
             ahora = self._reloj()
             activa = self._registro.activa(estacion, ahora)
             if activa is not None:

@@ -17,9 +17,18 @@ class ReproductorFalso:
         self.pista_actual = None
         self.al_cambiar_pista = None
         self.al_fallar = None
+        self.al_cambiar_agenda = None
+        self.compartidas = []        # (emisora, compartida, ajuste_reloj) de cada sintonía
+        self.enviadas = []           # la emisora tal como se mandó a sintonizar
+        self.reacomodadas = []
 
-    def sintonizar(self, estacion):
+    def sintonizar(self, estacion, compartida=False, ajuste_reloj=0.0):
         self.llamadas.append(("sintonizar", estacion.nombre))
+        self.compartidas.append((estacion.nombre, compartida, ajuste_reloj))
+        self.enviadas.append(estacion)
+
+    def reacomodar(self, estacion):
+        self.reacomodadas.append(estacion)
 
     def detener(self):
         self.llamadas.append(("detener",))
@@ -178,7 +187,7 @@ def test_estado_dict():
     radio, rep, _, _ = crear(estado=Estado(estacion="A", volumen=60))
     assert radio.estado() == {"encendida": False, "estacion": "A", "pista": None,
                               "volumen": 60, "estaciones": ["A", "B", "Regueton 2000"],
-                              "segundo": None, "fuente": None, "iconos": {}}
+                              "segundo": None, "fuente": None, "iconos": {}, "usuario": None}
     radio.encender()
     rep.pista_actual = est("A").pistas[0]
     assert radio.estado()["pista"] == "tema de A"
@@ -1325,3 +1334,176 @@ def test_monitor_true_con_la_radio_apagada_y_oyentes_de_red_escucha_aca():
     radio.oyentes_red = lambda: 2
     radio.monitor(True)
     assert radio.encendida is True and router.local_monitor_enabled is True
+
+
+# --- emisoras de otras cadenas ---
+
+def _pedido_de(pista, inicio):
+    return Pedido(pista, inicio)
+
+
+def crear_con_ajenas(tmp_path, nombres=("Rock", "B"), **kw):
+    loc = LocutorFalso()
+    plan = PlanificadorDePedidos()
+    avisos = []
+    radio, rep, guardados, estado = crear(
+        nombres=nombres, dj=loc, dir_clips=tmp_path / "clips", configuracion_dj=lambda n: ConfigDJ(activo=True),
+        reloj=lambda: EPOCA + 10, planificador=plan, avisar=lambda e, t: avisos.append((e, t)), **kw)
+    loc.llamadas = rep.llamadas
+    radio.avisos = avisos
+    return radio, rep, loc, plan, guardados, estado
+
+
+def test_sintonizar_ajena_suena_compartida_con_ajuste(tmp_path):
+    radio, rep, loc, plan, guardados, estado = crear_con_ajenas(tmp_path, fuentes={"Rock": "spotify"})
+    radio.sintonizar("B")
+    guardados.clear()
+    radio.sintonizar_ajena("juan", est("Rock", "spotify"), ajuste_reloj=30.0)
+    assert rep.compartidas[-1] == ("Rock", True, 30.0) and radio.encendida
+    assert estado.estacion == "B" and estado.agendas == {}           # nada de la ajena queda en el Estado
+    assert radio.sintonia() == ("juan", "Rock")
+
+
+def test_rock_ajeno_no_toca_mi_rock(tmp_path):
+    radio, rep, loc, plan, guardados, estado = crear_con_ajenas(tmp_path, fuentes={"Rock": "spotify"})
+    radio.sintonizar("Rock")
+    assert ("al_sintonizar", "Rock") in loc.llamadas
+    loc.llamadas.clear()
+    radio.sintonizar_ajena("juan", est("Rock", "spotify"), ajuste_reloj=5.0)
+    assert ("al_sintonizar", None) in loc.llamadas and ("al_sintonizar", "Rock") not in loc.llamadas
+    ajena = rep.enviadas[-1]
+    rep.al_cambiar_agenda(replace(ajena, pedidos=(_pedido_de(PEDIDO, EPOCA + 20),)), _pedido_de(PEDIDO, EPOCA + 20))
+    assert estado.agendas == {} and plan.agendas == [] and _estacion(radio, "Rock").pedidos == ()
+    assert estado.estacion == "Rock"
+    loc.llamadas.clear()
+    radio.sintonizar("Rock")                                   # volver a la propia: suena su agenda, y habla el DJ
+    assert rep.compartidas[-1] == ("Rock", False, 0.0) and rep.enviadas[-1].pedidos == ()
+    assert ("al_sintonizar", "Rock") in loc.llamadas and radio.sintonia() == (None, "Rock")
+
+
+def test_ajena_con_pedido_vencido_lo_pliega(tmp_path):
+    radio, rep, loc, plan, guardados, estado = crear_con_ajenas(tmp_path)
+    ahora = EPOCA + 10
+    pedido = _pedido_de(PEDIDO, ahora - 165)                  # termina 15 s después de ahora: ya terminó para el dueño
+    radio.sintonizar_ajena("juan", replace(est("Rock", "spotify"), pedidos=(pedido,)), ajuste_reloj=30.0)
+    enviada = rep.enviadas[-1]
+    assert enviada.pedidos == () and enviada.corrimiento == PEDIDO.duracion and estado.agendas == {}
+    radio.sintonizar_ajena("juan", replace(est("Rock", "spotify"), pedidos=(pedido,)))     # con la hora propia, no
+    assert rep.enviadas[-1].pedidos == (pedido,)
+
+
+def test_actualizar_ajena_reacomoda_si_suena(tmp_path):
+    radio, rep, *_ = crear_con_ajenas(tmp_path)
+    radio.sintonizar_ajena("juan", est("Rock", "spotify"), ajuste_reloj=30.0)
+    nueva = replace(est("Rock", "spotify"), corrimiento=12.0)
+    radio.actualizar_ajena("juan", nueva)
+    assert rep.reacomodadas == [nueva]
+    pedido_vencido = _pedido_de(PEDIDO, EPOCA + 10 - 165)
+    radio.actualizar_ajena("juan", replace(nueva, pedidos=(pedido_vencido,)))
+    assert rep.reacomodadas[-1].pedidos == () and rep.reacomodadas[-1].corrimiento == 12.0 + PEDIDO.duracion
+
+
+def test_actualizar_otra_ajena_no_hace_nada(tmp_path):
+    radio, rep, *_ = crear_con_ajenas(tmp_path)
+    radio.sintonizar_ajena("juan", est("Rock", "spotify"))
+    radio.actualizar_ajena("ana", est("Rock", "spotify"))
+    radio.actualizar_ajena("juan", est("Pop", "spotify"))
+    assert rep.reacomodadas == [] and radio.sintonia() == ("juan", "Rock")
+
+
+def test_quitar_ajena_apaga_con_aviso(tmp_path):
+    radio, rep, loc, plan, guardados, estado = crear_con_ajenas(tmp_path)
+    radio.sintonizar_ajena("juan", est("Rock", "spotify"))
+    radio.quitar_ajena("ana", "Rock")                          # otra: no pasa nada
+    assert radio.encendida
+    radio.quitar_ajena("juan", "Rock")
+    assert not radio.encendida and rep.llamadas[-1] == ("detener",)
+    assert ("Rock", "la emisora ya no está en la cadena de juan") in radio.avisos
+    assert radio.sintonia() is None                            # y la olvida: no hay propia a la que volver
+    radio.encender()
+    assert radio.sintonia() == (None, "Rock") and rep.compartidas[-1] == ("Rock", False, 0.0)
+
+
+def test_ajena_que_falla_apaga_sin_probar_otra(tmp_path):
+    radio, rep, loc, plan, guardados, estado = crear_con_ajenas(tmp_path)
+    radio.ultimo_recurso = lambda e, m: pytest.fail("no se reinicia el servicio por una ajena")
+    radio.sintonizar_ajena("juan", est("Rock", "spotify"))
+    sintonias = len(rep.sintonizadas())
+    rep.al_fallar(est("Rock", "spotify"), "Spotify no empezó a sonar en 10 s")
+    assert not radio.encendida and len(rep.sintonizadas()) == sintonias
+    assert ("Rock", "Spotify no empezó a sonar en 10 s") in radio.avisos
+
+
+def test_siguiente_en_ajena_llama_a_rotar_ajena(tmp_path):
+    radio, rep, *_ = crear_con_ajenas(tmp_path)
+    pasos = []
+    radio.rotar_ajena = lambda paso, oir_aca: pasos.append((paso, oir_aca))
+    radio.sintonizar("B")
+    radio.siguiente()                                          # con una propia, rotan las propias
+    assert pasos == [] and rep.sintonizadas()[-1] == "Rock"
+    radio.sintonizar_ajena("juan", est("Rock", "spotify"))
+    sintonias = len(rep.sintonizadas())
+    radio.siguiente(oir_aca=False)
+    radio.anterior()
+    assert pasos == [(1, False), (-1, True)] and len(rep.sintonizadas()) == sintonias
+
+
+def test_despertar_para_red_y_encender_retoman_la_ajena(tmp_path):
+    radio, rep, loc, plan, guardados, estado = crear_con_ajenas(tmp_path)
+    radio.sintonizar_ajena("juan", est("Rock", "spotify"), ajuste_reloj=30.0)
+    radio.dormir()
+    assert not radio.encendida and radio.sintonia() == ("juan", "Rock")
+    radio.despertar_para_red()
+    assert radio.encendida and rep.compartidas[-1] == ("Rock", True, 30.0)
+    radio.apagar()
+    radio.encender()
+    assert radio.encendida and rep.compartidas[-1] == ("Rock", True, 30.0) and estado.agendas == {}
+
+
+def test_estado_con_ajena(tmp_path):
+    radio, rep, *_ = crear_con_ajenas(tmp_path)
+    radio.sintonizar("B")
+    assert radio.estado()["usuario"] is None and radio.estado()["estacion"] == "B"
+    radio.sintonizar_ajena("juan", est("Rock", "spotify"))
+    e = radio.estado()
+    assert e["usuario"] == "juan" and e["estacion"] == "Rock" and e["fuente"] == "spotify" and e["encendida"]
+
+
+def test_propia_publicada_suena_compartida(tmp_path):
+    radio, rep, *_ = crear_con_ajenas(tmp_path, fuentes={"Rock": "spotify"})
+    radio.publicada = lambda nombre: nombre == "Rock"
+    radio.sintonizar("Rock")
+    radio.sintonizar("B")
+    assert rep.compartidas == [("Rock", True, 0.0), ("B", False, 0.0)]
+
+
+def test_rescan_no_toca_la_ajena(tmp_path):
+    radio, rep, loc, plan, guardados, estado = crear_con_ajenas(tmp_path, nombres=("A", "B"))
+    radio.sintonizar_ajena("juan", est("Zeta", "spotify"))      # su nombre no está entre las propias
+    sintonias = len(rep.sintonizadas())
+    radio.rescan()
+    assert radio.encendida and len(rep.sintonizadas()) == sintonias and rep.actualizadas == []
+    assert radio.sintonia() == ("juan", "Zeta")
+
+
+def test_un_tema_en_una_ajena_no_va_al_dj(tmp_path):
+    radio, rep, loc, plan, guardados, estado = crear_con_ajenas(tmp_path)
+    radio.sintonizar_ajena("juan", est("Rock", "spotify"))
+    rep.al_cambiar_pista(est("Rock").pistas[0], est("Rock"))
+    assert not any(l[0] == "pista_iniciada" for l in loc.llamadas)
+    with pytest.raises(DJInactivo):
+        radio.dj_probar()
+
+
+def test_sintonizar_una_propia_olvida_la_ajena(tmp_path):
+    radio, rep, *_ = crear_con_ajenas(tmp_path)
+    radio.sintonizar_ajena("juan", est("Rock", "spotify"))
+    radio.sintonizar("B")
+    assert radio.sintonia() == (None, "B") and radio.estado()["usuario"] is None
+    radio.quitar_ajena("juan", "Rock")                          # ya no es la sintonizada: nada que apagar
+    assert radio.encendida
+
+
+def test_sintonia_sin_nada_es_none(tmp_path):
+    radio, *_ = crear_con_ajenas(tmp_path)
+    assert radio.sintonia() is None

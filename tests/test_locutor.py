@@ -598,3 +598,15 @@ def test_un_temporizador_ya_disparado_pero_cancelado_no_habla(mundo):
     mundo.locutor.pista_iniciada(_origen(ruta="/m/otro.mp3"), "E", 0.0)   # saltearon: se cancela el temporizador
     mundo.locutor._hablar_anclada(i, sesion)    # el hilo del temporizador ya había salido de la espera y llega tarde
     assert mundo.voz.cargas() == [] and not mundo.locutor.hablando
+
+
+def test_al_sintonizar_none_no_habla(mundo):
+    mundo.locutor.al_sintonizar("E")
+    mundo.locutor.registrar(mundo.iv(T0 - 3))
+    assert len(mundo.voz.cargas()) == 1 and mundo.locutor.hablando
+    mundo.locutor.al_sintonizar(None)                  # una emisora ajena: ninguna sintonizada
+    assert not mundo.locutor.hablando
+    mundo.locutor.registrar(mundo.iv(T0 - 3, estacion="F"))
+    assert len(mundo.voz.cargas()) == 1                # nada más: no habla hasta la próxima sintonía
+    mundo.locutor.al_sintonizar("E")
+    assert len(mundo.voz.cargas()) == 2
