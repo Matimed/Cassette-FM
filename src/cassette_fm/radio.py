@@ -163,6 +163,17 @@ class Radio:
             if self.encendida:
                 self._reproductor.reacomodar(plegada)
 
+    def republicada(self) -> None:
+        """Lo que se publica de esta PC cambió (arranque, emisora agregada o sacada de la cadena): la emisora propia que
+        suena pasa a ser compartida (o deja de serlo) sin cortar el tema."""
+        with self._lock:
+            if self._ajena is not None or not self.encendida or self._estado.estacion is None:
+                return
+            estacion = next((e for e in self._estaciones if e.nombre == self._estado.estacion), None)
+            if estacion is None or estacion.fuente != "spotify":
+                return
+            self._reproductor.marcar_compartida(estacion if self.publicada(estacion.nombre) else None)
+
     def quitar_ajena(self, usuario: str, nombre: str) -> None:
         """El dueño la sacó de su cadena: se olvida y, si sonaba, la radio se apaga con un aviso."""
         with self._lock:

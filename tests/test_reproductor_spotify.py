@@ -1296,3 +1296,60 @@ def test_el_reenganche_cancelado_que_ya_salio_no_hace_nada():
     n = len(control.llamadas)
     reenganche.funcion()
     assert len(control.llamadas) == n
+
+
+# --- marcar_compartida: la emisora propia pasa a publicada (o deja de serlo) con el tema sonando ---
+
+def test_marcar_compartida_hace_locales_los_salteos_siguientes_sin_cortar():
+    r, control, reloj, e = en_marcha()                    # sintonizada antes de que se publicara
+    r.marcar_compartida(e)
+    assert len(control.llamadas) == 1                     # no corta
+    _, _, y = _saltear_x(r, reloj, e)
+    assert r.eventos["agendas"] == [] and len(control.llamadas) == 1      # la agenda publicada no se corre
+    assert r.pista_actual == y
+
+
+def test_marcar_compartida_se_reengancha_en_el_corte():
+    r, control, _, reloj, tempo = armar()
+    e = estacion()
+    r.sintonizar(e)                                        # propia, sintonizada antes de publicarse
+    sonando(r, control)
+    r.manejar_evento(posicion_en(reloj, control.llamadas[0][1] / 1000))
+    r.marcar_compartida(e)
+    _saltear_x(r, reloj, e)
+    corte = next(transiciones(e, reloj()))[1]
+    assert tempo.pendientes[-1].segundos == pytest.approx(corte - reloj())
+
+
+def test_marcar_compartida_de_otra_emisora_o_sin_sintonia_no_hace_nada():
+    r, control, reloj, e = en_marcha()
+    r.marcar_compartida(estacion("Otra"))
+    _saltear_x(r, reloj, e)
+    assert r.eventos["agendas"] != []                     # sigue siendo no compartida
+    sin = armar()[0]
+    sin.marcar_compartida(e)                              # sin sintonía: nada
+    assert sin._compartida is None
+
+
+def test_marcar_compartida_none_vuelve_a_lo_de_hoy():
+    r, control, reloj, e, tempo = en_marcha_compartida()
+    r.marcar_compartida(None)
+    assert len(control.llamadas) == 1                     # no corta
+    _, _, y = _saltear_x(r, reloj, e)
+    nueva, nuevo = r.eventos["agendas"][-1]
+    assert nuevo is None and desfase(nueva, y, reloj()) == pytest.approx(0, abs=0.01)
+    assert all(t.cancelado for t in tempo.pendientes)
+
+
+def test_marcar_compartida_none_con_salteos_en_curso_los_adopta_y_cancela_el_reenganche():
+    r, control, reloj, e, tempo = en_marcha_compartida()
+    _, _, y = _saltear_x(r, reloj, e)
+    reenganche = tempo.pendientes[-1]
+    assert r.eventos["agendas"] == []
+    r.marcar_compartida(None)
+    assert reenganche.cancelado
+    nueva, nuevo = r.eventos["agendas"][-1]               # lo salteado pasa a ser la agenda, como en una no publicada
+    assert nuevo is None and desfase(nueva, y, reloj()) == pytest.approx(0, abs=0.01)
+    llamadas = len(control.llamadas)
+    reenganche.funcion()
+    assert len(control.llamadas) == llamadas

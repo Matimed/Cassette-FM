@@ -21,6 +21,7 @@ class ReproductorFalso:
         self.compartidas = []        # (emisora, compartida, ajuste_reloj) de cada sintonía
         self.enviadas = []           # la emisora tal como se mandó a sintonizar
         self.reacomodadas = []
+        self.marcadas = []           # marcar_compartida: la emisora (o None) de cada llamada
         self.durante_sintonizar = None   # algo que pasa mientras el reproductor arranca (un evento de la emisora nueva)
 
     def sintonizar(self, estacion, compartida=False, ajuste_reloj=0.0):
@@ -32,6 +33,9 @@ class ReproductorFalso:
 
     def reacomodar(self, estacion):
         self.reacomodadas.append(estacion)
+
+    def marcar_compartida(self, estacion):
+        self.marcadas.append(estacion.nombre if estacion else None)
 
     def detener(self):
         self.llamadas.append(("detener",))
@@ -1540,3 +1544,34 @@ def test_la_ajena_ya_esta_cuando_el_reproductor_arranca(tmp_path):
     with pytest.raises(RuntimeError):
         radio.sintonizar("B")
     assert radio.sintonia() == ("juan", "Rock")                                # una sintonía que falla no cambia nada
+
+
+# --- republicada: lo publicado cambia con la emisora propia sonando ---
+
+def test_republicada_marca_compartida_la_propia_que_sonaba(tmp_path):
+    radio, rep, *_ = crear_con_ajenas(tmp_path, fuentes={"Rock": "spotify"})
+    radio.sintonizar("Rock")                              # arranque: todavía no se publicó nada
+    assert rep.compartidas[-1] == ("Rock", False, 0.0)
+    radio.publicada = lambda nombre: nombre == "Rock"
+    radio.republicada()
+    assert rep.marcadas == ["Rock"] and len(rep.sintonizadas()) == 1      # sin volver a sintonizar
+
+
+def test_republicada_con_la_emisora_sacada_de_la_cadena_vuelve_a_lo_de_hoy(tmp_path):
+    radio, rep, *_ = crear_con_ajenas(tmp_path, fuentes={"Rock": "spotify"})
+    radio.publicada = lambda nombre: nombre == "Rock"
+    radio.sintonizar("Rock")
+    radio.publicada = lambda nombre: False
+    radio.republicada()
+    assert rep.marcadas == [None]
+
+
+def test_republicada_no_hace_nada_con_una_ajena_apagada_o_de_carpeta(tmp_path):
+    radio, rep, *_ = crear_con_ajenas(tmp_path, fuentes={"Rock": "spotify"})
+    radio.publicada = lambda nombre: True
+    radio.republicada()                                    # apagada
+    radio.sintonizar("B")
+    radio.republicada()                                    # de carpeta
+    radio.sintonizar_ajena("juan", est("Rock", "spotify"))
+    radio.republicada()                                    # ajena
+    assert rep.marcadas == []

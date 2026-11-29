@@ -496,6 +496,26 @@ class ReproductorSpotify:
             _log.info("la emisora compartida %r cambió: se vuelve a sintonizar", estacion.nombre)
             self._resintonizar()
 
+    def marcar_compartida(self, estacion: Estacion | None) -> None:
+        """La emisora que suena pasó a ser publicada (`estacion`: su agenda de ahora) o dejó de serlo (None), sin cortar
+        el tema. Compartida: los salteos siguientes son locales y se reengancha con la agenda en su corte. Dejó de serlo:
+        se cancela el reenganche y lo salteado hasta ahora pasa a ser la agenda, como en una emisora que no se publica."""
+        agenda = None
+        with self._lock:
+            if self._estacion is None:
+                return
+            if estacion is None:
+                if self._compartida is None:
+                    return
+                self._cancelar_reenganche()
+                if self._estacion != self._compartida:
+                    agenda = (self._estacion, None)
+                self._compartida = None
+            elif self._compartida is None and self._estacion.nombre == estacion.nombre:
+                self._compartida = estacion
+        if agenda is not None and self.al_cambiar_agenda is not None:
+            self.al_cambiar_agenda(*agenda)
+
     def _saltear_hasta(self, estacion: Estacion, pista: Pista, ahora: float) -> Estacion | None:
         """La emisora con el corrimiento que hace empezar `pista` ahora (si está entre las próximas de la agenda)."""
         if estacion.pedidos:

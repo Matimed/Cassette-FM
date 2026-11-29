@@ -1093,7 +1093,7 @@ def test_orden_sintonizar_propia_que_esta_pc_no_tiene_se_pide_al_sitio(relay, ar
     assert ajenas.sintonizadas == [("ana", "De otra PC", False)]
 
 
-@pytest.mark.parametrize("falla, error", [(EmisoraAjenaInexistente("x"), "esa emisora no existe"),
+@pytest.mark.parametrize("falla, error", [(EmisoraAjenaInexistente("esa emisora no existe"), "esa emisora no existe"),
                                           (SinSitio(), "no hay conexión con el sitio central")])
 def test_orden_sintonizar_ajena_inexistente(relay, armar, falla, error):
     p = armar()
@@ -1203,3 +1203,98 @@ def test_bajar_icono_no_sigue_redirecciones(servidor_http):
     assert _puente_sin_iniciar(servidor_http).bajar_icono("juan", "R", "v1") is None
     assert [r for r, _ in servidor_http.pedidos] == ["/api/icono/juan/R?v=v1"]
 
+
+class RadioQueAvisa(RadioFalsa):
+    def __init__(self):
+        super().__init__()
+        self.republicadas = 0
+
+    def republicada(self):
+        self.republicadas += 1
+
+
+def _radio_con_rock():
+    from cassette_fm.biblioteca import Pista
+    radio = RadioQueAvisa()
+    tema = Pista(ruta=None, duracion=100.0, titulo="T", fuente="spotify", uri="spotify:track:" + "a" * 22)
+    estaciones = [Estacion("Rock", (tema,), fuente="spotify")]
+    radio.estaciones = lambda: list(estaciones)
+    return radio, estaciones, tema
+
+
+def test_avisa_a_la_radio_cuando_cambia_lo_publicado(relay, armar):
+    relay.bienvenida["publica"] = True
+    radio, estaciones, tema = _radio_con_rock()
+    p = armar(radio, publica=True, intervalo_publicacion=0.05, entre_cadenas=0.0)
+    assert esperar(lambda: radio.republicadas == 1 and p.publica_emisora("Rock"))      # la primera publicación
+    time.sleep(0.3)
+    assert radio.republicadas == 1                                                      # sin cambios no vuelve a avisar
+    estaciones.append(Estacion("Jazz", (tema,), fuente="spotify"))
+    assert esperar(lambda: radio.republicadas == 2 and p.publica_emisora("Jazz"))
+    estaciones.pop(0)                                                                   # Rock sale de la cadena
+    assert esperar(lambda: radio.republicadas == 3 and not p.publica_emisora("Rock"))
+
+
+def test_avisa_a_la_radio_si_el_sitio_ya_tenia_la_cadena(relay, armar):
+    from cassette_fm import publicacion
+    radio, estaciones, _ = _radio_con_rock()
+    relay.bienvenida.update(publica=True, cadena=publicacion.cadena(estaciones, lambda n: ConfigDJ())["version"])
+    p = armar(radio, publica=True)
+    assert esperar(lambda: radio.republicadas == 1 and p.publica_emisora("Rock"))
+
+
+def test_avisa_a_la_radio_si_el_sitio_cambia_quien_publica(relay, armar):
+    radio, _, _ = _radio_con_rock()
+    relay.bienvenida["publica"] = False
+    armar(radio, publica=True)
+    assert esperar(lambda: radio.republicadas == 1)
+
+
+def test_un_republicada_que_falla_no_corta_el_control(relay, armar):
+    relay.bienvenida["publica"] = True
+    radio, _, _ = _radio_con_rock()
+    radio.republicada = lambda: (_ for _ in ()).throw(RuntimeError("boom"))
+    p = armar(radio, publica=True)
+    assert esperar(lambda: p.publica_emisora("Rock")) and len(relay.conexiones) == 1
+
+
+def test_orden_sintonizar_con_campos_raros(relay, armar):
+    p = armar()
+    p.ajenas = AjenasFalsas()
+    c = relay.control()
+    for raro in ({"usuario": 5, "estacion": "A"}, {"usuario": "", "estacion": "A"}, {"usuario": "juan", "estacion": ""},
+                 {"usuario": "juan", "estacion": ["x"]}, {"usuario": "juan"}):
+        relay.mandar(c, {"tipo": "sintonizar", "id": "r", **raro})
+        assert relay.recibir_tipo(c, "resultado") == {"tipo": "resultado", "id": "r", "ok": False,
+                                                      "error": "esa emisora no existe"}
+    assert p.ajenas.sintonizadas == []
+
+
+def test_orden_sintonizar_ajena_conserva_el_error_del_sitio(relay, armar):
+    p = armar()
+    p.ajenas = AjenasFalsas(EmisoraAjenaInexistente("demasiados pedidos: probá en un rato"))
+    c = relay.control()
+    relay.mandar(c, {"tipo": "sintonizar", "id": "o1", "usuario": "juan", "estacion": "Rock"})
+    assert relay.recibir_tipo(c, "resultado")["error"] == "demasiados pedidos: probá en un rato"
+
+
+def test_empuje_mas_viejo_que_la_respuesta_no_se_aplica(relay, armar):
+    """La agenda que el sitio empujó antes de contestar un `pedir_emisora` es más vieja que lo que la respuesta trajo."""
+    recibidos = queue.Queue()
+    p = armar()
+    p.al_mensaje = recibidos.put
+    c = relay.control()
+    relay.recibir_tipo(c, "estado")
+    vieja = {"tipo": "agenda_ajena", "usuario": "juan", "emisora": "Rock", "agenda": {"version": "v1"}}
+    otra = {"tipo": "agenda_ajena", "usuario": "juan", "emisora": "Jazz", "agenda": {"version": "j"}}
+    nueva = {"tipo": "agenda_ajena", "usuario": "juan", "emisora": "Rock", "agenda": {"version": "v3"}}
+    hilo, resultado = _pedir_en_hilo(p)
+    pedido = relay.recibir_tipo(c, "pedir_emisora")
+    relay.mandar(c, vieja)
+    relay.mandar(c, otra)
+    relay.mandar(c, {"tipo": "emisora", "id": pedido["id"], "ok": True, "usuario": "juan", "emisora": "Rock",
+                     "catalogo": {}, "agenda": {"version": "v2"}, "desfase_dueno": None})
+    relay.mandar(c, nueva)
+    hilo.join(3)
+    assert recibidos.get(timeout=3) == otra and recibidos.get(timeout=3) == nueva
+    assert recibidos.empty()

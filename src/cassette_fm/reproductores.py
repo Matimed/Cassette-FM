@@ -89,6 +89,12 @@ class Reproductores:
             if self._activo is self._spotify:
                 self._spotify.reacomodar(estacion)
 
+    def marcar_compartida(self, estacion: Estacion | None) -> None:
+        """La emisora de Spotify que suena pasó a ser publicada (o dejó de serlo) sin cortar el tema."""
+        with self._lock:
+            if self._activo is self._spotify:
+                self._spotify.marcar_compartida(estacion)
+
     def _sono_spotify(self) -> None:
         with self._lock:
             if self._activo is self._spotify and self._estatica is not None:

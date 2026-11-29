@@ -24,6 +24,7 @@ class Falso:
     def asegurar(self): self._r("asegurar")
     def actualizar(self, e): self._r("actualizar", e.nombre)
     def reacomodar(self, e): self._r("reacomodar", e.nombre)
+    def marcar_compartida(self, e): self._r("marcar_compartida", e.nombre if e else None)
 
 
 def est(nombre, fuente):
@@ -182,3 +183,16 @@ def test_reacomodar_solo_con_spotify_activo():
     reg.clear()
     r.reacomodar(est("Sing", "spotify"))
     assert reg == [("spotify", "reacomodar", "Sing")]
+
+
+def test_marcar_compartida_solo_con_spotify_activo():
+    r, mpv, spot, reg = armar()
+    r.sintonizar(est("Local", "carpeta"))
+    reg.clear()
+    r.marcar_compartida(est("Sing", "spotify"))
+    assert reg == []
+    r.sintonizar(est("Sing", "spotify"))
+    reg.clear()
+    r.marcar_compartida(est("Sing", "spotify"))
+    r.marcar_compartida(None)
+    assert reg == [("spotify", "marcar_compartida", "Sing"), ("spotify", "marcar_compartida", None)]

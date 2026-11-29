@@ -18,6 +18,7 @@ import time
 import urllib.parse
 import urllib.request
 import uuid
+from itertools import count
 from collections.abc import Callable
 from pathlib import Path
 
@@ -180,6 +181,10 @@ class PuenteSitio:
         self.ajenas = None                                       # `Ajenas`: las órdenes de sintonizar emisoras de otros
         self._ws_sesion = None                   # el control, ya con la bienvenida (antes no se le pide nada al sitio)
         self._esperas: dict[str, tuple[threading.Event, list]] = {}   # pedir_emisora en curso, por id (bajo `_lock`)
+        # orden de llegada al control (solo su hilo lo usa): un empuje de la agenda de una emisora que llegó antes que
+        # la respuesta a su último `pedir_emisora` es más viejo que lo que esa respuesta trajo y no se aplica
+        self._llegadas = count()
+        self._ultima_respuesta: tuple[tuple, int] | None = None
 
     # --- ciclo de vida ---
 
@@ -389,8 +394,11 @@ class PuenteSitio:
         with self._lock:
             if isinstance(usuario, str):
                 self._usuario = usuario
+            cambio_publica = isinstance(publica, bool) and publica != self._publica
             if isinstance(publica, bool):
                 self._publica = publica
+        if cambio_publica:
+            self._avisar_republicada()
         cadena, agendas = bienvenida.get("cadena"), bienvenida.get("agendas")
         self._sitio_cadena = cadena if isinstance(cadena, str) else None
         self._sitio_agendas = ({k: v for k, v in agendas.items() if isinstance(k, str) and isinstance(v, str)}
@@ -409,7 +417,7 @@ class PuenteSitio:
         cadena = self._cadena(estaciones)
         nueva = False
         if cadena["version"] == self._sitio_cadena:
-            self._publicados = frozenset(e["nombre"] for e in cadena["emisoras"])   # el sitio ya la tiene
+            self._fijar_publicados(frozenset(e["nombre"] for e in cadena["emisoras"]))   # el sitio ya la tiene
         else:
             if self._ultima_cadena is not None and self._reloj() - self._ultima_cadena < self._entre_cadenas:
                 return False                  # sale en una próxima revisión; sus agendas, recién con ella
@@ -427,7 +435,7 @@ class PuenteSitio:
             self._ultima_cadena = self._reloj()
             self._sitio_cadena = cadena["version"]
             nombres = {e["nombre"] for e in cadena["emisoras"]}
-            self._publicados = frozenset(nombres)
+            self._fijar_publicados(frozenset(nombres))
             self._sitio_agendas = {n: v for n, v in self._sitio_agendas.items() if n in nombres}
             nueva = True
             _log.info("puente al sitio: se publicó la cadena (%d emisoras)", len(nombres))
@@ -436,6 +444,19 @@ class PuenteSitio:
                 self._mandar(ws, {"tipo": "agenda", "emisora": nombre, **agenda})
                 self._sitio_agendas[nombre] = agenda["version"]
         return nueva
+
+    def _fijar_publicados(self, nombres: frozenset[str]) -> None:
+        """Lo que esta PC tiene publicado cambió: la radio revisa si la emisora que suena pasa a ser compartida (o deja de
+        serlo)."""
+        if nombres != self._publicados:
+            self._publicados = nombres
+            self._avisar_republicada()
+
+    def _avisar_republicada(self) -> None:
+        try:
+            self._radio.republicada()
+        except Exception:
+            _log.exception("puente al sitio: error al avisar a la radio lo que se publicó")
 
     def _cadena(self, estaciones) -> dict:
         """La cadena de estas estaciones; la anterior si nada de lo que la define cambió (armarla y su versión cuestan
@@ -480,7 +501,7 @@ class PuenteSitio:
         elif tipo == "emisora":
             self._emisora(ws, mensaje)
         elif tipo in _EMPUJES:
-            self._ordenes.put((ws, mensaje))      # a su hilo: actualizar la radio puede tardar y el control sigue leyendo
+            self._ordenes.put((ws, mensaje, next(self._llegadas)))    # a su hilo: actualizar la radio puede tardar
         else:
             _log.warning("puente al sitio: tipo de mensaje desconocido %r; se ignora", str(tipo)[:40])
 
@@ -519,18 +540,23 @@ class PuenteSitio:
         `id`, la emisora sintonizada que cambió de catálogo."""
         ident = mensaje.get("id")
         if ident is None:
-            self._ordenes.put((ws, mensaje))
+            self._ordenes.put((ws, mensaje, next(self._llegadas)))
             return
+        self._ultima_respuesta = ((mensaje.get("usuario"), mensaje.get("emisora")), next(self._llegadas))
         with self._lock:
             espera = self._esperas.get(ident) if isinstance(ident, str) else None
             if espera is not None:
                 espera[1].append(mensaje)
                 espera[0].set()
 
-    def _entregar(self, mensaje: dict) -> None:
+    def _entregar(self, mensaje: dict, llegada: int) -> None:
         al_mensaje = self.al_mensaje
         if al_mensaje is None:
             return
+        respuesta = self._ultima_respuesta
+        if (mensaje["tipo"] in ("agenda_ajena", "emisora") and respuesta is not None
+                and respuesta[0] == (mensaje.get("usuario"), mensaje.get("emisora")) and llegada < respuesta[1]):
+            return                  # más viejo que lo que trajo la respuesta de un pedir_emisora (de esa misma emisora)
         try:
             al_mensaje(mensaje)
         except Exception:
@@ -650,9 +676,9 @@ class PuenteSitio:
             item = self._ordenes.get()
             if item is None:
                 return
-            ws, mensaje = item
-            if mensaje["tipo"] in _EMPUJES or mensaje["tipo"] == "emisora":
-                self._entregar(mensaje)
+            ws, mensaje, *llegada = item
+            if llegada:
+                self._entregar(mensaje, llegada[0])
                 continue
             respuesta = self._ejecutar(mensaje)
             if respuesta is None:
@@ -667,6 +693,9 @@ class PuenteSitio:
         try:
             if tipo == "sintonizar":
                 nombre, usuario = mensaje.get("estacion"), mensaje.get("usuario")
+                if not (isinstance(nombre, str) and nombre) or (usuario is not None and not (isinstance(usuario, str)
+                                                                                           and usuario)):
+                    return {"ok": False, "error": "esa emisora no existe"}
                 propias = [e.nombre for e in self._radio.estaciones()]
                 with self._lock:
                     propio = self._usuario
@@ -685,8 +714,8 @@ class PuenteSitio:
                 return None
         except SinEstaciones:
             return {"ok": False, "error": "no hay estaciones"}
-        except EmisoraAjenaInexistente:
-            return {"ok": False, "error": "esa emisora no existe"}
+        except EmisoraAjenaInexistente as e:
+            return {"ok": False, "error": str(e) or "esa emisora no existe"}      # el texto del sitio, si lo trae
         except SinSitio:
             return {"ok": False, "error": SIN_SITIO}
         except Exception:
