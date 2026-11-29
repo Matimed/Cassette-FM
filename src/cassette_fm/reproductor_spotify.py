@@ -117,18 +117,30 @@ class ReproductorSpotify:
         # el play de la Web API recarga el tema que ya suena por Soloist: si Soloist lo avisa como un comienzo, no lo
         # es (sintonía, uri, hasta cuándo vale: hasta 3 s después de que vuelve el pedido)
         self._recarga: tuple[int, str, float] | None = None
+        # emisora compartida (de otra cadena o publicada): la agenda compartida, intacta, y lo que se suma al reloj
+        # para que suene según la hora de su dueño; los salteos corren solo la copia de `_estacion`
+        self._compartida: Estacion | None = None
+        self._ajuste = 0.0
+        self._reenganche = None                   # el temporizador que vuelve a la agenda compartida
+
+    def _ahora(self) -> float:
+        """La hora de la emisora que suena: el reloj más el ajuste del dueño (0 en las propias)."""
+        return self._reloj() + self._ajuste
 
     # --- sintonía ---
 
-    def sintonizar(self, estacion: Estacion) -> None:
+    def sintonizar(self, estacion: Estacion, compartida: bool = False, ajuste_reloj: float = 0.0) -> None:
         with self._lock:
             self._sintonia += 1
             n = self._sintonia
+            self._cancelar_reenganche()
+            self._ajuste = ajuste_reloj
+            self._compartida = estacion if compartida else None
             self._estacion = estacion
             self._por_clave = {p.clave: p for p in estacion.pistas}
             self.pista_actual = None
             self._posicion = None
-            lista = list(islice(secuencia(estacion, self._reloj()), self._uris_por_pedido))
+            lista = list(islice(secuencia(estacion, self._ahora()), self._uris_por_pedido))
             uris = [p.uri for p, _ in lista]
             posicion_ms = self._posicion_al_play(*lista[0])
             self._esperado, self._visto_esperado, self._esperando_sonido = uris[0], False, True
@@ -142,10 +154,10 @@ class ReproductorSpotify:
     def _posicion_al_play(self, pista: Pista, segundo: float) -> Callable[[], int]:
         """La posición del primer tema cuando salga el play: `segundo` es la de ahora, y lo que tarden las órdenes
         previas (volumen, shuffle, repeat) corre también; sin pasar el final del tema."""
-        calculada = self._reloj()
+        calculada = self._ahora()
 
         def posicion() -> int:
-            s = segundo + max(0.0, self._reloj() - calculada)
+            s = segundo + max(0.0, self._ahora() - calculada)
             return int(max(0.0, min(s, pista.duracion - 1.0)) * 1000)
         return posicion
 
@@ -175,13 +187,13 @@ class ReproductorSpotify:
                     self._tocar_local(n, uris[0], posicion_ms)
                     with self._lock:
                         self._recarga = (n, uris[0], float("inf"))
-                inicio = self._reloj()
+                inicio = self._ahora()
                 self._control.reproducir(uris, posicion_ms)
             except ErrorSpotify as e:
                 self._fallar(n, estacion, str(e))
                 return
             if local:
-                self._corregir_posicion(n, uris[0], posicion_ms, self._reloj() - inicio)
+                self._corregir_posicion(n, uris[0], posicion_ms, self._ahora() - inicio)
             with self._lock:
                 vieja, sin_emisora = n != self._sintonia, self._estacion is None
             if vieja and sin_emisora and not self._perdido:
@@ -213,7 +225,7 @@ class ReproductorSpotify:
             # si no, podría dispararse horas después, cuando ese tema vuelva a sonar
             self._seek_pendiente = None
             if self._recarga is not None and self._recarga[0] == n:
-                self._recarga = (n, uri, self._reloj() + 3.0)
+                self._recarga = (n, uri, self._ahora() + 3.0)
             vigente = self.pista_actual is None or self.pista_actual.clave == uri
             if not vigente or demora <= self.CORREGIR_SEGUNDOS:
                 return
@@ -229,7 +241,7 @@ class ReproductorSpotify:
             estacion, n = self._estacion, self._sintonia
             if estacion is None:
                 return
-            lista = list(islice(secuencia(estacion, self._reloj()), self._uris_por_pedido))
+            lista = list(islice(secuencia(estacion, self._ahora()), self._uris_por_pedido))
             uris = [p.uri for p, _ in lista]
             self._esperado, self._enviados, self._vistos, self._primero_pendiente = uris[0], len(uris), 0, True
         posicion_ms = self._posicion_al_play(*lista[0])
@@ -261,6 +273,11 @@ class ReproductorSpotify:
         if self.al_fallar is not None:
             self.al_fallar(estacion, motivo)
 
+    def _cancelar_reenganche(self) -> None:
+        if self._reenganche is not None:
+            self._reenganche.cancel()
+            self._reenganche = None
+
     def _cancelar_espera(self) -> None:
         if self._espera_timer is not None:
             self._espera_timer.cancel()
@@ -274,6 +291,8 @@ class ReproductorSpotify:
             self._posicion = None
             self._esperando_sonido = False
             self._cancelar_espera()
+            self._cancelar_reenganche()
+            self._compartida = None
             perdido = self._perdido
         if perdido:
             return                # Soloist ya no es el dispositivo activo: una pausa iría al celular
@@ -315,7 +334,7 @@ class ReproductorSpotify:
                 recarga = self._recarga
                 if (recarga is not None and recarga[0] == self._sintonia and recarga[1] == pista.clave
                         and self.pista_actual is not None and self.pista_actual.clave == pista.clave
-                        and self._reloj() <= recarga[2]):
+                        and self._ahora() <= recarga[2]):
                     self._recarga = None
                     return        # el play de la Web API recargó el tema que ya sonaba por Soloist
                 pendiente = self._seek_pendiente
@@ -327,11 +346,11 @@ class ReproductorSpotify:
                         pass
                 if (not self._primero_pendiente and self.pista_actual is not None
                         and pista.clave == self.pista_actual.clave
-                        and self._reloj() - self._cambio_en < self.AVISO_REPETIDO_SEGUNDOS):
+                        and self._ahora() - self._cambio_en < self.AVISO_REPETIDO_SEGUNDOS):
                     return        # el mismo comienzo avisado otra vez: plegaría el pedido recién empezado
                 rapido = (self.pista_actual is not None and pista.clave != self.pista_actual.clave
-                          and self._reloj() - self._cambio_en < self.SALTEO_SEGUNDOS)
-                self._cambio_en = self._reloj()
+                          and self._ahora() - self._cambio_en < self.SALTEO_SEGUNDOS)
+                self._cambio_en = self._ahora()
                 saltada = None
                 repetido =(self._primero_pendiente and self.pista_actual is not None
                             and pista.clave == self.pista_actual.clave)   # la re-sintonía vuelve a empezarlo
@@ -340,23 +359,26 @@ class ReproductorSpotify:
                             and any(p.pista.clave == pista.clave for p in estacion.pedidos))
                 pedida = None if retomado else self._encolados.pop(pista.clave, None)
                 if pedida is not None:
-                    pista, ahora = pedida, self._reloj()
+                    pista, ahora = pedida, self._ahora()
                     estacion = con_pedido(estacion, pedida, ahora)
                     agenda = (estacion, Pedido(pedida, ahora))
                     self._anunciado = self._por_anunciar = None
                 elif not retomado and estacion.pedidos and pista.clave in self._por_clave:
-                    estacion = plegar(estacion, self._reloj())    # antes de medir el desfase
+                    estacion = plegar(estacion, self._ahora())    # antes de medir el desfase
                     agenda = (estacion, None)
                 elif (rapido and not retomado and not self._primero_pendiente and pista.clave in self._por_clave
                       and self.pista_actual.clave in self._por_clave):
                     # Soloist saltó el tema que sonaba al instante (no pudo cargarlo): volver a pedirlo sería un bucle;
                     # la agenda se corre para que lo que suena empiece ahora
-                    saltada = self._saltear_hasta(estacion, pista, self._reloj())
+                    saltada = self._saltear_hasta(estacion, pista, self._ahora())
                     if saltada is not None:
                         _log.info("Soloist salteó %r en %r: la agenda sigue desde %r", self.pista_actual.titulo,
                                   estacion.nombre, pista.titulo)
                         estacion = saltada
-                        agenda = (estacion, None)
+                        if self._compartida is not None:
+                            self._programar_reenganche()    # local y transitorio: no se avisa a nadie
+                        else:
+                            agenda = (estacion, None)
                 self._estacion = estacion
                 self.pista_actual = pista
                 self._posicion = None
@@ -391,7 +413,7 @@ class ReproductorSpotify:
                             self.pista_actual = pista
                             self._primero_pendiente = False
                             self._vistos += 1
-                            self._cambio_en = self._reloj()
+                            self._cambio_en = self._ahora()
                             avisar = (pista, estacion)
             elif tipo == "device_changed":
                 if evento.get("is_active"):
@@ -423,6 +445,40 @@ class ReproductorSpotify:
         if perdido is not None:
             self._fallar(*perdido, "Spotify se está escuchando en otro dispositivo")
 
+    def _programar_reenganche(self) -> None:
+        """Con el lock tomado: en el próximo corte de la agenda compartida (el fin del tema salteado según ella) la
+        radio vuelve a sonar con ella."""
+        ahora, n = self._ahora(), self._sintonia
+        corte = next(transiciones(self._compartida, ahora))[1]
+        self._cancelar_reenganche()
+        self._reenganche = self._temporizador(max(0.0, corte - ahora), lambda: self._reenganchar(n))
+
+    def _reenganchar(self, n: int) -> None:
+        with self._lock:
+            if n != self._sintonia or self._compartida is None or self._estacion is None:
+                return
+            self._reenganche = None
+            self._estacion = self._compartida
+            _log.info("la emisora compartida %r vuelve a la agenda compartida tras los salteos", self._estacion.nombre)
+        self._resintonizar()
+
+    def reacomodar(self, estacion: Estacion) -> None:
+        """La emisora compartida que suena cambió de agenda o de catálogo: toma la nueva; si lo que tiene que sonar
+        ahora es el tema que suena y está dentro de la tolerancia, no corta; si no, vuelve a sintonizar."""
+        with self._lock:
+            if self._compartida is None or self._estacion is None or self._estacion.nombre != estacion.nombre:
+                return
+            self._cancelar_reenganche()
+            self._compartida = self._estacion = estacion
+            self._por_clave = {p.clave: p for p in estacion.pistas}
+            actual, desde = next(secuencia(estacion, self._ahora()))
+            real = self.posicion()
+            sigue = (self.pista_actual is not None and actual.clave == self.pista_actual.clave
+                     and (real is None or abs(desde - real) <= self._tolerancia))
+        if not sigue:
+            _log.info("la emisora compartida %r cambió: se vuelve a sintonizar", estacion.nombre)
+            self._resintonizar()
+
     def _saltear_hasta(self, estacion: Estacion, pista: Pista, ahora: float) -> Estacion | None:
         """La emisora con el corrimiento que hace empezar `pista` ahora (si está entre las próximas de la agenda)."""
         if estacion.pedidos:
@@ -441,7 +497,7 @@ class ReproductorSpotify:
         if self._primero_pendiente:
             candidatos = [self._por_clave.get(self._esperado)]
         else:
-            it = secuencia(estacion, self._reloj())
+            it = secuencia(estacion, self._ahora())
             candidatos = [next(it)[0], next(it)[0]]
         nombre = pista.cancion.casefold()
 
@@ -460,7 +516,7 @@ class ReproductorSpotify:
         if self._primero_pendiente:            # el primero de la lista: se pidió con la posición justa
             self._primero_pendiente = False
             return False
-        valor = desfase(estacion, pista, self._reloj())
+        valor = desfase(estacion, pista, self._ahora())
         if valor is None or abs(valor) > self._tolerancia:
             _log.info("Spotify se corrió del reloj en %r (%s s): se vuelve a sintonizar", estacion.nombre,
                       "?" if valor is None else f"{valor:.1f}")
@@ -502,7 +558,7 @@ class ReproductorSpotify:
             self._por_anunciar = proxima
             return None
         self._anunciado, self._por_anunciar = proxima.clave, None
-        return proxima, estacion, self._reloj() + max(0.0, self.pista_actual.duracion - posicion)
+        return proxima, estacion, self._ahora() + max(0.0, self.pista_actual.duracion - posicion)
 
     def _pista_del_item(self, item) -> Pista | None:
         """La pista de un ítem de Soloist: la de la emisora si es suya; si no, con lo que trae el ítem."""
@@ -527,6 +583,9 @@ class ReproductorSpotify:
         with self._lock:
             if self._estacion is None or self._estacion.nombre != estacion.nombre:
                 return
+            if self._compartida is not None:
+                self._compartida = replace(estacion, corrimiento=self._compartida.corrimiento,
+                                           pedidos=self._compartida.pedidos)
             self._estacion = replace(estacion, corrimiento=self._estacion.corrimiento,
                                      pedidos=self._estacion.pedidos)
             self._por_clave = {p.clave: p for p in estacion.pistas}

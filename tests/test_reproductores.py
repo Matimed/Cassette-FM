@@ -15,7 +15,7 @@ class Falso:
     def _r(self, *a):
         self.registro.append((self.nombre, *a))
 
-    def sintonizar(self, e): self._r("sintonizar", e.nombre)
+    def sintonizar(self, e, **extra): self._r("sintonizar", e.nombre); self.extra = extra
     def detener(self): self._r("detener")
     def estatica(self, ruta): self._r("estatica", ruta)
     def volumen(self, v): self._r("volumen", v); return v
@@ -23,6 +23,7 @@ class Falso:
     def posicion(self): return 1.0 if self.nombre == "mpv" else 2.0
     def asegurar(self): self._r("asegurar")
     def actualizar(self, e): self._r("actualizar", e.nombre)
+    def reacomodar(self, e): self._r("reacomodar", e.nombre)
 
 
 def est(nombre, fuente):
@@ -161,3 +162,23 @@ def test_actualizar_llega_a_spotify_solo_si_esta_sonando():
     reg.clear()
     r.actualizar(est("Sing", "spotify"))
     assert reg == [("spotify", "actualizar", "Sing")]
+
+
+def test_sintonizar_pasa_compartida_y_ajuste():
+    r, mpv, spot, _ = armar()
+    r.sintonizar(est("Sing", "spotify"), compartida=True, ajuste_reloj=30.0)
+    assert spot.extra == {"compartida": True, "ajuste_reloj": 30.0}
+    r.sintonizar(est("Local", "carpeta"), compartida=True, ajuste_reloj=30.0)
+    assert mpv.extra == {}                                  # al de mpv no le pasa nada de eso
+
+
+def test_reacomodar_solo_con_spotify_activo():
+    r, mpv, spot, reg = armar()
+    r.sintonizar(est("Local", "carpeta"))
+    reg.clear()
+    r.reacomodar(est("Sing", "spotify"))
+    assert reg == []
+    r.sintonizar(est("Sing", "spotify"))
+    reg.clear()
+    r.reacomodar(est("Sing", "spotify"))
+    assert reg == [("spotify", "reacomodar", "Sing")]

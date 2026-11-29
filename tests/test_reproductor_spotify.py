@@ -1100,3 +1100,131 @@ def test_el_seek_pendiente_no_queda_colgado():
     reloj.t += 3600
     r.manejar_evento(cambio(primero))
     assert _seeks(soloist) == []
+
+
+# --- emisoras compartidas: reloj del dueño, salteos locales y reacomodo ---
+
+def en_marcha_compartida(ajuste=0.0):
+    r, control, _, reloj, tempo = armar()
+    e = estacion()
+    r.sintonizar(e, compartida=True, ajuste_reloj=ajuste)
+    sonando(r, control)
+    r.manejar_evento(posicion_en(reloj, control.llamadas[0][1] / 1000))
+    return r, control, reloj, e, tempo
+
+
+def _saltear_x(r, reloj, e):
+    """Soloist salta enseguida el tema que empezaba: queda sonando el siguiente."""
+    borde, x, y, _ = _x_y_z(e, reloj)
+    reloj.t = borde
+    r.manejar_evento(cambio(x.uri))
+    reloj.t = borde + 0.5
+    r.manejar_evento(cambio(y.uri))
+    return borde, x, y
+
+
+def test_ajuste_reloj_corre_la_agenda():
+    r, control, _, reloj, _ = armar(uris=7)
+    e = estacion()
+    r.sintonizar(e, compartida=True, ajuste_reloj=30.0)
+    esperado = list(islice(secuencia(e, reloj() + 30.0), 7))
+    ((uris, pos),) = control.llamadas
+    assert uris == [p.uri for p, _ in esperado] and pos == int(esperado[0][1] * 1000)
+
+
+def test_el_ajuste_corre_tambien_las_resintonias_y_los_pedidos():
+    r, control, _, reloj, _ = armar()
+    e = estacion()
+    r.sintonizar(e, compartida=True, ajuste_reloj=30.0)
+    sonando(r, control)
+    r.soloist_reconectado()
+    esperado = list(islice(secuencia(e, reloj() + 30.0), 100))
+    assert control.llamadas[-1] == ([p.uri for p, _ in esperado], int(esperado[0][1] * 1000))
+    _, fin = proximo(e, reloj() + 30.0)
+    reloj.t = fin - 30.0                                   # en la hora del dueño ya es el borde
+    r.manejar_evento(cola(item(AJENO)))
+    r.manejar_evento(cambio(AJENO, "Encolado", 150000))
+    assert r.eventos["agendas"][-1][1].inicio == pytest.approx(fin)
+
+
+def test_salteo_compartido_no_corre_la_agenda():
+    r, control, reloj, e, tempo = en_marcha_compartida()
+    _, _, y = _saltear_x(r, reloj, e)
+    assert r.eventos["agendas"] == [] and len(control.llamadas) == 1       # sin aviso y sin bucle de re-sintonías
+    assert r.pista_actual == y and r.eventos["cambios"][-1][0] == y.clave
+
+
+def test_salteo_compartido_se_reengancha_en_el_corte():
+    r, control, reloj, e, tempo = en_marcha_compartida()
+    borde, x, y = _saltear_x(r, reloj, e)
+    reenganche = tempo.pendientes[-1]
+    corte = next(transiciones(e, reloj()))[1]
+    assert corte == pytest.approx(borde + x.duracion) and reenganche.segundos == pytest.approx(corte - reloj())
+    assert len(control.llamadas) == 1
+    reloj.t = corte
+    reenganche.funcion()
+    esperado = list(islice(secuencia(e, reloj()), 100))
+    assert len(control.llamadas) == 2 and control.llamadas[-1][0] == [p.uri for p, _ in esperado]
+    assert r.eventos["agendas"] == []
+
+
+def test_reenganche_de_otra_sintonia_no_hace_nada():
+    r, control, reloj, e, tempo = en_marcha_compartida()
+    _saltear_x(r, reloj, e)
+    reenganche = tempo.pendientes[-1]
+    r.sintonizar(estacion("Otra"))
+    llamadas = len(control.llamadas)
+    reenganche.funcion()
+    assert len(control.llamadas) == llamadas
+
+
+def test_salteo_no_compartido_igual_que_hoy():
+    r, control, reloj, e = en_marcha()
+    _, _, y = _saltear_x(r, reloj, e)[0:3]
+    nueva, nuevo = r.eventos["agendas"][-1]
+    assert nuevo is None and desfase(nueva, y, reloj()) == pytest.approx(0, abs=0.01) and len(control.llamadas) == 1
+
+
+def test_reacomodar_sin_cortar_si_el_tema_sigue():
+    r, control, reloj, e, tempo = en_marcha_compartida()
+    r.reacomodar(replace(e, corrimiento=e.corrimiento + 1.0))          # un desfase chico: sigue el mismo tema
+    assert len(control.llamadas) == 1
+    r.reacomodar(replace(e, corrimiento=e.corrimiento + 10.0))         # uno grande: se corta
+    assert len(control.llamadas) == 2
+
+
+def test_reacomodar_resintoniza_si_cambia_el_tema():
+    r, control, reloj, e, _ = en_marcha_compartida()
+    ajeno = pista(99, 150.0)
+    r.reacomodar(replace(e, pedidos=(Pedido(ajeno, reloj() - 10.0),)))   # el dueño pidió un tema recién
+    assert len(control.llamadas) == 2 and control.llamadas[-1][0][0] == ajeno.uri
+
+
+def test_reacomodar_toma_la_agenda_nueva_para_lo_que_sigue():
+    r, control, reloj, e, _ = en_marcha_compartida()
+    nueva = replace(e, corrimiento=e.corrimiento + 1.0)
+    r.reacomodar(nueva)
+    r.soloist_reconectado()
+    esperado = list(islice(secuencia(nueva, reloj()), 100))
+    assert control.llamadas[-1][0] == [p.uri for p, _ in esperado]
+
+
+def test_reacomodar_cancela_el_reenganche():
+    r, control, reloj, e, tempo = en_marcha_compartida()
+    _saltear_x(r, reloj, e)
+    reenganche = tempo.pendientes[-1]
+    r.reacomodar(e)
+    assert reenganche.cancelado
+
+
+def test_reacomodar_otra_emisora_no_hace_nada():
+    r, control, reloj, e, tempo = en_marcha_compartida()
+    _saltear_x(r, reloj, e)
+    reenganche = tempo.pendientes[-1]
+    r.reacomodar(replace(estacion("Otra"), corrimiento=500.0))
+    assert len(control.llamadas) == 1 and not reenganche.cancelado
+    r2, control2, _, _, _ = armar()
+    e2 = estacion()
+    r2.sintonizar(e2)                                      # una propia sin compartir: tampoco
+    r2.reacomodar(replace(e2, corrimiento=500.0))
+    assert len(control2.llamadas) == 1

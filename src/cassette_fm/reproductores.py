@@ -34,7 +34,7 @@ class Reproductores:
     def pista_actual(self):
         return self._activo.pista_actual
 
-    def sintonizar(self, estacion: Estacion) -> None:
+    def sintonizar(self, estacion: Estacion, compartida: bool = False, ajuste_reloj: float = 0.0) -> None:
         with self._lock:
             if estacion.fuente == "spotify":
                 if self._spotify is None:
@@ -47,7 +47,7 @@ class Reproductores:
                 if self._estatica is not None:
                     self._local.estatica(self._estatica)
                 self._activo = self._spotify
-                self._spotify.sintonizar(estacion)
+                self._spotify.sintonizar(estacion, compartida=compartida, ajuste_reloj=ajuste_reloj)
             else:
                 if self._activo is self._spotify:
                     self._spotify.detener()
@@ -82,6 +82,12 @@ class Reproductores:
         with self._lock:
             if self._activo is self._spotify:
                 self._spotify.actualizar(estacion)
+
+    def reacomodar(self, estacion: Estacion) -> None:
+        """La emisora compartida que suena cambió de agenda o catálogo (solo le importa a Spotify)."""
+        with self._lock:
+            if self._activo is self._spotify:
+                self._spotify.reacomodar(estacion)
 
     def _sono_spotify(self) -> None:
         with self._lock:
