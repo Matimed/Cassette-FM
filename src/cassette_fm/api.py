@@ -4,6 +4,8 @@ from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from cassette_fm import vista_cadenas
+from cassette_fm.ajenas import SIN_SITIO, EmisoraAjenaInexistente, SinSitio
 from cassette_fm.audio_router import AudioRouterError
 from cassette_fm.config import ErrorConfig
 from cassette_fm.mpv import ErrorMpv
@@ -24,8 +26,12 @@ class _SolicitudInvalida(Exception):
 
 def crear_servidor(radio, host: str = "127.0.0.1", puerto: int = 7710,
                    emisoras: Path | None = None,
-                   extra_estado: Callable[[], dict] | None = None) -> ThreadingHTTPServer:
-    """`extra_estado`: campos que se suman a `/estado` (p. ej. el puente al sitio central)."""
+                   extra_estado: Callable[[], dict] | None = None, ajenas=None,
+                   propio: str | Callable[[], str | None] | None = None, iconos_ajenos=None) -> ThreadingHTTPServer:
+    """`extra_estado`: campos que se suman a `/estado` (p. ej. el puente al sitio central). `ajenas` (`Ajenas`), `propio`
+    (el usuario de la cuenta de esta PC, o una función que lo da) e `iconos_ajenos` (`IconosAjenos`): las cadenas, la
+    presencia y las emisoras de otras cadenas, con la forma de la API del sitio (sin cuenta, `ajenas` es None)."""
+    usuario_propio = propio if callable(propio) else (lambda: propio)
     class Manejador(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
@@ -61,7 +67,14 @@ def crear_servidor(radio, host: str = "127.0.0.1", puerto: int = 7710,
                 self._error(500, "error interno (mirá el log del servicio)")
 
         def _get(self):
-            if self.path == "/estado":
+            ruta = self.path.split("?", 1)[0]
+            if ruta == "/api/cadenas":
+                self._responder(200, vista_cadenas.cadenas(radio, ajenas, usuario_propio()))
+            elif ruta == "/api/presencia":
+                self._presencia()
+            elif ruta.startswith("/api/icono/"):
+                self._icono()
+            elif self.path == "/estado":
                 self._responder(200, radio.estado() | (extra_estado() if extra_estado is not None else {}))
             elif self.path == "/dj":
                 self._responder(200, radio.dj_estado())
@@ -78,9 +91,55 @@ def crear_servidor(radio, host: str = "127.0.0.1", puerto: int = 7710,
             else:
                 self._error(404, f"ruta desconocida: {self.path}")
 
+        def _presencia(self) -> None:
+            cuerpo = vista_cadenas.presencia(ajenas, usuario_propio())
+            etiqueta = vista_cadenas.etag(cuerpo)
+            if vista_cadenas.coincide(self.headers.get("If-None-Match"), etiqueta):
+                self.send_response(304)
+                self.send_header("ETag", etiqueta)
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            datos = json.dumps(cuerpo, ensure_ascii=False).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(datos)))
+            self.send_header("ETag", etiqueta)
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            self.wfile.write(datos)
+
+        def _icono(self) -> None:
+            partes = vista_cadenas.partir_ruta_icono(self.path)
+            logo = vista_cadenas.icono(radio, ajenas, iconos_ajenos, usuario_propio(), *partes) if partes else None
+            if logo is None:
+                return self._error(404, "no hay logo para esa emisora")
+            version, tipo, datos = logo
+            self.send_response(200)
+            self.send_header("Content-Type", tipo)
+            self.send_header("Content-Length", str(len(datos)))
+            self.send_header("ETag", f'"{version}"')
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            self.wfile.write(datos)
+
+        def _sintonizar_de_otra_cadena(self, datos: dict) -> None:
+            usuario = datos.get("usuario")
+            if usuario is not None and (not isinstance(usuario, str) or not usuario):
+                raise _SolicitudInvalida("'usuario' tiene que ser el de la cadena donde está la emisora")
+            if not isinstance(datos.get("estacion"), str):
+                raise _SolicitudInvalida("falta el campo 'estacion'")
+            if usuario is None:
+                radio.sintonizar(datos["estacion"])
+            elif ajenas is None:
+                raise SinSitio()
+            else:
+                ajenas.sintonizar(usuario, datos["estacion"])
+
         def do_POST(self):
             ruta = self.path.lstrip("/")
-            if ruta not in ACCIONES + ("sintonizar", "volumen", "monitor", "dj/probar", "dj/pedir", "dj/modo"):
+            if ruta not in ACCIONES + ("sintonizar", "api/sintonizar", "volumen", "monitor", "dj/probar", "dj/pedir", "dj/modo"):
                 self._error(404, f"ruta desconocida: {self.path}")
                 return
             respuesta = None
@@ -92,6 +151,8 @@ def crear_servidor(radio, host: str = "127.0.0.1", puerto: int = 7710,
                     respuesta = self._dj_pedir(datos)
                 elif ruta == "dj/modo":
                     respuesta = self._dj_modo(datos)
+                elif ruta == "api/sintonizar":
+                    self._sintonizar_de_otra_cadena(datos)
                 elif ruta == "sintonizar":
                     if not isinstance(datos.get("estacion"), str):
                         raise _SolicitudInvalida("falta el campo 'estacion'")
@@ -112,8 +173,10 @@ def crear_servidor(radio, host: str = "127.0.0.1", puerto: int = 7710,
                     getattr(radio, ruta)()
             except _SolicitudInvalida as e:
                 self._error(400, str(e))
-            except EstacionInexistente as e:
+            except (EstacionInexistente, EmisoraAjenaInexistente) as e:
                 self._error(404, str(e))
+            except SinSitio:
+                self._error(503, SIN_SITIO)
             except ErrorMpv as e:
                 self._error(503, f"mpv: {e}")
             except DJInactivo:

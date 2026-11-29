@@ -4,7 +4,7 @@ import threading
 import time
 from collections.abc import Callable, Sequence
 
-from cassette_fm.ajenas import Ajenas
+from cassette_fm.ajenas import Ajenas, IconosAjenos
 from cassette_fm.api import crear_servidor
 from cassette_fm.audio_router import AudioRouter, AudioRouterError
 from cassette_fm.avisos import Notificador
@@ -153,7 +153,8 @@ def iniciar_sitio(config: Config, rutas: Rutas, radio, router, difusores, dj_de:
         crear_puente = PuenteSitio
     puente = crear_puente(radio, difusores, local.sitio, lambda: token, local.publica, dj_de, usuario=local.usuario)
     # las emisoras de otras cadenas: antes de iniciar, para no perderse nada de lo que el sitio mande al conectar
-    ajenas = Ajenas(radio, puente.pedir_emisora, lambda: puente.info()["usuario"], lambda: puente.desfase_reloj)
+    ajenas = Ajenas(radio, puente.pedir_emisora, lambda: puente.info()["usuario"], lambda: puente.desfase_reloj,
+                    bajar_icono=lambda usuario, nombre, version: puente.bajar_icono(usuario, nombre, version))
     puente.al_mensaje = ajenas.al_mensaje
     puente.ajenas = ajenas
     radio.publicada = puente.publica_emisora
@@ -290,8 +291,12 @@ def servir(config: Config, rutas: Rutas, avisar: Callable[[str, str], None] | No
     except Exception:
         _log.exception("el puente al sitio central no arrancó; la radio local sigue andando")
         sitio = None
+    ajenas = sitio[2] if sitio is not None else None
+    iconos_ajenos = IconosAjenos(rutas.cache.parent / "iconos-ajenos", ajenas.bajar_icono) if ajenas is not None else None
     servidor = crear_servidor(radio, "127.0.0.1", config.puerto, emisoras=rutas.emisoras,
-                              extra_estado=(lambda: {"sitio": sitio[1]()}) if sitio is not None else None)
+                              extra_estado=(lambda: {"sitio": sitio[1]()}) if sitio is not None else None,
+                              ajenas=ajenas, propio=(lambda: sitio[1]()["usuario"]) if sitio is not None else None,
+                              iconos_ajenos=iconos_ajenos)
     hilo = threading.Thread(target=lambda: servidor.serve_forever(poll_interval=0.05), daemon=True)
     hilo.start()
     _log.info("escuchando en 127.0.0.1:%d", servidor.server_address[1])

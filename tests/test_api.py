@@ -329,3 +329,170 @@ def test_apagar_ya_no_existe(servidor):
     codigo, cuerpo = pedir(servidor, "POST", "/apagar")
     assert codigo == 404 and "/apagar" in cuerpo["error"]
     assert servidor.radio.llamadas == []
+
+
+# --- cadenas, presencia y emisoras de otras cadenas ---
+
+class AjenasFalsa:
+    def __init__(self):
+        self.llamadas, self.error = [], None
+        self.dir = [{"usuario": "juan", "nombre": "Juan", "emisoras": [{"nombre": "Rock", "icono": "v1"}]}]
+        self.pres = [{"usuario": "juan", "nombre": "Juan", "sintonia": {"usuario": "juan", "emisora": "Rock"}},
+                     {"usuario": "ana", "nombre": "Ana", "sintonia": {"usuario": "juan", "emisora": "Rock"}}]
+
+    def directorio(self):
+        return self.dir
+
+    def presencia(self):
+        return self.pres
+
+    def sintonizar(self, usuario, nombre, oir_aca=True):
+        self.llamadas.append((usuario, nombre, oir_aca))
+        if self.error:
+            raise self.error
+
+
+class IconosFalsos:
+    def __init__(self, ruta):
+        self.ruta_ = ruta
+        self.llamadas = []
+
+    def ruta(self, usuario, nombre, version):
+        self.llamadas.append((usuario, nombre, version))
+        return self.ruta_
+
+
+@pytest.fixture
+def servidor_con_cadenas(tmp_path):
+    from cassette_fm.api import crear_servidor
+    radio, ajenas = RadioFalsa(), AjenasFalsa()
+    logo = tmp_path / "ajeno.png"
+    logo.write_bytes(b"\x89PNG-ajeno")
+    iconos = IconosFalsos(logo)
+    srv = crear_servidor(radio, "127.0.0.1", 0, ajenas=ajenas, propio="ana", iconos_ajenos=iconos)
+    threading.Thread(target=lambda: srv.serve_forever(poll_interval=0.02), daemon=True).start()
+    srv.base = f"http://127.0.0.1:{srv.server_address[1]}"
+    srv.radio, srv.ajenas, srv.iconos = radio, ajenas, iconos
+    yield srv
+    srv.shutdown()
+    srv.server_close()
+
+
+def test_api_cadenas_y_presencia(servidor_con_cadenas):
+    codigo, cuerpo = pedir(servidor_con_cadenas, "GET", "/api/cadenas")
+    assert codigo == 200
+    assert [c["usuario"] for c in cuerpo["cadenas"]] == ["ana", "juan"]
+    assert [e["nombre"] for e in cuerpo["cadenas"][0]["emisoras"]] == ["A", "B"]
+    assert cuerpo["cadenas"][1]["emisoras"][0]["oyentes"] == [{"usuario": "juan", "nombre": "Juan"}]
+    codigo, cuerpo = pedir(servidor_con_cadenas, "GET", "/api/presencia")
+    assert codigo == 200
+    assert [e["usuario"] for e in cuerpo["escuchando"]] == ["juan"]       # sin mi cuenta
+
+
+def test_api_sin_sitio_cadenas_solo_la_propia(servidor):
+    codigo, cuerpo = pedir(servidor, "GET", "/api/cadenas")
+    assert codigo == 200 and [c["usuario"] for c in cuerpo["cadenas"]] == [""]
+    assert pedir(servidor, "GET", "/api/presencia") == (200, {"escuchando": []})
+
+
+def test_api_presencia_304(servidor_con_cadenas):
+    srv = servidor_con_cadenas
+    with urllib.request.urlopen(srv.base + "/api/presencia") as r:
+        etag = r.headers["ETag"]
+        assert etag and r.headers["Cache-Control"] == "no-cache"
+    req = urllib.request.Request(srv.base + "/api/presencia", headers={"If-None-Match": etag})
+    with pytest.raises(urllib.error.HTTPError) as e:
+        urllib.request.urlopen(req)
+    assert e.value.code == 304
+    srv.ajenas.pres = []
+    req = urllib.request.Request(srv.base + "/api/presencia", headers={"If-None-Match": etag})
+    with urllib.request.urlopen(req) as r:
+        assert r.status == 200
+
+
+def test_api_sintonizar_ajena(servidor_con_cadenas):
+    srv = servidor_con_cadenas
+    codigo, cuerpo = pedir(srv, "POST", "/api/sintonizar", {"usuario": "juan", "estacion": "Rock"})
+    assert codigo == 200 and cuerpo["estacion"] == "A"          # el estado, como /sintonizar
+    assert srv.ajenas.llamadas == [("juan", "Rock", True)]
+    assert srv.radio.llamadas == []
+    # sin usuario: la propia, directo a la radio
+    assert pedir(srv, "POST", "/api/sintonizar", {"estacion": "B"})[0] == 200
+    assert srv.radio.llamadas == [("sintonizar", ("B",), {})]
+    assert pedir(srv, "POST", "/api/sintonizar", {"usuario": 3, "estacion": "B"})[0] == 400
+    assert pedir(srv, "POST", "/api/sintonizar", {"usuario": "juan"})[0] == 400
+
+
+def test_api_sintonizar_ajena_inexistente_404(servidor_con_cadenas):
+    from cassette_fm.ajenas import EmisoraAjenaInexistente
+    srv = servidor_con_cadenas
+    srv.ajenas.error = EmisoraAjenaInexistente("esa emisora no existe")
+    assert pedir(srv, "POST", "/api/sintonizar", {"usuario": "juan", "estacion": "X"}) == \
+        (404, {"error": "esa emisora no existe"})
+
+
+def test_api_sintonizar_sin_sitio_503(servidor_con_cadenas, servidor):
+    from cassette_fm.ajenas import SinSitio
+    srv = servidor_con_cadenas
+    srv.ajenas.error = SinSitio()
+    assert pedir(srv, "POST", "/api/sintonizar", {"usuario": "juan", "estacion": "Rock"}) == \
+        (503, {"error": "no hay conexión con el sitio central"})
+    # y si esta PC ni tiene cuenta
+    assert pedir(servidor, "POST", "/api/sintonizar", {"usuario": "juan", "estacion": "Rock"}) == \
+        (503, {"error": "no hay conexión con el sitio central"})
+
+
+def test_api_siguiente_sin_sitio_503(servidor):
+    from cassette_fm.ajenas import SinSitio, EmisoraAjenaInexistente
+    servidor.radio.error = SinSitio()
+    assert pedir(servidor, "POST", "/siguiente")[0] == 503
+    servidor.radio.error = EmisoraAjenaInexistente("esa emisora ya no está en la cadena")
+    assert pedir(servidor, "POST", "/anterior") == (404, {"error": "esa emisora ya no está en la cadena"})
+
+
+def test_api_icono_ajeno_con_cache(tmp_path):
+    from cassette_fm.ajenas import IconosAjenos
+    bajadas = []
+
+    def bajar(usuario, nombre, version):
+        bajadas.append((usuario, nombre, version))
+        return "image/png", b"\x89PNG-bajado"
+
+    radio, ajenas = RadioFalsa(), AjenasFalsa()
+    iconos = IconosAjenos(tmp_path / "iconos-ajenos", bajar)
+    srv = crear_servidor(radio, "127.0.0.1", 0, ajenas=ajenas, propio="ana", iconos_ajenos=iconos)
+    threading.Thread(target=lambda: srv.serve_forever(poll_interval=0.02), daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{srv.server_address[1]}/api/icono/juan/Rock?v=v1"
+        for _ in range(2):
+            with urllib.request.urlopen(url) as r:
+                assert r.headers["Content-Type"] == "image/png" and r.read() == b"\x89PNG-bajado"
+        assert bajadas == [("juan", "Rock", "v1")]
+        base = f"http://127.0.0.1:{srv.server_address[1]}"
+        for ruta in ("/api/icono/juan/Otra", "/api/icono/nadie/Rock", "/api/icono/juan", "/api/icono/"):
+            with pytest.raises(urllib.error.HTTPError) as e:
+                urllib.request.urlopen(base + ruta)
+            assert e.value.code == 404
+        assert bajadas == [("juan", "Rock", "v1")]          # lo que no está en el directorio no se pide al sitio
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_api_icono_propio_sale_del_archivo(tmp_path):
+    logo = tmp_path / "a.png"
+    logo.write_bytes(b"\x89PNG-propio")
+    radio = RadioFalsa()
+    radio.estado = lambda: {"encendida": True, "estacion": "A", "iconos": {"A": str(logo)}}
+    srv = crear_servidor(radio, "127.0.0.1", 0, ajenas=AjenasFalsa(), propio="ana")
+    threading.Thread(target=lambda: srv.serve_forever(poll_interval=0.02), daemon=True).start()
+    try:
+        base = f"http://127.0.0.1:{srv.server_address[1]}"
+        with urllib.request.urlopen(base + "/api/icono/ana/A") as r:
+            assert r.read() == b"\x89PNG-propio" and r.headers["Content-Type"] == "image/png"
+        with pytest.raises(urllib.error.HTTPError) as e:
+            urllib.request.urlopen(base + "/api/icono/ana/B")
+        assert e.value.code == 404
+    finally:
+        srv.shutdown()
+        srv.server_close()

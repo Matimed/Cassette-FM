@@ -2,10 +2,15 @@
 y se la da a la `Radio`, y mantiene al día lo que el sitio avisa (agenda nueva, emisora quitada, directorio y presencia).
 
 Una emisora se identifica por (usuario, nombre). Las de otras cadenas suenan sin DJ y sin planificador."""
+import hashlib
 import logging
 import math
+import os
+import re
 import threading
+import time
 from collections.abc import Callable
+from pathlib import Path
 
 from cassette_fm.biblioteca import Estacion, Pedido, Pista
 
@@ -69,8 +74,10 @@ class Ajenas:
     de la cuenta de esta PC. `desfase()`: hora del sitio − hora de esta PC (None si no se midió)."""
 
     def __init__(self, radio, pedir: Callable[[str, str], dict], propio: Callable[[], str | None],
-                 desfase: Callable[[], float | None]):
+                 desfase: Callable[[], float | None],
+                 bajar_icono: Callable[[str, str, str], tuple[str, bytes] | None] | None = None):
         self._radio = radio
+        self._bajar_icono = bajar_icono
         self._pedir = pedir
         self._propio = propio
         self._desfase = desfase
@@ -79,6 +86,10 @@ class Ajenas:
         self._presencia: list[dict] | None = None
         # el catálogo de la ajena sintonizada: la agenda que el sitio empuja no lo trae
         self._catalogo: tuple[tuple[str, str], dict] | None = None
+
+    def bajar_icono(self, usuario: str, nombre: str, version: str) -> tuple[str, bytes] | None:
+        """El logo de una emisora de otra cadena, del sitio (`(tipo, bytes)`), o None."""
+        return self._bajar_icono(usuario, nombre, version) if self._bajar_icono is not None else None
 
     # --- lo que el sitio manda ---
 
@@ -169,3 +180,53 @@ class Ajenas:
         if nombre not in nombres:
             raise EmisoraAjenaInexistente("esa emisora ya no está en la cadena")
         self.sintonizar(usuario, nombres[(nombres.index(nombre) + paso) % len(nombres)], oir_aca)
+
+
+_EXTENSIONES = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/gif": ".gif"}
+_ESPERA_SIN_LOGO = 60.0          # tras un fallo al bajar un logo, cuánto se espera para volver a intentar
+
+
+class IconosAjenos:
+    """La caché en disco de los logos de las emisoras de otras cadenas. `bajar(usuario, nombre, versión)` devuelve
+    `(tipo, bytes)` o None. Cada logo se baja una sola vez por versión: el archivo es `<sha256 de usuario/nombre>-<versión>`
+    más la extensión de su tipo (al llegar una versión nueva se borra la vieja). Un fallo se recuerda un minuto, para que
+    un logo que no está no le pegue al sitio en cada pedido."""
+
+    def __init__(self, carpeta: Path, bajar: Callable[[str, str, str], tuple[str, bytes] | None],
+                 reloj: Callable[[], float] = time.monotonic):
+        self._carpeta = Path(carpeta)
+        self._bajar = bajar
+        self._reloj = reloj
+        self._lock = threading.Lock()
+        self._fallos: dict[tuple[str, str, str], float] = {}
+
+    def ruta(self, usuario: str, nombre: str, version: str) -> Path | None:
+        base = hashlib.sha256(f"{usuario}/{nombre}".encode()).hexdigest()
+        sufijo = "-" + re.sub(r"[^A-Za-z0-9_-]", "_", version)[:48]
+        with self._lock:
+            for archivo in sorted(self._carpeta.glob(f"{base}{sufijo}.*")) if self._carpeta.is_dir() else []:
+                if archivo.suffix in _EXTENSIONES.values():
+                    return archivo
+            clave = (usuario, nombre, version)
+            if self._reloj() < self._fallos.get(clave, -math.inf) + _ESPERA_SIN_LOGO:
+                return None
+            self._fallos.pop(clave, None)
+            try:
+                bajado = self._bajar(usuario, nombre, version)
+                extension = _EXTENSIONES.get(bajado[0]) if bajado else None
+                if extension is None:
+                    raise ValueError("sin logo")
+                destino = self._carpeta / f"{base}{sufijo}{extension}"
+                self._carpeta.mkdir(parents=True, exist_ok=True)
+                temporal = destino.with_name(destino.name + ".tmp")
+                temporal.write_bytes(bajado[1])
+                os.replace(temporal, destino)
+            except Exception as e:
+                if not isinstance(e, ValueError):
+                    _log.warning("no se pudo bajar el logo de una emisora de otra cadena: %s", type(e).__name__)
+                self._fallos[clave] = self._reloj()
+                return None
+            for vieja in self._carpeta.glob(f"{base}-*"):
+                if vieja != destino:
+                    vieja.unlink(missing_ok=True)
+            return destino

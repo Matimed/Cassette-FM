@@ -1172,3 +1172,34 @@ def test_pc_que_no_publica_no_publica_emisora(relay, armar):
     p = armar(radio, publica=False)
     relay.recibir_tipo(relay.control(), "estado")
     assert p.publica_emisora("Rock") is False
+
+
+# --- íconos de las cadenas ajenas ---
+
+def _puente_sin_iniciar(servidor_http):
+    return PuenteSitio(RadioFalsa(), None, servidor_http.url, lambda: CLAVE, False, lambda n: ConfigDJ())
+
+
+def test_bajar_icono_pide_con_la_clave_y_devuelve_tipo_y_bytes(servidor_http):
+    servidor_http.responder("/api/icono/", b"\x89PNG-ajeno", tipo="image/png")
+    assert _puente_sin_iniciar(servidor_http).bajar_icono("juan", "Rock/Pop ?", "v 1") == ("image/png", b"\x89PNG-ajeno")
+    ruta, cabeceras = servidor_http.pedidos[0]
+    assert ruta == "/api/icono/juan/Rock%2FPop%20%3F?v=v%201"
+    assert cabeceras["Authorization"] == f"Bearer {CLAVE}"
+
+
+def test_bajar_icono_sin_logo_tipo_raro_o_demasiado_grande_es_none(servidor_http):
+    puente = _puente_sin_iniciar(servidor_http)
+    assert puente.bajar_icono("juan", "NoHay", "v1") is None                        # 404
+    servidor_http.responder("/api/icono/juan/Html", b"<html>", tipo="text/html")
+    assert puente.bajar_icono("juan", "Html", "v1") is None
+    servidor_http.responder("/api/icono/juan/Grande", b"x" * (4 * 1024 * 1024 + 1), tipo="image/png")
+    assert puente.bajar_icono("juan", "Grande", "v1") is None
+
+
+def test_bajar_icono_no_sigue_redirecciones(servidor_http):
+    servidor_http.responder("/api/icono/juan/R", b"", codigo=307, encabezados={"Location": servidor_http.url + "/robar"})
+    servidor_http.responder("/robar", b"\x89PNG", tipo="image/png")
+    assert _puente_sin_iniciar(servidor_http).bajar_icono("juan", "R", "v1") is None
+    assert [r for r, _ in servidor_http.pedidos] == ["/api/icono/juan/R?v=v1"]
+

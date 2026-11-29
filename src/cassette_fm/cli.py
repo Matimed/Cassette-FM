@@ -154,6 +154,8 @@ def _armar_parser() -> argparse.ArgumentParser:
     sub.add_parser("list", parents=[comun], help="lista las estaciones")
     tune = sub.add_parser("tune", parents=[comun], help="sintoniza una estación")
     tune.add_argument("nombre", nargs="+")
+    sub.add_parser("cadenas", parents=[comun], help="las cadenas (la tuya y las de otros) con sus emisoras y quién las "
+                                                    "escucha; `cassette tune usuario/emisora` sintoniza una ajena")
     vol = sub.add_parser("vol", parents=[comun], help="volumen: N, +N o -N")
     vol.add_argument("valor")
     nueva = sub.add_parser("nueva", parents=[comun],
@@ -274,6 +276,41 @@ def _ejecutar_dj(args, puerto: int) -> None:
               f"en {r['estacion']}.")
 
 
+def _emisora_de_otra_cadena(puerto: int, texto: str) -> tuple[str, str] | None:
+    """`(usuario, emisora)` si `texto` es `usuario/emisora` de una cadena ajena (la primera `/` separa) listada en
+    `/api/cadenas`; None si es una emisora propia (también una que tenga `/` en el nombre, como «AC/DC») o el servicio
+    no sabe de cadenas."""
+    usuario, barra, emisora = texto.partition("/")
+    if not barra or not emisora:
+        return None
+    try:
+        cadenas = _llamar(puerto, "GET", "/api/cadenas").get("cadenas") or []
+    except _ServicioCaido:
+        raise
+    except (_ErrorCli, AttributeError):
+        return None
+    if cadenas and any(e.get("nombre") == texto for e in cadenas[0].get("emisoras") or []):
+        return None                       # la primera es la propia: esta emisora es mía
+    if any(c.get("usuario") == usuario for c in cadenas[1:]):
+        return usuario, emisora
+    return None
+
+
+def _imprimir_cadenas(datos: dict, estado: dict) -> None:
+    """Cada cadena con sus emisoras: `▶` en la que suena y `🎧` quién más la escucha."""
+    sonando = (estado.get("usuario"), estado.get("estacion")) if estado.get("encendida") else None
+    for i, cadena in enumerate(datos.get("cadenas") or []):
+        propia = i == 0
+        nombre = cadena.get("nombre") or cadena.get("usuario") or ""
+        usuario = cadena.get("usuario") or ""
+        print(f"{nombre} (@{usuario})" if usuario and usuario != nombre else (nombre or "esta PC"))
+        for e in cadena.get("emisoras") or []:
+            suena = sonando is not None and e["nombre"] == sonando[1] and (
+                sonando[0] is None if propia else sonando[0] == usuario)
+            oyentes = ", ".join(o.get("nombre") or o.get("usuario") or "" for o in e.get("oyentes") or [])
+            print(f"  {'▶' if suena else ' '} {e['nombre']}{f'  🎧 {oyentes}' if oyentes else ''}")
+
+
 def _ejecutar(args, puerto: int) -> None:
     if args.comando == "status":
         print(_linea_estado(_llamar(puerto, "GET", "/estado")))
@@ -283,8 +320,15 @@ def _ejecutar(args, puerto: int) -> None:
             actual = estado["encendida"] and e["nombre"] == estado["estacion"]
             print(f"{'▶' if actual else ' '} {e['nombre']} ({e['pistas']} temas)")
     elif args.comando == "tune":
-        print(_linea_estado(_llamar(puerto, "POST", "/sintonizar",
-                                    {"estacion": " ".join(args.nombre)})))
+        texto = " ".join(args.nombre)
+        ajena = _emisora_de_otra_cadena(puerto, texto)
+        if ajena is not None:
+            print(_linea_estado(_llamar(puerto, "POST", "/api/sintonizar",
+                                        {"usuario": ajena[0], "estacion": ajena[1]})))
+        else:
+            print(_linea_estado(_llamar(puerto, "POST", "/sintonizar", {"estacion": texto})))
+    elif args.comando == "cadenas":
+        _imprimir_cadenas(_llamar(puerto, "GET", "/api/cadenas"), _llamar(puerto, "GET", "/estado"))
     elif args.comando == "dj":
         _ejecutar_dj(args, puerto)
     elif args.comando == "vol":

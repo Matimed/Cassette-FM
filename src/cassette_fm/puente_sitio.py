@@ -39,6 +39,7 @@ _log_ws.setLevel(logging.INFO)
 
 PROTOCOLO = 2
 CALIDADES = (32, 64, 96, 160)
+_MAX_LOGO = 4 * 1024 * 1024    # lo más grande que se baja de un logo ajeno
 MAX_MENSAJE = 16 * 1024 * 1024  # lo más grande que el sitio acepta por el control
 RECHAZADO = "el sitio no reconoce esta PC: registrala con `cassette registrar`"
 _CONEXION_ESTABLE = 60.0       # una conexión que duró más que esto vuelve la espera al mínimo
@@ -692,6 +693,24 @@ class PuenteSitio:
             _log.exception("puente al sitio: error al ejecutar %r", tipo)
             return {"ok": False, "error": "error interno"}
         return {"ok": True}
+
+    def bajar_icono(self, usuario: str, nombre: str, version: str) -> tuple[str, bytes] | None:
+        """El logo de una emisora de otra cadena, del sitio (`GET /api/icono/<usuario>/<emisora>?v=`, con el token de
+        esta PC): `(tipo, bytes)`, o None si no hay, no es una imagen o pesa más de 4 MiB. No sigue redirecciones: el
+        pedido lleva el token."""
+        url = (f"{self._sitio}/api/icono/{urllib.parse.quote(usuario, safe='')}/{urllib.parse.quote(nombre, safe='')}"
+               f"?v={urllib.parse.quote(version, safe='')}")
+        pedido = urllib.request.Request(url, headers=self._encabezados())
+        try:
+            with _abrir_sin_redireccion(pedido, timeout=15) as respuesta:
+                tipo = (respuesta.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+                datos = respuesta.read(_MAX_LOGO + 1)
+        except Exception as e:           # sin logo (404), sin red, redirección: sin logo (ni el token ni la URL al log)
+            _log.debug("puente al sitio: no se pudo bajar un logo ajeno (%s)", type(e).__name__)
+            return None
+        if tipo not in TIPOS_IMAGEN.values() or not datos or len(datos) > _MAX_LOGO:
+            return None
+        return tipo, datos
 
     def _bucle_logos(self) -> None:
         while True:

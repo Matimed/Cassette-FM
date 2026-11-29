@@ -1301,3 +1301,69 @@ def test_stop_y_start_de_la_instancia_de_desarrollo_no_tocan_la_de_siempre(monke
                                    ["systemctl", "--user", "stop", "cassette-fm-dev"],
                                    ["systemctl", "--user", "start", "cassette-fm-dev"],
                                    ["systemctl", "--user", "start", "cassette-soloist-dev"]]
+
+
+CADENAS = {"cadenas": [
+    {"usuario": "ana", "nombre": "Ana", "emisoras": [
+        {"nombre": "Lentos", "icono": None, "oyentes": []},
+        {"nombre": "Regueton 2000", "icono": None, "oyentes": [{"usuario": "caro", "nombre": "Caro"}]},
+        {"nombre": "AC/DC", "icono": None, "oyentes": []}]},
+    {"usuario": "juan", "nombre": "Juan", "emisoras": [
+        {"nombre": "Rock", "icono": None, "oyentes": [{"usuario": "caro", "nombre": "Caro"},
+                                                        {"usuario": "luis", "nombre": "Luis"}]}]}]}
+
+
+@pytest.fixture
+def con_cadenas(servicio, monkeypatch):
+    """El servicio de siempre pero con `/api/cadenas` y `/api/sintonizar` (la forma del sitio)."""
+    from cassette_fm import cli
+    llamadas = []
+    original = cli._llamar
+
+    def llamar(puerto, metodo, ruta, cuerpo=None, timeout=10):
+        if ruta == "/api/cadenas":
+            return CADENAS
+        if ruta == "/api/sintonizar":
+            llamadas.append(cuerpo)
+            return {"encendida": True, "estacion": cuerpo["estacion"], "pista": "Tema", "volumen": 70}
+        return original(puerto, metodo, ruta, cuerpo, timeout)
+
+    monkeypatch.setattr(cli, "_llamar", llamar)
+    servicio.sintonizadas = llamadas
+    return servicio
+
+
+def test_tune_usuario_barra_emisora(con_cadenas, capsys):
+    assert main(["tune", "juan/Rock", "--puerto", con_cadenas.puerto]) == 0
+    assert con_cadenas.sintonizadas == [{"usuario": "juan", "estacion": "Rock"}]
+    assert con_cadenas.radio.llamadas == []
+    assert "Rock" in capsys.readouterr().out
+
+
+def test_tune_con_barra_propia(con_cadenas):
+    assert main(["tune", "AC/DC", "--puerto", con_cadenas.puerto]) == 0
+    assert con_cadenas.sintonizadas == []
+    assert con_cadenas.radio.llamadas == [("sintonizar", ("AC/DC",), {})]
+    # un prefijo que no es usuario de nadie: la propia, con el nombre entero
+    assert main(["tune", "Los", "Tigres/Rock", "--puerto", con_cadenas.puerto]) == 0
+    assert con_cadenas.radio.llamadas[-1] == ("sintonizar", ("Los Tigres/Rock",), {})
+    # mi propio usuario no es una cadena ajena
+    assert main(["tune", "ana/Lentos", "--puerto", con_cadenas.puerto]) == 0
+    assert con_cadenas.radio.llamadas[-1] == ("sintonizar", ("ana/Lentos",), {})
+
+
+def test_tune_con_barra_sin_cadenas_en_el_servicio(servicio):
+    # un servicio sin `/api/cadenas` (o sin sitio): como siempre
+    assert main(["tune", "a/b", "--puerto", servicio.puerto]) == 0
+    assert servicio.radio.llamadas == [("sintonizar", ("a/b",), {})]
+
+
+def test_cadenas_lista_y_presencia(con_cadenas, capsys):
+    assert main(["cadenas", "--puerto", con_cadenas.puerto]) == 0
+    salida = capsys.readouterr().out
+    assert "Ana" in salida and "Juan" in salida
+    assert any("▶" in l and "Regueton 2000" in l for l in salida.splitlines())     # la que suena (propia)
+    assert sum("▶" in l for l in salida.splitlines()) == 1
+    assert any("Rock" in l and "🎧 Caro, Luis" in l for l in salida.splitlines())
+    assert any("Regueton 2000" in l and "🎧 Caro" in l for l in salida.splitlines())
+    assert not any("Lentos" in l and "🎧" in l for l in salida.splitlines())

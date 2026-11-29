@@ -1009,6 +1009,7 @@ class PuenteFalso:
     def cerrar(self): self.cerrado = True
     def publica_emisora(self, nombre): return nombre == "Rock"
     def pedir_emisora(self, usuario, nombre, timeout=10.0): return {"ok": False, "error": "no"}
+    def bajar_icono(self, usuario, nombre, version): return ("image/png", f"{usuario}/{nombre}/{version}".encode())
 
     def info(self):
         return {"conectado": True, "conectado_hace": 12.0, "error": None, "subiendo": [96], "usuario": "ana",
@@ -1062,6 +1063,42 @@ def test_iniciar_sitio_conecta_ajenas(tmp_path):
     # propio y desfase salen del puente
     assert ajenas._propio() == "ana" and ajenas._desfase() == 1.5
     cerrar()
+
+
+def test_ajenas_baja_los_iconos_por_el_puente(tmp_path):
+    PuenteFalso.creados.clear()
+    rutas = _rutas_lan(tmp_path)
+    _con_cuenta(rutas, publica=False)
+    cerrar, info, ajenas = servicio.iniciar_sitio(Config(bus_audio=True), rutas, RadioDeLan(), object(), object(),
+                                                  _dj_de, crear_puente=PuenteFalso)
+    assert ajenas.bajar_icono("juan", "Rock", "v1") == ("image/png", b"juan/Rock/v1")
+    cerrar()
+
+
+def test_el_servicio_sirve_las_cadenas_del_sitio(tmp_path, dir_corto, crear_mp3, monkeypatch):
+    class AjenasFalsas:
+        def directorio(self):
+            return [{"usuario": "juan", "nombre": "Juan", "emisoras": [{"nombre": "Rock", "icono": None}]}]
+
+        def presencia(self):
+            return []
+
+        def bajar_icono(self, usuario, nombre, version):
+            return None
+
+    def iniciar_sitio(config, rutas, radio, router, difusores, dj_de, crear_puente=None):
+        return (lambda: None), (lambda: {"usuario": "ana"}), AjenasFalsas()
+
+    monkeypatch.setattr(servicio, "iniciar_sitio", iniciar_sitio)
+    puerto, parar, hilo = _servir_con_musica(tmp_path, dir_corto, crear_mp3)
+    try:
+        esperar_servicio(puerto)
+        cadenas = llamar(puerto, "GET", "/api/cadenas")["cadenas"]
+        assert [c["usuario"] for c in cadenas] == ["ana", "juan"]
+        assert [e["nombre"] for e in cadenas[0]["emisoras"]] == ["A"]
+    finally:
+        parar.set()
+        hilo.join(3)
 
 
 def test_cuenta_sin_bus_no_arranca(tmp_path, caplog):

@@ -259,3 +259,60 @@ def test_rotar_con_la_emisora_fuera_del_directorio():
     with pytest.raises(EmisoraAjenaInexistente):
         ajenas.rotar(+1, True)
     assert radio.llamadas == []
+
+
+# --- IconosAjenos: la caché de los logos de otras cadenas ---
+
+def _iconos(tmp_path, resultados, reloj=None):
+    from cassette_fm.ajenas import IconosAjenos
+    pedidos = []
+
+    def bajar(usuario, nombre, version):
+        pedidos.append((usuario, nombre, version))
+        r = resultados(usuario, nombre, version) if callable(resultados) else resultados
+        if isinstance(r, Exception):
+            raise r
+        return r
+
+    return (IconosAjenos(tmp_path / "iconos-ajenos", bajar, **({"reloj": reloj} if reloj else {})), pedidos)
+
+
+def test_iconos_ajenos_baja_una_vez_por_version(tmp_path):
+    import hashlib
+    iconos, pedidos = _iconos(tmp_path, ("image/png", b"\x89PNG1"))
+    ruta = iconos.ruta("juan", "Rock", "v1")
+    assert ruta.read_bytes() == b"\x89PNG1" and ruta.suffix == ".png"
+    assert ruta.name == hashlib.sha256(b"juan/Rock").hexdigest() + "-v1.png"
+    assert iconos.ruta("juan", "Rock", "v1") == ruta and pedidos == [("juan", "Rock", "v1")]
+    # otra instancia (el servicio reiniciado) reusa el archivo
+    otros, otros_pedidos = _iconos(tmp_path, ("image/png", b"x"))
+    assert otros.ruta("juan", "Rock", "v1").read_bytes() == b"\x89PNG1" and otros_pedidos == []
+
+
+def test_iconos_ajenos_version_nueva_baja_de_nuevo_y_limpia_la_vieja(tmp_path):
+    iconos, pedidos = _iconos(tmp_path, ("image/jpeg", b"jpg"))
+    vieja = iconos.ruta("juan", "Rock", "v1")
+    nueva = iconos.ruta("juan", "Rock", "v2")
+    assert nueva.suffix == ".jpg" and nueva != vieja and not vieja.exists()
+    assert [p[2] for p in pedidos] == ["v1", "v2"]
+
+
+def test_iconos_ajenos_sin_logo_no_insiste_enseguida(tmp_path):
+    ahora = [100.0]
+    iconos, pedidos = _iconos(tmp_path, None, reloj=lambda: ahora[0])
+    assert iconos.ruta("juan", "Rock", "v1") is None and iconos.ruta("juan", "Rock", "v1") is None
+    assert len(pedidos) == 1
+    ahora[0] += 120
+    iconos.ruta("juan", "Rock", "v1")
+    assert len(pedidos) == 2
+
+
+def test_iconos_ajenos_version_rara_no_escapa_de_la_carpeta(tmp_path):
+    iconos, _ = _iconos(tmp_path, ("image/png", b"x"))
+    ruta = iconos.ruta("../../juan", "../x", "../../v1")
+    assert ruta.parent == tmp_path / "iconos-ajenos"
+
+
+def test_iconos_ajenos_error_al_bajar_es_none(tmp_path):
+    iconos, _ = _iconos(tmp_path, OSError("sin red"))
+    assert iconos.ruta("juan", "Rock", "v1") is None
