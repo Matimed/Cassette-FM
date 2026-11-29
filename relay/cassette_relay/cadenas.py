@@ -7,11 +7,14 @@ llega (tipos, largos, números finitos, URIs de Spotify) y devuelven una copia c
 primero a la base y recién si salió bien, a la memoria."""
 import asyncio
 import dataclasses
+import logging
 import math
 import re
 from collections.abc import Callable
 
 from .almacen import Almacen, EmisoraGuardada
+
+_log = logging.getLogger("cassette_relay.cadenas")
 
 MAX_EMISORAS = 100
 MAX_TEMAS = 10_000
@@ -118,6 +121,7 @@ class Cadenas:
         self._versiones: dict[int, str] = {}
         self._emisoras: dict[int, dict[str, EmisoraGuardada]] = {}      # cuenta -> nombre -> emisora, en orden
         self._locks: dict[int, asyncio.Lock] = {}
+        self._oyentes: list[Callable[[int, str, str | None], None]] = []
 
     async def cargar(self) -> None:
         """Trae todo de la base (al arrancar el sitio)."""
@@ -136,6 +140,20 @@ class Cadenas:
         self._versiones.pop(cuenta_id, None)
         self._emisoras.pop(cuenta_id, None)
         self._locks.pop(cuenta_id, None)
+        self._avisar(cuenta_id, "olvidada", None)
+
+    def escuchar_cambios(self, funcion: Callable[[int, str, str | None], None]) -> None:
+        """`funcion(cuenta_id, qué, emisora)` se llama después de cada escritura que se guardó: `"agenda"` y `"icono"`
+        con el nombre de la emisora, `"cadena"` (se reemplazó la cadena) y `"olvidada"` (se borró la cuenta) sin
+        nombre. Corre en el mismo hilo de quien escribe: tiene que ser rápida y no esperar nada."""
+        self._oyentes.append(funcion)
+
+    def _avisar(self, cuenta_id: int, que: str, nombre: str | None) -> None:
+        for funcion in self._oyentes:
+            try:
+                funcion(cuenta_id, que, nombre)
+            except Exception:
+                _log.exception("falló un aviso de cambio en las cadenas")
 
     # --- lectura (solo memoria) ---
 
@@ -150,6 +168,18 @@ class Cadenas:
 
     def nombres_de(self, cuenta_id: int) -> list[str]:
         return list(self._emisoras.get(cuenta_id, {}))
+
+    def catalogo_de(self, cuenta_id: int, nombre: str) -> dict | None:
+        """`{"dj", "temas"}` de la emisora guardada (no se modifica); None si no está."""
+        emisora = self._emisoras.get(cuenta_id, {}).get(nombre)
+        return emisora.catalogo if emisora is not None else None
+
+    def agenda_de(self, cuenta_id: int, nombre: str) -> dict | None:
+        """`{"version", "corrimiento", "pedidos"}` de la última agenda guardada; None si la emisora no tiene."""
+        emisora = self._emisoras.get(cuenta_id, {}).get(nombre)
+        if emisora is None or emisora.agenda is None:
+            return None
+        return {"version": emisora.agenda_version, **emisora.agenda}
 
     def icono(self, cuenta_id: int, nombre: str) -> tuple[str, str, bytes] | None:
         emisora = self._emisoras.get(cuenta_id, {}).get(nombre)
@@ -183,6 +213,7 @@ class Cadenas:
                     vieja.icono if vieja else None)
             self._emisoras[cuenta_id] = nuevas
             self._versiones[cuenta_id] = version
+            self._avisar(cuenta_id, "cadena", None)
         return True
 
     async def agenda(self, cuenta_id: int, mensaje: object) -> bool:
@@ -199,6 +230,7 @@ class Cadenas:
                     cuenta_id, self._almacen.guardar_agenda(cuenta_id, nombre, agenda, limpia["version"])):
                 return False
             self._reemplazar(cuenta_id, nombre, agenda=agenda, agenda_version=limpia["version"])
+            self._avisar(cuenta_id, "agenda", nombre)
         return True
 
     async def poner_icono(self, cuenta_id: int, nombre: str, version: str, tipo: str, datos: bytes) -> bool:
@@ -209,6 +241,7 @@ class Cadenas:
             if not await self._escribir(cuenta_id, self._almacen.guardar_icono(cuenta_id, nombre, version, tipo, datos)):
                 return False
             self._reemplazar(cuenta_id, nombre, icono=(version, tipo, datos))
+            self._avisar(cuenta_id, "icono", nombre)
         return True
 
     async def _escribir(self, cuenta_id: int, escritura) -> bool:

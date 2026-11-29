@@ -17,6 +17,26 @@ from cassette_relay.config import Ajustes
 CODIGO = "codigo-del-grupo"
 ADMIN = "clave-de-la-administracion"
 
+URI = "spotify:track:" + "a" * 22
+
+
+def tema(uri=URI, **cambios):
+    return {"uri": uri, "duracion": 200.5, "titulo": "Artista - Canción", "artista": "Artista", "cancion": "Canción",
+            "album": "Álbum", "isrc": "USRC17607839", **cambios}
+
+
+def emisora(nombre="Rock", **cambios):
+    return {"nombre": nombre, "dj": {"voz": "es-AR-TomasNeural", "idioma": "es"}, "temas": [tema()], **cambios}
+
+
+def cadena(version="v1", *emisoras):
+    return {"tipo": "cadena", "version": version, "emisoras": list(emisoras) or [emisora()]}
+
+
+def agenda(nombre="Rock", version="a1", **cambios):
+    return {"tipo": "agenda", "emisora": nombre, "version": version, "corrimiento": 12.5,
+            "pedidos": [{"inicio": 30, "tema": tema()}], **cambios}
+
 
 def esperar(condicion, timeout=3.0):
     fin = time.monotonic() + timeout

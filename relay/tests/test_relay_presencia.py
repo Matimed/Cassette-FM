@@ -4,7 +4,7 @@ import pytest
 
 from cassette_relay.cadenas import Cadenas
 from cassette_relay.presencia import directorio, escuchando, sintonia_de, version
-from test_relay_cadenas import cadena, emisora
+from ayudas_relay import cadena, emisora
 from test_relay_receptores import AJUSTES, PNG, Mundo, correr, esperar, estado_pc
 
 

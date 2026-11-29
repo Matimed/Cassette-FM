@@ -31,6 +31,8 @@ class Ajustes:
     vence_logo: float = 60.0      # s hasta volver a pedir un logo que no llegó
     ping: float = 20.0            # ping de los WebSockets de la PC
     entre_cadenas: float = 10.0   # s mínimos entre dos cadenas de una misma PC: más seguido se le corta el control
+    entre_difusiones: float = 1.0  # s mínimos entre dos repartos del directorio (y dos de la presencia) a las PCs
+    max_pedidos_emisora: int = 30  # `pedir_emisora` por minuto y por PC; los de más se contestan con un error
 
 
 def _clave(env: Mapping[str, str], nombre: str, que_es: str) -> str:

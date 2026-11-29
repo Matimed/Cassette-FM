@@ -2,10 +2,13 @@
 receptores (sin estado propio)."""
 import hashlib
 import json
+from typing import TYPE_CHECKING
 
 from .cadenas import Cadenas
 from .cuentas import Cuentas
-from .receptores import Receptor, Receptores
+
+if TYPE_CHECKING:                  # `receptores` usa este módulo: solo para los tipos
+    from .receptores import Receptor, Receptores
 
 _MAX_TEXTO = 100
 
@@ -28,16 +31,20 @@ def _texto(valor: object) -> bool:
     return isinstance(valor, str) and 1 <= len(valor) <= _MAX_TEXTO
 
 
-def sintonia_de(receptor: Receptor) -> tuple[str, str] | None:
-    """La `sintonia` del último estado del receptor (`(usuario, emisora)`), o None si falta o no tiene esa forma."""
-    crudo = (receptor.estado or {}).get("sintonia")
+def sintonia_valida(crudo: object) -> tuple[str, str] | None:
+    """`(usuario, emisora)` de una `{"usuario", "emisora"}` bien formada; None si no."""
     if not isinstance(crudo, dict):
         return None
     usuario, emisora = crudo.get("usuario"), crudo.get("emisora")
     return (usuario, emisora) if _texto(usuario) and _texto(emisora) else None
 
 
-def escuchando(cuentas: Cuentas, cadenas: Cadenas, receptores: Receptores) -> list[dict]:
+def sintonia_de(receptor: "Receptor") -> tuple[str, str] | None:
+    """La `sintonia` del último estado del receptor (`(usuario, emisora)`), o None si falta o no tiene esa forma."""
+    return sintonia_valida((receptor.estado or {}).get("sintonia"))
+
+
+def escuchando(cuentas: Cuentas, cadenas: Cadenas, receptores: "Receptores") -> list[dict]:
     """Quién escucha qué: una entrada por cuenta, con el primer receptor en línea (el orden de `elegido`) que tenga
     oyentes y esté sintonizado en una emisora que existe en la cadena guardada de su dueño."""
     resultado = []

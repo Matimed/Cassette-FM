@@ -1,4 +1,5 @@
 import asyncio
+import dataclasses
 import logging
 import time
 import urllib.parse
@@ -8,9 +9,12 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
+from ayudas_relay import agenda, cadena, emisora, tema
 from cassette_relay.almacen import AlmacenMemoria
+from cassette_relay.cadenas import Cadenas
 from cassette_relay.config import Ajustes
 from cassette_relay.cuentas import Cuentas
+from cassette_relay.presencia import directorio, escuchando, version
 from cassette_relay.receptores import MAX_LOGO, Receptores
 
 CODIGO = "codigo-del-grupo"
@@ -30,6 +34,18 @@ class CadenasFalsas:
     def versiones(self, cuenta_id):
         return {"cadena": self.cadena.get(cuenta_id), "agendas": {}}
 
+    def emisoras_de(self, cuenta_id):
+        return []
+
+    def catalogo_de(self, cuenta_id, nombre):
+        return None
+
+    def agenda_de(self, cuenta_id, nombre):
+        return None
+
+    def escuchar_cambios(self, funcion):
+        pass
+
     def nombres_de(self, cuenta_id):
         return list(self.emisoras.get(cuenta_id, []))
 
@@ -47,11 +63,11 @@ class CadenasFalsas:
 class Mundo:
     """Cuentas con almacén en memoria, `Receptores` y un servidor aiohttp de verdad, todo en un mismo loop."""
 
-    def __init__(self, fabrica_cadenas=None, ajustes=AJUSTES):
+    def __init__(self, fabrica_cadenas=None, ajustes=AJUSTES, reloj=time.monotonic):
         self.almacen = AlmacenMemoria()
         self.cuentas = Cuentas(self.almacen, ajustes)
         self.cadenas = fabrica_cadenas(self.almacen, self.cuentas) if fabrica_cadenas else CadenasFalsas()
-        self.receptores = Receptores(ajustes, self.cuentas, self.cadenas)
+        self.receptores = Receptores(ajustes, self.cuentas, self.cadenas, reloj)
         app = web.Application()
         app.router.add_get("/casa/control", self.receptores.control)
         app.router.add_get("/casa/audio", self.receptores.audio)
@@ -138,9 +154,9 @@ async def se_cierra(ws, timeout=2.0):
         return False
 
 
-def correr(escenario, fabrica_cadenas=None, ajustes=AJUSTES):
+def correr(escenario, fabrica_cadenas=None, ajustes=AJUSTES, reloj=time.monotonic):
     async def principal():
-        m = Mundo(fabrica_cadenas, ajustes)
+        m = Mundo(fabrica_cadenas, ajustes, reloj)
         await m.abrir()
         try:
             return await escenario(m)
@@ -640,3 +656,378 @@ def test_log_sin_tokens(caplog):
             await m.conectar("/casa/control", "otro-token-secreto")
     correr(escenario)
     assert tokens[0] not in caplog.text and "otro-token-secreto" not in caplog.text
+
+
+# --- emisoras de otras cadenas (pedirlas, sus cambios, directorio y presencia) ---
+
+ENTRE = 0.4
+AJUSTES_AJENAS = dataclasses.replace(AJUSTES, entre_difusiones=ENTRE)
+MUCHOS = "demasiados pedidos: probá en un minuto"
+
+
+def con_cadenas(almacen, cuentas):
+    return Cadenas(almacen, lambda cuenta_id: cuentas.cuenta(cuenta_id) is not None)
+
+
+def sintonia(usuario, emisora_):
+    return {"usuario": usuario, "emisora": emisora_}
+
+
+def receptor_de(m, token):
+    pc = m.cuentas.pc_de_token(token)
+    return next(r for r in m.receptores.de_cuenta(pc.cuenta_id) if r.pc.id == pc.id)
+
+
+async def publicar(m, cuenta, *nombres, version_cadena="v1"):
+    assert await m.cadenas.publicar(cuenta.id, cadena(version_cadena, *[emisora(n) for n in nombres]))
+
+
+async def sintonizada(m, token, usuario, emisora_, **extra):
+    """La PC en línea, ya con una `sintonia` en el estado que el sitio recibió."""
+    ws = await m.pc_en_linea(token, sintonia=sintonia(usuario, emisora_), **extra)
+    r = receptor_de(m, token)
+    assert await esperar(lambda: (r.estado or {}).get("sintonia") == sintonia(usuario, emisora_))
+    return ws
+
+
+async def pedir(ws, usuario, emisora_, ident="p1"):
+    await ws.send_json({"tipo": "pedir_emisora", "id": ident, "usuario": usuario, "emisora": emisora_})
+    return await recibir(ws, "emisora")
+
+
+async def no_llega(ws, *tipos, timeout=0.3):
+    """Falla si en `timeout` llega un mensaje de alguno de esos tipos."""
+    fin = time.monotonic() + timeout
+    while time.monotonic() < fin:
+        try:
+            mensaje = await ws.receive_json(timeout=max(0.01, fin - time.monotonic()))
+        except (TimeoutError, TypeError):
+            return
+        assert mensaje.get("tipo") not in tipos, mensaje
+
+
+async def juntar(ws, tipo, durante):
+    """Todos los mensajes de ese tipo que llegan en `durante` segundos."""
+    fin = time.monotonic() + durante
+    recibidos = []
+    while time.monotonic() < fin:
+        try:
+            mensaje = await ws.receive_json(timeout=max(0.01, fin - time.monotonic()))
+        except (TimeoutError, TypeError):
+            break
+        if mensaje.get("tipo") == tipo:
+            recibidos.append((time.monotonic(), mensaje))
+    return recibidos
+
+
+def test_pedir_emisora_devuelve_catalogo_y_agenda():
+    async def escenario(m):
+        ana, _, tok_ana = await m.cuenta("ana")
+        _, _, tok_beto = await m.cuenta("beto")
+        await publicar(m, ana, "Rock", "Jazz")
+        assert await m.cadenas.agenda(ana.id, agenda("Rock", "a1"))
+        ws_ana = await m.pc_en_linea(tok_ana, desfase_reloj=2.5)
+        ws = await m.pc_en_linea(tok_beto)
+        assert await esperar(lambda: m.receptores.desfase_de(ana.id) == 2.5)
+        respuesta = await pedir(ws, "ana", "Rock")
+        assert respuesta == {
+            "tipo": "emisora", "id": "p1", "ok": True, "usuario": "ana", "emisora": "Rock",
+            "catalogo": {"dj": {"voz": "es-AR-TomasNeural", "idioma": "es"}, "temas": [tema()]},
+            "agenda": {"version": "a1", "corrimiento": 12.5, "pedidos": [{"inicio": 30, "tema": tema()}]},
+            "desfase_dueno": 2.5}
+        sin_agenda = await pedir(ws, "ana", "Jazz", "p2")
+        assert sin_agenda["id"] == "p2" and sin_agenda["ok"] is True and sin_agenda["agenda"] is None
+        assert not ws_ana.closed
+    correr(escenario, con_cadenas)
+
+
+def test_pedir_emisora_con_el_dueno_desconectado():
+    async def escenario(m):
+        ana, _, tok_ana = await m.cuenta("ana")
+        _, _, tok_beto = await m.cuenta("beto")
+        await publicar(m, ana, "Rock")
+        assert await m.cadenas.agenda(ana.id, agenda("Rock", "a1"))
+        ws_ana = await m.pc_en_linea(tok_ana, desfase_reloj=1.5)
+        ws = await m.pc_en_linea(tok_beto)
+        assert await esperar(lambda: m.receptores.desfase_de(ana.id) == 1.5)
+        await ws_ana.close()
+        assert await esperar(lambda: not receptor_de(m, tok_ana).en_linea)
+        respuesta = await pedir(ws, "ana", "Rock")
+        assert respuesta["ok"] is True and respuesta["agenda"]["version"] == "a1"
+        assert respuesta["desfase_dueno"] == 1.5
+    correr(escenario, con_cadenas)
+
+
+def test_pedir_emisora_inexistente():
+    async def escenario(m):
+        ana, _, _ = await m.cuenta("ana")
+        _, _, token = await m.cuenta("beto")
+        await publicar(m, ana, "Rock")
+        ws = await m.pc_en_linea(token)
+        assert await pedir(ws, "ana", "Fantasma") == {"tipo": "emisora", "id": "p1", "ok": False,
+                                                      "error": "esa emisora no existe"}
+        assert (await pedir(ws, "nadie", "Rock", "p2"))["error"] == "esa emisora no existe"
+        assert (await pedir(ws, "beto", "Rock", "p3"))["ok"] is False
+    correr(escenario, con_cadenas)
+
+
+def test_pedir_emisora_invalida_o_de_mas(caplog):
+    caplog.set_level(logging.WARNING, logger="cassette_relay")
+    ahora = [1000.0]
+
+    async def escenario(m):
+        ana, _, _ = await m.cuenta("ana")
+        _, _, token = await m.cuenta("beto")
+        await publicar(m, ana, "Rock")
+        ws = await m.pc_en_linea(token)
+        malos = [{"usuario": "ana", "emisora": "Rock"},                                # sin id
+                 {"id": "", "usuario": "ana", "emisora": "Rock"},
+                 {"id": "i" * 41, "usuario": "ana", "emisora": "Rock"},
+                 {"id": 7, "usuario": "ana", "emisora": "Rock"},
+                 {"id": "x", "usuario": 5, "emisora": "Rock"},
+                 {"id": "x", "usuario": "ana", "emisora": "r" * 101},
+                 {"id": "x", "usuario": "ana", "emisora": None},
+                 {"id": "x", "usuario": "", "emisora": "Rock"}]
+        for mal in malos:
+            await ws.send_json({"tipo": "pedir_emisora", **mal})
+        await no_llega(ws, "emisora")
+        assert not ws.closed
+        assert caplog.text.count("pedir_emisora inválido") == 1           # un aviso por minuto, no por mensaje
+        for n in range(30):                                                  # los inválidos no gastaron el tope
+            assert (await pedir(ws, "ana", "Rock", f"i{n}"))["ok"] is True
+        de_mas = await pedir(ws, "ana", "Rock", "i30")
+        assert de_mas == {"tipo": "emisora", "id": "i30", "ok": False, "error": MUCHOS}
+        assert (await pedir(ws, "ana", "Rock", "i31"))["error"] == MUCHOS
+        ahora[0] += 59
+        assert (await pedir(ws, "ana", "Rock", "i32"))["error"] == MUCHOS
+        ahora[0] += 2
+        assert (await pedir(ws, "ana", "Rock", "i33"))["ok"] is True       # pasó el minuto
+    correr(escenario, con_cadenas, reloj=lambda: ahora[0])
+
+
+def test_el_tope_de_pedidos_es_por_pc():
+    async def escenario(m):
+        ana, _, _ = await m.cuenta("ana")
+        _, _, tok_b = await m.cuenta("beto")
+        _, _, tok_c = await m.cuenta("carla")
+        await publicar(m, ana, "Rock")
+        ws_b, ws_c = await m.pc_en_linea(tok_b), await m.pc_en_linea(tok_c)
+        for n in range(31):
+            await pedir(ws_b, "ana", "Rock", f"b{n}")
+        assert (await pedir(ws_b, "ana", "Rock", "b31"))["error"] == MUCHOS
+        assert (await pedir(ws_c, "ana", "Rock", "c0"))["ok"] is True
+    correr(escenario, con_cadenas)
+
+
+def test_agenda_nueva_a_los_sintonizados():
+    async def escenario(m):
+        ana, _, tok_ana = await m.cuenta("ana")
+        _, _, tok_beto = await m.cuenta("beto")
+        _, _, tok_carla = await m.cuenta("carla")
+        await publicar(m, ana, "Rock", "Jazz")
+        ws_ana = await sintonizada(m, tok_ana, "ana", "Rock")            # la PC que publica, en su propia emisora
+        ws_beto = await sintonizada(m, tok_beto, "ana", "Rock")
+        ws_carla = await sintonizada(m, tok_carla, "ana", "Jazz")
+        await ws_ana.send_json(agenda("Rock", "a2"))
+        recibido = await recibir(ws_beto, "agenda_ajena")
+        assert recibido == {"tipo": "agenda_ajena", "usuario": "ana", "emisora": "Rock",
+                            "agenda": {"version": "a2", "corrimiento": 12.5,
+                                       "pedidos": [{"inicio": 30, "tema": tema()}]}}
+        await no_llega(ws_carla, "agenda_ajena")
+        await no_llega(ws_ana, "agenda_ajena")
+    correr(escenario, con_cadenas)
+
+
+def test_cadena_nueva_cambia_el_catalogo():
+    async def escenario(m):
+        ana, _, tok_ana = await m.cuenta("ana")
+        _, _, tok_beto = await m.cuenta("beto")
+        _, _, tok_carla = await m.cuenta("carla")
+        await publicar(m, ana, "Rock", "Jazz")
+        ws_ana = await m.pc_en_linea(tok_ana, desfase_reloj=0.5)
+        ws_beto = await sintonizada(m, tok_beto, "ana", "Rock")
+        ws_carla = await sintonizada(m, tok_carla, "ana", "Jazz")
+        await pedir(ws_beto, "ana", "Rock")
+        await pedir(ws_carla, "ana", "Jazz")
+        otro = tema("spotify:track:" + "b" * 22)
+        await ws_ana.send_json(cadena("v2", emisora("Rock"), emisora("Jazz", temas=[tema(), otro])))
+        nueva = await recibir(ws_carla, "emisora")
+        assert nueva["ok"] is True and nueva["usuario"] == "ana" and nueva["emisora"] == "Jazz"
+        assert nueva["catalogo"]["temas"] == [tema(), otro] and nueva["agenda"] is None
+        assert nueva["desfase_dueno"] == 0.5 and "id" not in nueva
+        await no_llega(ws_beto, "emisora", "emisora_quitada")           # el catálogo de Rock no cambió
+        await no_llega(ws_ana, "emisora", "emisora_quitada")
+    correr(escenario, con_cadenas)
+
+
+def test_emisora_quitada_a_los_sintonizados():
+    async def escenario(m):
+        ana, _, tok_ana = await m.cuenta("ana")
+        _, _, tok_beto = await m.cuenta("beto")
+        _, _, tok_carla = await m.cuenta("carla")
+        await publicar(m, ana, "Rock", "Jazz")
+        ws_ana = await m.pc_en_linea(tok_ana)
+        ws_beto = await sintonizada(m, tok_beto, "ana", "Rock")
+        ws_carla = await sintonizada(m, tok_carla, "ana", "Jazz")
+        await pedir(ws_beto, "ana", "Rock")
+        await pedir(ws_carla, "ana", "Jazz")
+        await ws_ana.send_json(cadena("v2", emisora("Jazz")))                 # Rock ya no está
+        assert await recibir(ws_beto, "emisora_quitada") == {"tipo": "emisora_quitada", "usuario": "ana",
+                                                             "emisora": "Rock"}
+        await no_llega(ws_carla, "emisora_quitada", "emisora")
+        await m.cuentas.borrar(ana.id)                                         # y ahora se borra la cuenta
+        m.cadenas.olvidar(ana.id)
+        assert await recibir(ws_carla, "emisora_quitada") == {"tipo": "emisora_quitada", "usuario": "ana",
+                                                              "emisora": "Jazz"}
+        await no_llega(ws_beto, "emisora_quitada")                             # a Beto ya se le había dicho
+    correr(escenario, con_cadenas)
+
+
+def test_sintonia_inexistente_no_reparte_nada():
+    async def escenario(m):
+        ana, _, tok_ana = await m.cuenta("ana")
+        _, _, tok_beto = await m.cuenta("beto")
+        _, _, tok_carla = await m.cuenta("carla")
+        await publicar(m, ana, "Rock")
+        ws_ana = await m.pc_en_linea(tok_ana)
+        await recibir(ws_ana, "presencia")                                      # la de la bienvenida
+        ws_beto = await sintonizada(m, tok_beto, "nadie", "Rock", oyentes=3)
+        ws_carla = await sintonizada(m, tok_carla, "ana", "Fantasma", oyentes=2)
+        await ws_ana.send_json(agenda("Rock", "a2"))
+        await ws_ana.send_json(cadena("v2", emisora("Rock"), emisora("Jazz")))
+        m.cadenas.olvidar(999)
+        for ws in (ws_beto, ws_carla):
+            await no_llega(ws, "agenda_ajena", "emisora", "emisora_quitada")
+        assert escuchando(m.cuentas, m.cadenas, m.receptores) == []
+        assert (await juntar(ws_ana, "presencia", 0.3)) == []
+    correr(escenario, con_cadenas, AJUSTES_AJENAS)
+
+
+def test_directorio_y_presencia_tras_la_bienvenida():
+    async def escenario(m):
+        ana, _, _ = await m.cuenta("ana")
+        _, _, token = await m.cuenta("beto")
+        await publicar(m, ana, "Rock")
+        ws = await m.conectar("/casa/control", token)
+        await ws.send_json({"tipo": "hola", "protocolo": 2, "calidades": [96]})
+        assert (await ws.receive_json(timeout=2))["tipo"] == "bienvenida"
+        assert (await ws.receive_json(timeout=2))["tipo"] == "demanda"
+        dir_ = await recibir(ws, "directorio")
+        esperado = directorio(m.cuentas, m.cadenas)
+        assert dir_["cadenas"] == esperado and dir_["version"] == version(esperado)
+        assert [c["usuario"] for c in dir_["cadenas"]] == ["ana", "beto"]
+        assert dir_["cadenas"][0]["emisoras"] == [{"nombre": "Rock", "icono": None}]
+        pres = await recibir(ws, "presencia")
+        assert pres["escuchando"] == [] and pres["version"] == version([])
+    correr(escenario, con_cadenas, AJUSTES_AJENAS)
+
+
+def test_presencia_y_directorio_cambian_con_lo_que_pasa():
+    async def escenario(m):
+        ana, _, tok_ana = await m.cuenta("ana")
+        _, _, tok_beto = await m.cuenta("beto")
+        await publicar(m, ana, "Rock")
+        ws_beto = await m.pc_en_linea(tok_beto)
+        await recibir(ws_beto, "presencia")
+        ws_ana = await sintonizada(m, tok_ana, "ana", "Rock", oyentes=1)
+        pres = await recibir(ws_beto, "presencia")
+        assert pres["escuchando"] == [{"usuario": "ana", "nombre": "Ana", "sintonia": sintonia("ana", "Rock")}]
+        await asyncio.sleep(ENTRE)
+        await ws_ana.send_json(cadena("v2", emisora("Rock"), emisora("Jazz")))
+        nuevo = await recibir(ws_beto, "directorio")
+        assert [e["nombre"] for e in nuevo["cadenas"][0]["emisoras"]] == ["Rock", "Jazz"]
+        await asyncio.sleep(ENTRE)
+        await ws_ana.close()                                                    # se va: ya no escucha nadie
+        assert (await recibir(ws_beto, "presencia"))["escuchando"] == []
+        await asyncio.sleep(ENTRE)
+        await m.cuentas.borrar(ana.id)
+        m.cadenas.olvidar(ana.id)
+        assert [c["usuario"] for c in (await recibir(ws_beto, "directorio"))["cadenas"]] == ["beto"]
+    correr(escenario, con_cadenas, AJUSTES_AJENAS)
+
+
+def test_difusion_a_lo_sumo_una_por_segundo():
+    async def escenario(m):
+        ana, _, tok_ana = await m.cuenta("ana")
+        _, _, tok_beto = await m.cuenta("beto")
+        await publicar(m, ana, "Rock", "Jazz", "Cafe", "Salsa")
+        ws_beto = await m.pc_en_linea(tok_beto)
+        await recibir(ws_beto, "presencia")                                    # la de la bienvenida
+        await asyncio.sleep(ENTRE)
+        ws_ana = await sintonizada(m, tok_ana, "ana", "Rock", oyentes=1)
+        primera = await recibir(ws_beto, "presencia")
+        assert primera["escuchando"][0]["sintonia"]["emisora"] == "Rock"
+        for seq, nombre in enumerate(["Jazz", "Cafe", "Salsa"], start=2):    # tres cambios seguidos
+            await ws_ana.send_json(estado_pc(seq=seq, sintonia=sintonia("ana", nombre), oyentes=1))
+        recibidas = await juntar(ws_beto, "presencia", ENTRE * 3)
+        assert len(recibidas) == 1
+        assert recibidas[0][1]["escuchando"][0]["sintonia"]["emisora"] == "Salsa"
+    correr(escenario, con_cadenas, AJUSTES_AJENAS)
+
+
+def test_sin_cambios_no_se_repite():
+    async def escenario(m):
+        ana, _, tok_ana = await m.cuenta("ana")
+        _, _, tok_beto = await m.cuenta("beto")
+        await publicar(m, ana, "Rock")
+        ws_beto = await m.pc_en_linea(tok_beto)
+        await recibir(ws_beto, "presencia")
+        ws_ana = await sintonizada(m, tok_ana, "ana", "Rock", oyentes=1)
+        await recibir(ws_beto, "presencia")
+        await ws_ana.send_json(estado_pc(seq=2, sintonia=sintonia("ana", "Rock"), oyentes=5))   # igual para la presencia
+        await ws_ana.send_json(estado_pc(seq=3, sintonia=sintonia("ana", "Rock"), oyentes=1))
+        assert await juntar(ws_beto, "presencia", ENTRE * 3) == []
+        assert await juntar(ws_beto, "directorio", 0.1) == []
+    correr(escenario, con_cadenas, AJUSTES_AJENAS)
+
+
+def test_orden_sintonizar_lleva_usuario():
+    async def escenario(m):
+        _, _, token = await m.cuenta("ana")
+        ws = await m.pc_en_linea(token)
+        r = receptor_de(m, token)
+        for campos, usuario in (({"estacion": "Rock"}, "ana"), ({"usuario": "beto", "estacion": "Jazz"}, "beto")):
+            tarea = asyncio.create_task(r.orden("sintonizar", **campos))
+            orden = await recibir(ws, "sintonizar")
+            assert orden["usuario"] == usuario and orden["estacion"] == campos["estacion"]
+            await ws.send_json({"tipo": "resultado", "id": orden["id"], "ok": True})
+            assert await tarea == (200, {"ok": True})
+    correr(escenario, con_cadenas)
+
+
+@pytest.mark.parametrize("malo", ["x", float("nan"), float("inf"), 86400, -86400.5, True, None, [1], {"a": 1}])
+def test_estado_desfase_invalido_se_ignora(malo):
+    async def escenario(m):
+        ana, _, token = await m.cuenta("ana")
+        ws = await m.pc_en_linea(token, estacion="A")
+        r = receptor_de(m, token)
+        await ws.send_json(estado_pc(seq=2, desfase_reloj=malo, estacion="B"))
+        assert await esperar(lambda: (r.estado or {}).get("estacion") == "B")        # el resto del estado sí vale
+        assert r.estado.get("desfase_reloj") is None and m.receptores.desfase_de(ana.id) is None
+        await ws.send_json(estado_pc(seq=3, desfase_reloj=-86399.5))
+        assert await esperar(lambda: m.receptores.desfase_de(ana.id) == -86399.5)
+    correr(escenario, con_cadenas)
+
+
+def test_desfase_del_dueno_prefiere_la_pc_que_publica():
+    async def escenario(m):
+        ana, _, tok1 = await m.cuenta("ana")
+        _, tok2 = await m.otra_pc(ana)
+        assert m.receptores.desfase_de(ana.id) is None
+        ws2 = await m.pc_en_linea(tok2, desfase_reloj=9.0)
+        assert await esperar(lambda: m.receptores.desfase_de(ana.id) == 9.0)
+        ws1 = await m.pc_en_linea(tok1, desfase_reloj=1.0)
+        assert await esperar(lambda: m.receptores.desfase_de(ana.id) == 1.0)       # la que publica va primero
+        assert not ws1.closed and not ws2.closed
+    correr(escenario, con_cadenas)
+
+
+def test_sintonia_con_forma_rara_se_guarda_vacia():
+    async def escenario(m):
+        _, _, token = await m.cuenta("ana")
+        ws = await m.pc_en_linea(token, estacion="A")
+        r = receptor_de(m, token)
+        await ws.send_json(estado_pc(seq=2, sintonia={"usuario": 1, "emisora": "x" * 101}, estacion="B"))
+        assert await esperar(lambda: (r.estado or {}).get("estacion") == "B")
+        assert r.estado["sintonia"] is None
+    correr(escenario, con_cadenas)

@@ -9,28 +9,8 @@ import pytest
 from cassette_relay.almacen import AlmacenMemoria
 from cassette_relay.cadenas import Cadenas, validar_agenda, validar_cadena
 from cassette_relay.config import Ajustes
+from ayudas_relay import URI, agenda, cadena, emisora, tema  # noqa: F401  (los usan los tests)
 from test_relay_receptores import AJUSTES, PNG, Mundo, correr, esperar, recibir, se_cierra
-
-URI = "spotify:track:" + "a" * 22
-
-
-def tema(uri=URI, **cambios):
-    return {"uri": uri, "duracion": 200.5, "titulo": "Artista - Canción", "artista": "Artista", "cancion": "Canción",
-            "album": "Álbum", "isrc": "USRC17607839", **cambios}
-
-
-def emisora(nombre="Rock", **cambios):
-    return {"nombre": nombre, "dj": {"voz": "es-AR-TomasNeural", "idioma": "es"}, "temas": [tema()], **cambios}
-
-
-def cadena(version="v1", *emisoras):
-    return {"tipo": "cadena", "version": version, "emisoras": list(emisoras) or [emisora()]}
-
-
-def agenda(nombre="Rock", version="a1", **cambios):
-    return {"tipo": "agenda", "emisora": nombre, "version": version, "corrimiento": 12.5,
-            "pedidos": [{"inicio": 30, "tema": tema()}], **cambios}
-
 
 def nueva(almacen=None, existe=None):
     almacen = almacen or AlmacenMemoria()
@@ -358,6 +338,39 @@ def test_dos_publicaciones_seguidas_quedan_en_orden():
                              cadenas.publicar(1, cadena("v2", emisora("B"))))
         assert cadenas.versiones(1)["cadena"] == "v2" and cadenas.nombres_de(1) == ["B"]
         assert await almacen.version_cadena(1) == "v2"
+    correr_cadenas(escenario)
+
+
+# --- avisos y lectura para las emisoras ajenas ---
+
+def test_escuchar_cambios_avisa_cada_escritura():
+    async def escenario(almacen, cadenas):
+        avisos = []
+        cadenas.escuchar_cambios(lambda *a: avisos.append(a))
+        cadenas.escuchar_cambios(lambda *a: 1 / 0)                       # uno que falla no frena a los demás
+        assert not await cadenas.publicar(1, {"tipo": "cadena", "version": "", "emisoras": []})
+        assert not await cadenas.agenda(1, agenda("Rock"))                # la emisora todavía no está
+        assert avisos == []                                                # lo que no se guardó no se avisa
+        assert await cadenas.publicar(1, cadena("v1", emisora("Rock")))
+        assert await cadenas.agenda(1, agenda("Rock", "a1"))
+        assert await cadenas.poner_icono(1, "Rock", "vi", "image/png", b"x")
+        cadenas.olvidar(1)
+        assert avisos == [(1, "cadena", None), (1, "agenda", "Rock"), (1, "icono", "Rock"), (1, "olvidada", None)]
+    correr_cadenas(escenario)
+
+
+def test_catalogo_y_agenda_de():
+    async def escenario(almacen, cadenas):
+        assert cadenas.catalogo_de(1, "Rock") is None and cadenas.agenda_de(1, "Rock") is None
+        assert await cadenas.publicar(1, cadena("v1", emisora("Rock"), emisora("Jazz")))
+        assert cadenas.catalogo_de(1, "Rock") == {"dj": {"voz": "es-AR-TomasNeural", "idioma": "es"},
+                                                  "temas": [tema()]}
+        assert cadenas.agenda_de(1, "Rock") is None                       # sin agenda todavía
+        assert await cadenas.agenda(1, agenda("Rock", "a1"))
+        assert cadenas.agenda_de(1, "Rock") == {"version": "a1", "corrimiento": 12.5,
+                                                "pedidos": [{"inicio": 30, "tema": tema()}]}
+        assert cadenas.catalogo_de(2, "Rock") is None and cadenas.catalogo_de(1, "Otra") is None
+        assert cadenas.agenda_de(1, "Jazz") is None
     correr_cadenas(escenario)
 
 
