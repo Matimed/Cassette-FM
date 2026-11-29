@@ -268,3 +268,162 @@ def test_el_socket_de_cada_oyente_tiene_un_buffer_de_envio_chico(servidor, monke
     enviados = [v for n, o, v in ajustes if n == socket.SOL_SOCKET and o == socket.SO_SNDBUF]
     # un buffer grande del lado del servidor es retraso permanente para un oyente que se atrasó
     assert enviados and max(enviados) <= 16384
+
+
+# --- cadenas, presencia y emisoras de otras cadenas ---
+
+class AjenasFalsa:
+    def __init__(self):
+        self.llamadas, self.error = [], None
+        self.dir = [{"usuario": "juan", "nombre": "Juan", "emisoras": [{"nombre": "Rock", "icono": "v1"}]}]
+        self.pres = [{"usuario": "juan", "nombre": "Juan", "sintonia": {"usuario": "juan", "emisora": "Rock"}},
+                     {"usuario": "ana", "nombre": "Ana", "sintonia": {"usuario": "juan", "emisora": "Rock"}}]
+
+    def directorio(self):
+        return self.dir
+
+    def presencia(self):
+        return self.pres
+
+    def sintonizar(self, usuario, nombre, oir_aca=True):
+        self.llamadas.append((usuario, nombre, oir_aca))
+        if self.error:
+            raise self.error
+
+
+class IconosFalsos:
+    def __init__(self, ruta):
+        self.ruta_, self.llamadas = ruta, []
+
+    def ruta(self, usuario, nombre, version):
+        self.llamadas.append((usuario, nombre, version))
+        return self.ruta_
+
+
+@pytest.fixture
+def con_cadenas(tmp_path):
+    radio, difusor = RadioFalsa(), DifusorFalso()
+    radio.logo = tmp_path / "logo.png"
+    radio.logo.write_bytes(b"\x89PNG-de-prueba")
+    radio.sin_logo = tmp_path / "no-existe.png"
+    ajeno = tmp_path / "ajeno.png"
+    ajeno.write_bytes(b"\x89PNG-ajeno")
+    ajenas, iconos = AjenasFalsa(), IconosFalsos(ajeno)
+    srv = crear_servidor_lan(radio, difusor, TOKEN, "127.0.0.1", 0, ajenas=ajenas, propio="ana", iconos_ajenos=iconos)
+    threading.Thread(target=lambda: srv.serve_forever(poll_interval=0.05), daemon=True).start()
+    srv.radio, srv.difusor, srv.puerto = radio, difusor, srv.server_address[1]
+    srv.ajenas, srv.iconos = ajenas, iconos
+    yield srv
+    srv.shutdown()
+    srv.server_close()
+
+
+RUTAS_CADENAS = [("GET", "/api/cadenas"), ("GET", "/api/presencia"), ("POST", "/api/sintonizar"),
+                 ("GET", "/api/icono/juan/Rock")]
+
+
+@pytest.mark.parametrize("metodo, ruta", RUTAS_CADENAS)
+@pytest.mark.parametrize("autorizacion", [None, "Bearer ", "Bearer mala", TOKEN])
+def test_lan_cadenas_sin_clave_401(con_cadenas, metodo, ruta, autorizacion):
+    codigo, _, datos = (pedir(con_cadenas, metodo, ruta, token=None) if autorizacion is None
+                        else pedir(con_cadenas, metodo, ruta, autorizacion=autorizacion))
+    assert codigo == 401 and TOKEN.encode() not in datos
+    assert con_cadenas.radio.llamadas == [] and con_cadenas.ajenas.llamadas == []
+
+
+def test_lan_cadenas_con_clave(con_cadenas):
+    codigo, r, datos = pedir(con_cadenas, "GET", "/api/cadenas")
+    assert codigo == 200 and r.getheader("Content-Type") == "application/json; charset=utf-8"
+    cuerpo = json.loads(datos)
+    assert [c["usuario"] for c in cuerpo["cadenas"]] == ["ana", "juan"]
+    assert [e["nombre"] for e in cuerpo["cadenas"][0]["emisoras"]] == NOMBRES
+    iconos = {e["nombre"]: e["icono"] for c in cuerpo["cadenas"] for e in c["emisoras"] if e["icono"]}
+    assert iconos["Pop Hits F.M."].startswith("/api/icono/ana/Pop%20Hits%20F.M.?v=")
+    assert iconos["Rock"] == "/api/icono/juan/Rock?v=v1"
+    assert str(con_cadenas.radio.logo.parent).encode() not in datos          # nunca rutas de la PC
+    assert cuerpo["cadenas"][1]["emisoras"][0]["oyentes"] == [{"usuario": "juan", "nombre": "Juan"}]
+
+
+def test_lan_sin_cuenta_solo_la_propia(tmp_path):
+    radio = RadioFalsa()
+    radio.logo = tmp_path / "logo.png"
+    radio.logo.write_bytes(b"\x89PNG")
+    radio.sin_logo = tmp_path / "no.png"
+    srv = crear_servidor_lan(radio, DifusorFalso(), TOKEN, "127.0.0.1", 0)
+    threading.Thread(target=lambda: srv.serve_forever(poll_interval=0.05), daemon=True).start()
+    srv.puerto = srv.server_address[1]
+    try:
+        cuerpo = json.loads(pedir(srv, "GET", "/api/cadenas")[2])
+        assert [c["usuario"] for c in cuerpo["cadenas"]] == [""]
+        assert json.loads(pedir(srv, "GET", "/api/presencia")[2]) == {"escuchando": []}
+        codigo, _, datos = pedir(srv, "POST", "/api/sintonizar", cuerpo=b'{"usuario": "juan", "estacion": "Rock"}')
+        assert codigo == 503 and json.loads(datos) == {"error": "no hay conexión con el sitio central"}
+        assert pedir(srv, "GET", "/api/icono/juan/Rock")[0] == 404
+        assert pedir(srv, "GET", "/api/icono//Pop%20Hits%20F.M.")[0] == 200        # el propio, sin cuenta
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_lan_presencia_304(con_cadenas):
+    codigo, r, datos = pedir(con_cadenas, "GET", "/api/presencia")
+    assert codigo == 200 and [e["usuario"] for e in json.loads(datos)["escuchando"]] == ["juan"]    # sin la cuenta propia
+    etag = r.getheader("ETag")
+    conexion = http.client.HTTPConnection("127.0.0.1", con_cadenas.puerto, timeout=5)
+    conexion.request("GET", "/api/presencia", headers={"Authorization": f"Bearer {TOKEN}", "If-None-Match": etag})
+    r2 = conexion.getresponse()
+    assert r2.status == 304 and r2.read() == b"" and r2.getheader("ETag") == etag
+    conexion.close()
+    con_cadenas.ajenas.pres = []
+    conexion = http.client.HTTPConnection("127.0.0.1", con_cadenas.puerto, timeout=5)
+    conexion.request("GET", "/api/presencia", headers={"Authorization": f"Bearer {TOKEN}", "If-None-Match": etag})
+    assert conexion.getresponse().status == 200
+    conexion.close()
+
+
+def test_lan_sintonizar_ajena_sin_tocar_el_monitor(con_cadenas):
+    cuerpo = json.dumps({"usuario": "juan", "estacion": "Rock"}).encode()
+    codigo, _, datos = pedir(con_cadenas, "POST", "/api/sintonizar", cuerpo=cuerpo)
+    assert codigo == 200 and json.loads(datos)["estacion"] == "Pop Hits F.M."          # el estado público, como /station
+    assert "volumen" not in json.loads(datos)
+    assert con_cadenas.ajenas.llamadas == [("juan", "Rock", False)]         # oir_aca=False: no enciende el monitor local
+    assert con_cadenas.radio.llamadas == []
+    # una propia: directo a la radio, también sin monitor
+    codigo, _, _ = pedir(con_cadenas, "POST", "/api/sintonizar", cuerpo=b'{"estacion": "A/B"}')
+    assert codigo == 200 and con_cadenas.radio.llamadas == [("A/B", False)]
+    assert pedir(con_cadenas, "POST", "/api/sintonizar", cuerpo=b'{"estacion": "No existe"}')[0] == 404
+    assert pedir(con_cadenas, "POST", "/api/sintonizar", cuerpo=b'{"usuario": 3, "estacion": "A/B"}')[0] == 400
+    assert pedir(con_cadenas, "POST", "/api/sintonizar", cuerpo=b'no es json')[0] == 400
+    assert pedir(con_cadenas, "POST", "/api/sintonizar", cuerpo=b'{}')[0] == 400
+
+
+def test_lan_sintonizar_ajena_con_errores(con_cadenas):
+    from cassette_fm.ajenas import EmisoraAjenaInexistente, SinSitio
+    cuerpo = b'{"usuario": "juan", "estacion": "Rock"}'
+    con_cadenas.ajenas.error = SinSitio()
+    codigo, _, datos = pedir(con_cadenas, "POST", "/api/sintonizar", cuerpo=cuerpo)
+    assert codigo == 503 and json.loads(datos) == {"error": "no hay conexión con el sitio central"}
+    con_cadenas.ajenas.error = EmisoraAjenaInexistente("esa emisora no existe")
+    codigo, _, datos = pedir(con_cadenas, "POST", "/api/sintonizar", cuerpo=cuerpo)
+    assert codigo == 404 and json.loads(datos) == {"error": "esa emisora no existe"}
+    con_cadenas.ajenas.error = RuntimeError("detalle interno " + TOKEN)
+    codigo, _, datos = pedir(con_cadenas, "POST", "/api/sintonizar", cuerpo=cuerpo)
+    assert codigo == 500 and b"detalle" not in datos
+
+
+def test_lan_icono_ajeno(con_cadenas):
+    codigo, r, datos = pedir(con_cadenas, "GET", "/api/icono/juan/Rock?v=lo-que-diga-el-cliente")
+    assert codigo == 200 and datos == b"\x89PNG-ajeno" and r.getheader("Content-Type") == "image/png"
+    assert con_cadenas.iconos.llamadas == [("juan", "Rock", "v1")]       # la versión del directorio, no la del pedido
+    assert pedir(con_cadenas, "GET", "/api/icono/juan/Otra")[0] == 404
+    assert pedir(con_cadenas, "GET", "/api/icono/nadie/Rock")[0] == 404
+    # el logo propio, del archivo de la radio por nombre
+    codigo, _, datos = pedir(con_cadenas, "GET", "/api/icono/ana/Pop%20Hits%20F.M.")
+    assert codigo == 200 and datos == b"\x89PNG-de-prueba"
+    assert pedir(con_cadenas, "GET", "/api/icono/ana/M%C3%A1s%20Gasolina%20F.M.")[0] == 404        # su archivo no existe
+    assert pedir(con_cadenas, "GET", "/api/icono/ana/..%2F..%2Fetc%2Fpasswd")[0] == 404
+
+
+@pytest.mark.parametrize("metodo", ["PUT", "DELETE", "PATCH"])
+def test_lan_cadenas_metodos_no_previstos_405(con_cadenas, metodo):
+    assert pedir(con_cadenas, metodo, "/api/cadenas")[0] == 405

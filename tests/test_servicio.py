@@ -775,6 +775,60 @@ def test_regenerar_la_clave_rige_sin_reiniciar_y_corta_a_los_oyentes(tmp_path):
         cerrar()
 
 
+def test_lan_con_las_cadenas_del_sitio(tmp_path):
+    import http.client
+    import json
+
+    class AjenasFalsas:
+        def directorio(self):
+            return [{"usuario": "juan", "nombre": "Juan", "emisoras": [{"nombre": "Rock", "icono": None}]}]
+
+        def presencia(self):
+            return []
+
+    rutas, puerto = _rutas_lan(tmp_path), puerto_libre()
+    cerrar = servicio.iniciar_lan(_lan(puerto), rutas, RadioDeLan(), object(), crear_difusor=lambda *a, **k: DifusorDeServicioFalso(),
+                                  ajenas=AjenasFalsas(), propio="ana", iconos_ajenos=None)
+    try:
+        assert esperar(lambda: _intentar(lambda: _http(puerto)) == 401)
+        c = http.client.HTTPConnection("127.0.0.1", puerto, timeout=3)
+        c.request("GET", "/api/cadenas", headers={"Authorization": f"Bearer {rutas.lan_token.read_text().strip()}"})
+        r = c.getresponse()
+        cadenas = json.loads(r.read())["cadenas"]
+        c.close()
+        assert r.status == 200 and [x["usuario"] for x in cadenas] == ["ana", "juan"]
+    finally:
+        cerrar()
+
+
+def test_servir_arranca_el_sitio_antes_que_la_lan_y_se_la_pasa(tmp_path, dir_corto, crear_mp3, monkeypatch):
+    orden, recibido = [], {}
+    class AjenasFalsas:
+        def bajar_icono(self, usuario, nombre, version): return None
+
+    ajenas = AjenasFalsas()
+
+    def iniciar_sitio(config, rutas, radio, router, difusores, dj_de, crear_puente=None):
+        orden.append("sitio")
+        return (lambda: None), (lambda: {"usuario": "ana"}), ajenas
+
+    def iniciar_lan(config, rutas, radio, router, difusores=None, **kw):
+        orden.append("lan")
+        recibido.update(kw)
+
+    monkeypatch.setattr(servicio, "iniciar_sitio", iniciar_sitio)
+    monkeypatch.setattr(servicio, "iniciar_lan", iniciar_lan)
+    puerto, parar, hilo = _servir_con_musica(tmp_path, dir_corto, crear_mp3)
+    try:
+        esperar_servicio(puerto)
+    finally:
+        parar.set()
+        hilo.join(3)
+    assert orden == ["sitio", "lan"]
+    assert recibido["ajenas"] is ajenas and recibido["propio"]() == "ana"
+    assert recibido["iconos_ajenos"] is not None
+
+
 def test_si_iniciar_lan_falla_el_servicio_local_sigue_andando(tmp_path, dir_corto, crear_mp3, monkeypatch):
     def explota(*a, **k):
         raise PermissionError("no se puede escribir lan.token")

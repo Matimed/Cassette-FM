@@ -70,10 +70,12 @@ def reproductor_spotify(config: Config, rutas: Rutas, cliente):
 def iniciar_lan(config: Config, rutas: Rutas, radio, router, difusores: Difusores | None = None,
                 crear_difusor=Difusor, ip_ts=None,
                 tailscale_instalado=None, intervalo_reintento: float = 30.0,
-                intervalo_revision: float = 1.0) -> Callable[[], None] | None:
+                intervalo_revision: float = 1.0, ajenas=None, propio=None,
+                iconos_ajenos=None) -> Callable[[], None] | None:
     """Levanta el servidor de la radio por la red (`[lan] activo`). Devuelve la función que lo cierra, o None si no
     corresponde (apagado o sin bus de audio). Si la IP de Tailscale todavía no está o el puerto no se puede abrir,
-    reintenta en segundo plano en vez de caerse."""
+    reintenta en segundo plano en vez de caerse. `ajenas`, `propio` e `iconos_ajenos`: las cadenas del sitio (ver
+    `crear_servidor_lan`)."""
     lan = config.lan
     if not lan.activo:
         return None
@@ -100,7 +102,8 @@ def iniciar_lan(config: Config, rutas: Rutas, radio, router, difusores: Difusore
                 _log.info("la radio por la red espera la IP de Tailscale")
             else:
                 try:
-                    servidor = crear_servidor_lan(radio, difusor, token, host, lan.puerto)
+                    servidor = crear_servidor_lan(radio, difusor, token, host, lan.puerto, ajenas=ajenas, propio=propio,
+                                                  iconos_ajenos=iconos_ajenos)
                 except OSError as e:
                     _log.warning("la radio por la red no pudo abrir %s:%d (%s); se reintenta", host, lan.puerto, e)
                 else:
@@ -267,7 +270,17 @@ def servir(config: Config, rutas: Rutas, avisar: Callable[[str, str], None] | No
                               dispositivo=f"{router.sink}.monitor")
     radio.oyentes_red = difusores.total_oyentes if difusores is not None else (lambda: 0)
     try:
-        cerrar_lan = iniciar_lan(config, rutas, radio, router, difusores=difusores)
+        sitio = iniciar_sitio(config, rutas, radio, router, difusores, catalogo.configuracion_dj)
+    except Exception:
+        _log.exception("el puente al sitio central no arrancó; la radio local sigue andando")
+        sitio = None
+    ajenas = sitio[2] if sitio is not None else None
+    propio = (lambda: sitio[1]()["usuario"]) if sitio is not None else None
+    iconos_ajenos = IconosAjenos(rutas.cache.parent / "iconos-ajenos", ajenas.bajar_icono) if ajenas is not None else None
+    # el sitio arranca antes que la LAN: la LAN ofrece sus cadenas
+    try:
+        cerrar_lan = iniciar_lan(config, rutas, radio, router, difusores=difusores, ajenas=ajenas, propio=propio,
+                                 iconos_ajenos=iconos_ajenos)
     except Exception:
         _log.exception("la radio por la red no arrancó; la radio local sigue andando")
         cerrar_lan = None
@@ -286,17 +299,9 @@ def servir(config: Config, rutas: Rutas, avisar: Callable[[str, str], None] | No
         vigilante = Vigilante(radio, config.segundos_hasta_dormir)
         vigilante.iniciar()
         _log.info("la radio se duerme sola tras %g s sin oyentes", config.segundos_hasta_dormir)
-    try:
-        sitio = iniciar_sitio(config, rutas, radio, router, difusores, catalogo.configuracion_dj)
-    except Exception:
-        _log.exception("el puente al sitio central no arrancó; la radio local sigue andando")
-        sitio = None
-    ajenas = sitio[2] if sitio is not None else None
-    iconos_ajenos = IconosAjenos(rutas.cache.parent / "iconos-ajenos", ajenas.bajar_icono) if ajenas is not None else None
     servidor = crear_servidor(radio, "127.0.0.1", config.puerto, emisoras=rutas.emisoras,
                               extra_estado=(lambda: {"sitio": sitio[1]()}) if sitio is not None else None,
-                              ajenas=ajenas, propio=(lambda: sitio[1]()["usuario"]) if sitio is not None else None,
-                              iconos_ajenos=iconos_ajenos)
+                              ajenas=ajenas, propio=propio, iconos_ajenos=iconos_ajenos)
     hilo = threading.Thread(target=lambda: servidor.serve_forever(poll_interval=0.05), daemon=True)
     hilo.start()
     _log.info("escuchando en 127.0.0.1:%d", servidor.server_address[1])

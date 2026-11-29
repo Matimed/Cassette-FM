@@ -1,7 +1,9 @@
 """El servidor de la radio por la red: el audio del bus, el estado y el cambio de emisora, y nada más.
 
 Es un servidor aparte de la API de dueño (que sigue en loopback): expone solo `/status`, `/station/{id}`, `/stream` e
-`/icon/{id}`, todas con la clave de oyente (`Authorization: Bearer <clave>`)."""
+`/icon/{id}` y, con la forma de la API del sitio, `/api/cadenas`, `/api/presencia`, `/api/sintonizar` e
+`/api/icono/<usuario>/<emisora>` (las cadenas de todos y sus emisoras), todas con la clave de oyente
+(`Authorization: Bearer <clave>`)."""
 import hashlib
 import hmac
 import socket
@@ -9,10 +11,12 @@ import json
 import logging
 import queue
 import urllib.parse
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from cassette_fm import vista_cadenas
+from cassette_fm.ajenas import SIN_SITIO, EmisoraAjenaInexistente, SinSitio
 from cassette_fm.lan_stream import CodificadorNoDisponible, SinCapacidad
 from cassette_fm.radio import SinEstaciones
 
@@ -56,9 +60,14 @@ def estado_publico(estado: dict, iconos: dict[str, str] | None = None) -> dict:
     return publico
 
 
-def crear_servidor_lan(radio, difusor, token, host: str, puerto: int) -> ThreadingHTTPServer:
-    """`token`: la clave (texto) o una función que la devuelve (así `cassette lan regenerar` rige sin reiniciar)."""
+def crear_servidor_lan(radio, difusor, token, host: str, puerto: int, ajenas=None,
+                       propio: str | Callable[[], str | None] | None = None,
+                       iconos_ajenos=None) -> ThreadingHTTPServer:
+    """`token`: la clave (texto) o una función que la devuelve (así `cassette lan regenerar` rige sin reiniciar).
+    `ajenas`, `propio` (el usuario de la cuenta, o una función que lo da) e `iconos_ajenos`: las cadenas de otros (sin
+    cuenta en el sitio, `ajenas` es None y solo hay la propia). Los logos de las cadenas son rutas de este servidor."""
     leer_token = token if callable(token) else (lambda: token)
+    usuario_propio = propio if callable(propio) else (lambda: propio)
 
     class Manejador(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.0"        # el stream termina al cerrar la conexión
@@ -105,6 +114,12 @@ def crear_servidor_lan(radio, difusor, token, host: str, puerto: int) -> Threadi
                 accion = self._stream
             elif ruta.startswith("/icon/"):
                 accion = self._icono
+            elif ruta == "/api/cadenas":
+                accion = self._cadenas
+            elif ruta == "/api/presencia":
+                accion = self._presencia
+            elif ruta.startswith("/api/icono/"):
+                accion = self._icono_de_cadena
             else:
                 return self._error(404, "ruta desconocida")
             if not self._autorizado():
@@ -112,11 +127,77 @@ def crear_servidor_lan(radio, difusor, token, host: str, puerto: int) -> Threadi
             accion()
 
         def do_POST(self):
-            if not self._ruta().startswith("/station/"):
+            ruta = self._ruta()
+            if ruta == "/api/sintonizar":
+                accion = self._sintonizar
+            elif ruta.startswith("/station/"):
+                accion = self._estacion
+            else:
                 return self._error(404, "ruta desconocida")
             if not self._autorizado():
                 return self._error(401, "no autorizado")
-            self._estacion()
+            accion()
+
+        def _cadenas(self) -> None:
+            self._responder(200, vista_cadenas.cadenas(radio, ajenas, usuario_propio()))
+
+        def _presencia(self) -> None:
+            cuerpo = vista_cadenas.presencia(ajenas, usuario_propio())
+            etiqueta = vista_cadenas.etag(cuerpo)
+            extra = {"ETag": etiqueta, "Cache-Control": "no-cache"}
+            if vista_cadenas.coincide(self.headers.get("If-None-Match"), etiqueta):
+                self.send_response(304)
+                for k, v in extra.items():
+                    self.send_header(k, v)
+                self.send_header("Content-Length", "0")
+                return self.end_headers()
+            self._responder(200, cuerpo, extra)
+
+        def _icono_de_cadena(self) -> None:
+            partes = vista_cadenas.partir_ruta_icono(self.path)
+            logo = vista_cadenas.icono(radio, ajenas, iconos_ajenos, usuario_propio(), *partes) if partes else None
+            if logo is None:
+                return self._error(404, "esa emisora no tiene logo")
+            version, tipo, datos = logo
+            self.send_response(200)
+            self.send_header("Content-Type", tipo)
+            self.send_header("Content-Length", str(len(datos)))
+            self.send_header("ETag", f'"{version}"')
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            self.wfile.write(datos)
+
+        def _sintonizar(self) -> None:
+            """`{"usuario"?, "estacion"}`: una emisora de cualquier cadena. Sin `oir_aca`, como `/station/`."""
+            largo = int(self.headers.get("Content-Length") or 0)
+            try:
+                datos = json.loads(self.rfile.read(min(largo, 65536)).decode("utf-8")) if largo else {}
+            except (ValueError, UnicodeDecodeError):
+                return self._error(400, "el cuerpo no es JSON válido")
+            usuario, nombre = datos.get("usuario") if isinstance(datos, dict) else None, \
+                datos.get("estacion") if isinstance(datos, dict) else None
+            if not isinstance(nombre, str) or (usuario is not None and (not isinstance(usuario, str) or not usuario)):
+                return self._error(400, "falta la emisora (y, si es de otra cadena, su 'usuario')")
+            try:
+                if usuario is None:
+                    if nombre not in [e.nombre for e in radio.estaciones()]:
+                        return self._error(404, "esa emisora no existe")
+                    radio.sintonizar(nombre, oir_aca=False)
+                elif ajenas is None:
+                    raise SinSitio()
+                else:
+                    ajenas.sintonizar(usuario, nombre, oir_aca=False)
+            except SinSitio:
+                return self._error(503, SIN_SITIO)
+            except EmisoraAjenaInexistente as e:
+                return self._error(404, str(e))
+            except SinEstaciones:
+                return self._error(409, "no hay estaciones")
+            except Exception:
+                _log.exception("error al sintonizar una emisora de las cadenas desde la red")
+                return self._error(500, "error interno")
+            estado = radio.estado()
+            self._responder(200, estado_publico(estado, iconos_publicos(estado.get("iconos") or {})))
 
         def _status(self) -> None:
             estado = radio.estado()
