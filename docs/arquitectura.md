@@ -251,6 +251,36 @@ sistema de claves).
   agenda y su logo, cada una con una versión para no reenviar lo que no cambió. Recibe órdenes (sintonizar, siguiente,
   anterior; nunca apagar ni cambiar el volumen de esta PC). Se reconecta sola y manda un `latido` cada 2 minutos para que
   el plan gratuito de Render no duerma el sitio.
+- **Emisoras de otras cadenas** ([plan 2](superpowers/plans/2026-11-29-receptor-emisoras-ajenas.md)). Cada cuenta ve
+  las cadenas de las demás y puede sintonizar sus emisoras. Una emisora se identifica por **(usuario, nombre)**: «mi Rock» y
+  «el Rock de Juan» son dos emisoras. Mensajes nuevos del protocolo 2 (todo por el mismo WebSocket de control):
+  - *PC → sitio*: `pedir_emisora {id, usuario, emisora}` (el sitio contesta con ese `id`; tope de 30 por minuto y por PC,
+    los de más reciben un error) y, en el `estado`, la `sintonia` (`{usuario, emisora}` de lo que suena, también la propia)
+    y el `desfase_reloj` de la PC (hora del sitio − hora de la PC, medido por ida y vuelta).
+  - *sitio → PC*: `emisora {id, ok, usuario, emisora, catalogo, agenda, desfase_dueno}` (respuesta a `pedir_emisora`; sin
+    `id`, el catálogo nuevo de la que ya sonaba), `agenda_ajena {usuario, emisora, agenda}` cuando el dueño cambia la
+    agenda, y `emisora_quitada {usuario, emisora}` cuando el dueño la saca de su cadena (o borra la cuenta). El sitio solo
+    manda estos a las PCs cuya última `sintonia` es esa emisora: nadie recibe agendas de lo que no escucha.
+    `directorio {version, cadenas}` (quién tiene qué emisoras, con la versión de cada logo) y `presencia {version,
+    escuchando}` (quién escucha qué) se reparten a todas las PCs, **a lo sumo una vez por segundo** y solo si cambiaron.
+  - **Cómo suena una ajena.** La radio de quien escucha reproduce *la agenda del dueño* con **su propio receptor**: el
+    sitio solo da el catálogo (temas en orden, de Spotify), el corrimiento y los pedidos, y no pasa audio. Para que dos
+    receptores suenen dentro de 1–2 s, la ajena corre con el **reloj del dueño**: el ajuste es `desfase_reloj` propio −
+    `desfase_dueno` (los dos medidos contra la hora del sitio, así no hace falta que los relojes de las PCs coincidan).
+    Cuando el dueño pide un tema o corre la agenda, `agenda_ajena` llega en menos de un segundo y la radio se reacomoda sin
+    cortar el tema. **Sin DJ ni planificador**: el DJ solo trabaja las emisoras propias. Si Soloist no logra cargar un
+    tema, el **salteo es local y transitorio** (no corre la agenda compartida) y en el próximo corte de la agenda el
+    receptor se reengancha con ella; lo mismo vale para las propias *publicadas*. Un pedido en una ajena corre solo en tu
+    receptor: no se publica, no se guarda en `Estado` y se pierde al volver a sintonizarla.
+  - **Casos borde.** Si el dueño borra o renombra la emisora, la radio de quien la escucha se apaga con un aviso («la
+    emisora … ya no está en la cadena de …»). Con el dueño desconectado se sigue sintonizando con lo último publicado (los
+    pedidos vencidos se pliegan solos). Si se corta la conexión con el sitio, la ajena sigue con lo último que llegó;
+    sintonizar otra falla en el acto («no hay conexión con el sitio central») y las propias andan igual.
+  - **Presencia.** «Escuchando» es estar sintonizado en una emisora *publicada* con al menos un oyente (del receptor o de la
+    web). Una cuenta figura una vez y nunca te mostrás a vos mismo. **Nadie cambia la emisora de otro**: el sitio solo manda
+    órdenes a los receptores de la cuenta de la sesión (con `?pc=` de otra cuenta, 404).
+  - Del lado de la PC: `ajenas.py` (directorio, presencia, sintonizar y reacomodar), `vista_cadenas.py` (las cadenas con la
+    forma del sitio para la API local y la LAN, con el logo de cada emisora ajena bajado y cacheado) y `Radio.sintonizar_ajena`.
 - **Lo publicado vive en Postgres** (Neon, que se despierta solo): cuentas, cadenas, logos y el contador de tráfico del
   mes. El sitio lo lee al arrancar y lo tiene en memoria, así casi no consulta la base. Si se reinicia, las cuentas y las
   cadenas siguen ahí y la PC se reconecta sin volver a subir lo que no cambió. En memoria queda lo que es del momento:
@@ -297,6 +327,7 @@ src/cassette_fm/        la radio (paquete `cassette-fm`, comando `cassette`)
 ├─ locutor.py, planificador.py, cliente_dj.py  el DJ del lado de la radio (reservar huecos, pedir y reproducir clips)
 ├─ audio_router.py, vigilante.py             el bus de audio y el sueño por falta de oyentes
 ├─ lan_*.py, puente_sitio.py, cuenta.py      escuchar por la red: LAN, el sitio central y la cuenta
+├─ ajenas.py, vista_cadenas.py               emisoras de otras cadenas, directorio y presencia
 ├─ mpris.py, atajos.py, applet.py, avisos.py integración con Cinnamon
 ├─ cli.py, emisora_nueva.py                  el comando `cassette`
 └─ dj/                                       el servicio DJ (paquete aparte, comando `cassette-dj`)

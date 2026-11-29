@@ -135,9 +135,11 @@ el splash oscuro; la reproducción sigue con la pantalla apagada y se maneja des
 | `POST /entrar` (formulario, campo `link`) | cualquiera | El botón: gasta el link, pone la cookie y manda a `/`; si el link no vale, a `/?entrar=vencido` (o `/?entrar=bloqueado`). Un formulario de otro sitio (`Origin` ajeno) recibe 403. |
 | `POST /api/salir` | sesión | Borra la cookie. |
 | `GET /api/estado` | sesión | `{usuario, nombre, receptor, receptores, calidades, trafico}`. |
-| `POST /api/sintonizar` `{estacion}` | sesión | Orden al receptor elegido (o al de `?pc=<id>`); también `/api/siguiente` y `/api/anterior`. 503 sin receptor en línea. |
+| `POST /api/sintonizar` `{usuario?, estacion}` | sesión | Orden al receptor elegido (o al de `?pc=<id>`, que tiene que ser de tu cuenta: si no, 404); también `/api/siguiente` y `/api/anterior`. Sin `usuario` (o con el tuyo) es una emisora tuya; con el de otra cuenta, la receptora pide la emisora al sitio. 404 si ese usuario o esa emisora no existen en la cadena publicada; 503 sin receptor en línea. |
+| `GET /api/cadenas` | sesión | `{cadenas: [{usuario, nombre, emisoras: [{nombre, icono, oyentes: [{usuario, nombre}]}]}]}`: las cadenas de todos, la tuya primero, con el logo (`icono` es una ruta `/api/icono/…?v=`) y quién escucha cada emisora, sin contarte a vos. |
+| `GET /api/presencia` | sesión | `{escuchando: [{usuario, nombre, sintonia: {usuario, emisora}}]}`: quién escucha qué (una vez por cuenta, sin quien pregunta). Con `ETag`/`If-None-Match`: 304 si no cambió. |
 | `GET /api/escuchar?calidad=64` | sesión | El MP3 en vivo del receptor (32, 64, 96 o 160 kbps). 503 si se terminó el tráfico del mes. |
-| `GET /api/icono/<usuario>/<emisora>?v=<versión>` | sesión | El logo publicado de una emisora. |
+| `GET /api/icono/<usuario>/<emisora>?v=<versión>` | sesión o token de la PC | El logo publicado de una emisora de cualquier cadena (la PC los baja con su token para las ajenas). |
 | `POST /api/links/pc` | sesión | `{url}` para asociar otra PC a la cuenta. |
 | `DELETE /api/pcs/<id>` | sesión | Desasocia una PC de la cuenta (se corta en el acto); si publicaba, otra de la cuenta pasa a publicar. |
 | `POST /casa/link-web` | token de la PC | `{url}` para entrar a la web. |
@@ -152,6 +154,12 @@ el splash oscuro; la reproducción sigue con la pantalla apagada y se maneja des
 El *receptor elegido* es, entre las PCs de la cuenta conectadas, la que tiene oyentes de la web; si ninguna, la que dice
 tener oyentes en su último estado (la PC lo manda cuando cambian); si no, la última que se conectó.
 Los pedidos JSON van con `Content-Type: application/json` y hasta 4 KB.
+
+**Emisoras de otras cadenas.** Las órdenes solo van a los receptores de la cuenta de la sesión: nadie le cambia la emisora a
+otra cuenta. Por el control (`/casa/control`) el sitio contesta `pedir_emisora` con el catálogo, la agenda y el desfase de
+reloj del dueño; empuja `agenda_ajena` y `emisora_quitada` solo a las PCs sintonizadas en esa emisora y reparte el
+`directorio` y la `presencia` a todas, a lo sumo una vez por segundo y solo si cambiaron (el tráfico cuenta). Los mensajes
+están en [`docs/arquitectura.md`](../docs/arquitectura.md#escuchar-por-la-red).
 
 ## Administración
 

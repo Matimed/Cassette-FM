@@ -132,6 +132,41 @@ escuchar la de desarrollo en esta PC: `cassette-dev on` (su volumen es aparte: `
 7. Mirá el uso de tráfico del mes después de un rato de escucha (`/api/estado` lo trae; la web lo va a mostrar en el
    plan 3) y comparalo con el *Bandwidth* del panel de Render.
 
+## E. Emisoras de otras cadenas (con una segunda cuenta)
+
+Para ver una emisora ajena hace falta otra cuenta con la cadena publicada. Se usa la notebook (o cualquier otra PC con
+cassette-fm) y la instancia de desarrollo de esta PC, las dos contra `https://cassette-fm-dev.onrender.com`. Antes, subí a
+Render la imagen `:dev` con el código nuevo (ver «Cuando cambie el código del sitio», arriba).
+
+1. **Registrar la segunda cuenta.** En la notebook: `cassette registrar https://cassette-fm-dev.onrender.com` (usuario y
+   nombre distintos; el código del grupo es el de `sitio-dev.env`), con alguna emisora de Spotify propia, y reiniciá su
+   servicio.
+   (Si preferís probar con esta PC como segunda cuenta, `cassette-dev registrar` con otro usuario solo sirve en una
+   instancia sin cuenta; la de desarrollo ya tiene la tuya, así que lo más simple es la notebook.)
+2. **Ver las cadenas.** En esta PC: `cassette-dev cadenas` → tu cadena primero y la de la otra cuenta después, con sus
+   emisoras (los logos se bajan solos la primera vez).
+3. **Sintonizar la de la otra cuenta.** `cassette-dev tune otra/Rock` (con el usuario y la emisora reales; `cassette-dev on` si
+   querés oírla acá). Tiene que sonar el mismo tema que en la notebook, dentro de 1–2 s. Con las dos andando, pedile un tema
+   al DJ o corré la agenda desde la notebook: en esta PC se reacomoda en menos de un segundo, sin cortar.
+4. **Ver la presencia.** Con la sesión de la notebook (`cassette web` allá, abrir el link en el navegador y copiar la cookie
+   `sesion`), desde cualquier lado:
+
+   ```fish
+   curl -s -H "Cookie: sesion=<la cookie>" https://cassette-fm-dev.onrender.com/api/presencia
+   ```
+
+   La cuenta de la notebook tiene que ver a la de esta PC escuchando su emisora (y esta no se ve a sí misma). Lo mismo con
+   `/api/cadenas`: cada emisora lista a quienes la escuchan. Con `cassette-dev status` y `cassette-dev cadenas` se ve del
+   otro lado.
+5. **Que el dueño la borre.** En la notebook, `cassette borrar "Rock"`: la radio de esta PC se apaga con el aviso «la
+   emisora ya no está en la cadena de …».
+6. **Nadie manda en la radio ajena.** Un `curl -X POST -H "Cookie: …" "…/api/sintonizar?pc=<id de la PC de la otra cuenta>"`
+   con tu sesión contesta 404 («esa PC no es de tu cuenta»).
+7. (Opcional) cortar la conexión con el sitio (sin red un momento, o pausando el servicio en Render) con una ajena sonando: sigue con lo último
+   que llegó; sintonizar otra ajena falla con «no hay conexión con el sitio central».
+
+La cookie de sesión es una credencial: no la pegues en chats ni en el historial.
+
 ## Volver atrás
 
 - Sitio de desarrollo: borrarlo en Render y el proyecto en Neon. No afecta a nada más.

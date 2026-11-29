@@ -16,10 +16,11 @@ dejar de escuchar en todos lados es apagarla, y `cassette stop` la baja del todo
 |---|---|
 | `cassette on` / `mute` / `toggle` | empezar a escuchar acá, dejar de escuchar acá o alternar (al escuchar suena lo que corresponde *ahora*; si el servicio estaba detenido, `on` lo levanta) |
 | `cassette next` / `prev` | emisora siguiente o anterior (en el orden de `estaciones.json`, con vuelta); si nadie escuchaba, te vuelve el primer oyente |
-| `cassette tune <nombre>` | sintoniza por nombre o por el comienzo (`cassette tune reg`) |
+| `cassette tune <nombre>` | sintoniza por nombre o por el comienzo (`cassette tune reg`); con `usuario/emisora` sintoniza una emisora de otra cadena (`cassette tune juan/Rock`, ver [Emisoras de otras cadenas](#emisoras-de-otras-cadenas)) |
 | `cassette vol 70` / `+5` / `-5` | volumen; en 0 dejás de escuchar acá (como un mute) y subirlo vuelve a escuchar |
 | `cassette status` | qué suena y cuántos oyentes tiene (`dormida` si nadie escucha) |
 | `cassette list` | emisoras y cantidad de temas |
+| `cassette cadenas` | tu cadena y las de los demás, con sus emisoras y quién escucha cada una (`▶` la que suena) |
 | `cassette rescan` | vuelve a leer `estaciones.json` y la música de cada emisora |
 | `cassette stop` / `start` | apaga o levanta todo (radio, Soloist, DJ y el contenedor de Ollama); `stop` libera la memoria, sobre todo la del DJ |
 | `cassette serve` | levanta el servicio a mano (sin systemd) |
@@ -187,6 +188,27 @@ acabó el tráfico del mes el audio se corta («Se terminó el audio de este mes
 
 En el dial de la web solo tienen logo las emisoras de Spotify, que son las que se publican en el sitio (con su logo, si
 tienen uno); las de carpeta aparecen igual, pero con sus iniciales en vez del logo.
+
+### Emisoras de otras cadenas
+
+Con la PC registrada, además de tu cadena ves las de las demás cuentas del sitio y podés sintonizar sus emisoras:
+
+```fish
+cassette cadenas             # tu cadena primero, después las de los demás; 🎧 marca a quien escucha cada emisora
+cassette tune juan/Rock      # la emisora «Rock» de la cadena de juan
+```
+
+`usuario/emisora` se parte en la **primera** `/` (los usuarios no tienen `/`). Una emisora tuya con una `/` en el nombre
+(«AC/DC») sigue andando con `cassette tune AC/DC`. La API local lo ofrece también como `GET /api/cadenas`,
+`GET /api/presencia` y `POST /api/sintonizar {"usuario", "estacion"}`.
+
+- Suena **la agenda de su dueño** en tu receptor, con el audio de tu Spotify y sin las voces del DJ: si el dueño pide un tema
+  o corre la agenda, te llega solo. Tu volumen y tu escucha son tuyos.
+- Si Soloist no puede cargar un tema, lo saltea solo en tu receptor y en el próximo corte te reenganchás con la agenda.
+- Un pedido que hagas en una ajena es solo para vos: no lo ve nadie más y se pierde al volver a sintonizarla.
+- Si el dueño la borra o la renombra, tu radio se apaga con un aviso. Sin conexión con el sitio, la que suena sigue y
+  sintonizar otra ajena falla con «no hay conexión con el sitio central» (tus emisoras andan igual).
+- Nadie puede cambiarte la emisora, ni vos a nadie: cada cuenta maneja solo sus propios receptores.
 
 ## Si algo falla
 
