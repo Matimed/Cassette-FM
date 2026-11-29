@@ -21,6 +21,7 @@ from cassette_fm.intervenciones import Intervencion
 _log = logging.getLogger("cassette_fm")
 
 
+DURACION_AVISO = 120  # s: cuánto dura el último aviso de falla en el estado (y en el sitio)
 VOLUMEN_MINIMO = 50   # con el volumen en 0 la radio está apagada; al encender se parte de acá
 
 
@@ -116,6 +117,9 @@ class Radio:
         # lo conecta el servicio: (+1/-1, oir_aca) rota por las emisoras de las cadenas; sin él, siguiente/anterior
         # con una ajena sintonizada rotan las propias
         self.rotar_ajena: Callable[[int, bool], None] | None = None
+        # el último aviso de falla (id, emisora, texto, cuándo) y cuántos se dejaron: viaja en `estado()` 120 s
+        self._aviso: tuple[int, str, str, float] | None = None
+        self._avisos_dejados = 0
         self._probando_otra = False       # una emisora falló y se pasó a otra: si esta también falla, ya no se prueba otra
         # el último recurso antes de apagar cuando no hay otra emisora que probar: (emisora, motivo) -> True si pidió reiniciar
         # el servicio (la radio no se apaga: se retoma al volver); False o None: se apaga
@@ -187,10 +191,12 @@ class Radio:
             sonaba = self.encendida
             suya = self._ajena[1].nombre
             self._ajena = None
+            texto = f"la emisora ya no está en la cadena de {usuario}"
             if sonaba:
                 self._apagar()
+                self._dejar_aviso(suya, texto)
         if sonaba and self._avisar is not None:
-            self._avisar(suya, f"la emisora ya no está en la cadena de {usuario}")
+            self._avisar(suya, texto)
 
     def sintonia(self) -> tuple[str | None, str] | None:
         """(None, nombre) si la emisora es propia, (usuario, nombre) si es ajena (sintonizada o recordada); None si
@@ -362,6 +368,7 @@ class Radio:
                 "fuente": self._fuente_actual() if self.encendida else None,
                 "segundo": round(segundo, 1) if segundo is not None else None,
                 "iconos": self._iconos() if self._iconos is not None else {},
+                "aviso": self._aviso_vigente(),
             } | ({"monitor_local": self._router.local_monitor_enabled, "oyentes": self.oyentes(),
                   "oyentes_red": self.oyentes_red()} if self._router is not None else {})
 
@@ -372,6 +379,21 @@ class Radio:
             if not self.encendida or pista is None:
                 return None
             return (self._ajena[1].nombre if self._ajena is not None else self._estado.estacion), pista
+
+    def _dejar_aviso(self, emisora: str, texto: str) -> None:
+        """El último aviso de falla de la radio: `estado()` lo lleva durante `DURACION_AVISO` s. Avisa el cambio."""
+        self._avisos_dejados += 1
+        self._aviso = (self._avisos_dejados, emisora, texto, self._reloj())
+        self._avisar_cambio()
+
+    def _aviso_vigente(self) -> dict | None:
+        if self._aviso is None:
+            return None
+        id_, emisora, texto, cuando = self._aviso
+        hace = self._reloj() - cuando
+        if hace >= DURACION_AVISO:
+            return None
+        return {"id": id_, "emisora": emisora, "texto": texto, "hace": round(hace)}
 
     def _avisar_cambio(self) -> None:
         for funcion in ([self.al_cambiar] if self.al_cambiar is not None else []) + list(self._interesados):
@@ -691,14 +713,18 @@ class Radio:
                     reinicia = self._pedir_ultimo_recurso(estacion, motivo)
                     if not reinicia:
                         self._apagar()
+        if alterna is not None:
+            texto = f"{motivo or 'no pudo sonar'} · se pasó a {alterna.nombre}"
+        elif reinicia:
+            texto = f"{motivo or 'no pudo sonar'} · reiniciando el servicio"
+        else:
+            texto = motivo or "no pudo sonar"
+        with self._lock:
+            self._dejar_aviso(estacion.nombre, texto)
         if self._avisar is None:
             return
-        if alterna is not None:
-            self._avisar(estacion.nombre, f"{motivo or 'no pudo sonar'} · se pasó a {alterna.nombre}")
-        elif reinicia:
-            self._avisar(estacion.nombre, f"{motivo or 'no pudo sonar'} · reiniciando el servicio")
-        elif motivo or self._ajena is not None:
-            self._avisar(estacion.nombre, motivo or "no pudo sonar")
+        if alterna is not None or reinicia or motivo or self._ajena is not None:
+            self._avisar(estacion.nombre, texto)
 
     def _pedir_ultimo_recurso(self, estacion, motivo: str | None) -> bool:
         if self.ultimo_recurso is None:

@@ -19,11 +19,12 @@ class RadioFalsa:
     def __init__(self):
         self.llamadas = []
         self.error = None
+        self.aviso = None
 
     def estado(self):
         return {"encendida": True, "estacion": "Pop Hits F.M.", "pista": "Artista - Tema", "volumen": 70,
                 "monitor_local": True, "estaciones": list(NOMBRES), "fuente": "spotify", "segundo": 12.3,
-                "oyentes": 2, "oyentes_red": 1, "iconos": self.iconos()}
+                "oyentes": 2, "oyentes_red": 1, "iconos": self.iconos(), "aviso": self.aviso}
 
     def iconos(self):
         return {"Pop Hits F.M.": str(self.logo), "Más Gasolina F.M.": str(self.sin_logo)}
@@ -115,7 +116,8 @@ def test_status_trae_solo_los_campos_publicos(servidor):
     codigo, r, datos = pedir(servidor, "GET", "/status")
     cuerpo = json.loads(datos)
     assert codigo == 200 and r.getheader("Content-Type").startswith("application/json")
-    assert set(cuerpo) == {"encendida", "estacion", "pista", "estaciones", "fuente", "segundo", "oyentes", "iconos"}
+    assert set(cuerpo) == {"encendida", "estacion", "pista", "estaciones", "fuente", "segundo", "oyentes", "iconos",
+                            "aviso"}
     assert cuerpo["oyentes"] == 2
     assert list(cuerpo["iconos"]) == ["Pop Hits F.M."] and cuerpo["estaciones"] == NOMBRES
     assert b"volumen" not in datos and b"monitor_local" not in datos and b"/home/usuario" not in datos
@@ -125,7 +127,13 @@ def test_status_trae_solo_los_campos_publicos(servidor):
 def test_estado_publico_no_inventa_campos():
     assert estado_publico({"volumen": 1, "monitor_local": True}) == {
         "encendida": None, "estacion": None, "pista": None, "estaciones": [], "fuente": None, "segundo": None,
-        "oyentes": None, "iconos": {}}
+        "oyentes": None, "iconos": {}, "aviso": None}
+
+
+def test_status_lleva_el_aviso(servidor):
+    aviso = {"id": 3, "emisora": "Pop Hits F.M.", "texto": "no suena · se pasó a Más Gasolina F.M.", "hace": 5}
+    servidor.radio.aviso = aviso
+    assert json.loads(pedir(servidor, "GET", "/status")[2])["aviso"] == aviso
 
 
 def test_station_sintoniza_sin_oir_aca_y_devuelve_el_estado_publico(servidor):

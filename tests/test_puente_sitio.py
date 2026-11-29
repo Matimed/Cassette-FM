@@ -207,8 +207,13 @@ def test_estado_sin_volumen_ni_rutas(relay, armar, tmp_path):
 def test_mensaje_estado_tiene_los_campos_del_status_de_la_lan_con_oyentes():
     m = mensaje_estado(RadioFalsa().estado() | {"oyentes": 2, "oyentes_red": 1}, 7)
     assert set(m) == {"tipo", "seq", "encendida", "estacion", "pista", "estaciones", "fuente", "segundo", "oyentes",
-                      "iconos", "sintonia", "desfase_reloj"}
+                      "iconos", "sintonia", "desfase_reloj", "aviso"}
     assert m["seq"] == 7 and m["oyentes"] == 2
+
+
+def test_mensaje_estado_lleva_el_aviso():
+    aviso = {"id": 1, "emisora": "A", "texto": "no suena", "hace": 0}
+    assert mensaje_estado(RadioFalsa().estado() | {"aviso": aviso}, 1)["aviso"] == aviso
 
 
 def test_estado_lleva_los_oyentes(relay, armar):

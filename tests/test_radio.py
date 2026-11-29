@@ -196,7 +196,7 @@ def test_estado_dict():
     radio, rep, _, _ = crear(estado=Estado(estacion="A", volumen=60))
     assert radio.estado() == {"encendida": False, "estacion": "A", "pista": None,
                               "volumen": 60, "estaciones": ["A", "B", "Regueton 2000"],
-                              "segundo": None, "fuente": None, "iconos": {}, "usuario": None}
+                              "segundo": None, "fuente": None, "iconos": {}, "usuario": None, "aviso": None}
     radio.encender()
     rep.pista_actual = est("A").pistas[0]
     assert radio.estado()["pista"] == "tema de A"
@@ -1602,3 +1602,89 @@ def test_republicada_no_hace_nada_con_una_ajena_apagada_o_de_carpeta(tmp_path):
     radio.sintonizar_ajena("juan", est("Rock", "spotify"))
     radio.republicada()                                    # ajena
     assert rep.marcadas == []
+
+
+def test_falla_se_pasa_a_otra_deja_un_aviso_en_el_estado():
+    avisos = []
+    radio, rep, _, _ = crear(avisar=lambda e, t: avisos.append((e, t)))
+    radio.encender()
+    rep.al_fallar(est("A"), "no suena")
+    aviso = radio.estado()["aviso"]
+    assert (aviso["emisora"], aviso["texto"]) == ("A", "no suena · se pasó a B")
+    assert ("A", aviso["texto"]) in avisos
+
+
+def test_falla_que_reinicia_el_servicio_deja_un_aviso_en_el_estado():
+    avisos = []
+    radio, rep, _, _ = crear(nombres=("A",), avisar=lambda e, t: avisos.append((e, t)))
+    radio.ultimo_recurso = lambda e, m: True
+    radio.encender()
+    rep.al_fallar(est("A"), "no suena")
+    aviso = radio.estado()["aviso"]
+    assert (aviso["emisora"], aviso["texto"]) == ("A", "no suena · reiniciando el servicio")
+    assert ("A", aviso["texto"]) in avisos
+
+
+def test_falla_sin_mas_opciones_deja_un_aviso_en_el_estado():
+    avisos = []
+    radio, rep, _, _ = crear(nombres=("A",), avisar=lambda e, t: avisos.append((e, t)))
+    radio.encender()
+    rep.al_fallar(est("A"), "no suena")
+    aviso = radio.estado()["aviso"]
+    assert (aviso["emisora"], aviso["texto"]) == ("A", "no suena")
+    assert ("A", "no suena") in avisos
+
+
+def test_quitar_una_ajena_que_sonaba_deja_un_aviso_en_el_estado():
+    avisos = []
+    radio, rep, _, _ = crear(avisar=lambda e, t: avisos.append((e, t)))
+    radio.sintonizar_ajena("juan", est("Rock", "spotify"))
+    radio.quitar_ajena("juan", "Rock")
+    aviso = radio.estado()["aviso"]
+    assert (aviso["emisora"], aviso["texto"]) == ("Rock", "la emisora ya no está en la cadena de juan")
+    assert ("Rock", aviso["texto"]) in avisos
+
+
+def test_falla_deja_aviso_aunque_no_haya_notificacion_de_escritorio():
+    radio, rep, _, _ = crear(nombres=("A",))
+    radio.encender()
+    rep.al_fallar(est("A"), "no suena")
+    assert radio.estado()["aviso"]["texto"] == "no suena"
+
+
+def test_el_aviso_de_tema_nuevo_no_deja_aviso():
+    radio, rep, _, _ = crear()
+    radio.sintonizar("A")
+    rep.al_cambiar_pista(est("A").pistas[0], est("A"))
+    assert radio.estado()["aviso"] is None
+
+
+def test_aviso_vence_a_los_120_s():
+    t = [1000.0]
+    radio, rep, _, _ = crear(nombres=("A",), reloj=lambda: t[0])
+    radio.encender()
+    rep.al_fallar(est("A"), "no suena")
+    t[0] = 1119.0
+    assert radio.estado()["aviso"]["hace"] == 119
+    t[0] = 1120.0
+    assert radio.estado()["aviso"] is None
+
+
+def test_dos_fallas_seguidas_dan_ids_distintos_y_consultar_no_cambia_el_id():
+    radio, rep, _, _ = crear(nombres=("A",), reloj=lambda: 1000.0)
+    radio.encender()
+    rep.al_fallar(est("A"), "uno")
+    primero = radio.estado()["aviso"]["id"]
+    assert radio.estado()["aviso"]["id"] == primero
+    radio.encender()
+    rep.al_fallar(est("A"), "dos")
+    assert radio.estado()["aviso"]["id"] != primero
+
+
+def test_dejar_un_aviso_dispara_el_aviso_de_cambio():
+    radio, rep, _, _ = crear(nombres=("A",))
+    vistos = []
+    radio.escuchar_cambios(lambda: vistos.append(radio.estado()["aviso"]))
+    radio.encender()
+    rep.al_fallar(est("A"), "no suena")
+    assert vistos[-1] is not None and vistos[-1]["texto"] == "no suena"
