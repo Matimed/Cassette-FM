@@ -13,16 +13,27 @@ from collections.abc import Callable
 from pathlib import Path
 
 from cassette_fm.biblioteca import Estacion, Pedido, Pista
+from cassette_fm.reproductores import SpotifyNoConfigurado
 
 _log = logging.getLogger("cassette_fm")
+_MAX_CATALOGOS = 4        # catálogos de ajenas que se recuerdan (la sintonizada y alguna recién dejada)
 
 SIN_SITIO = "no hay conexión con el sitio central"
+NO_EXISTE = "esa emisora no existe"      # lo que contesta el sitio por una emisora que no está en la cadena
+SIN_SPOTIFY = "para escuchar emisoras de otras cadenas hace falta Spotify"
 
 
 class SinSitio(Exception):
     """No hay conexión con el sitio central (o no contestó a tiempo)."""
 
     def __init__(self, mensaje: str = SIN_SITIO):
+        super().__init__(mensaje)
+
+
+class SinSpotify(Exception):
+    """Escuchar una emisora de otra cadena necesita Spotify y esta PC no lo tiene configurado."""
+
+    def __init__(self, mensaje: str = SIN_SPOTIFY):
         super().__init__(mensaje)
 
 
@@ -84,8 +95,9 @@ class Ajenas:
         self._lock = threading.Lock()
         self._directorio: list[dict] | None = None
         self._presencia: list[dict] | None = None
-        # el catálogo de la ajena sintonizada: la agenda que el sitio empuja no lo trae
-        self._catalogo: tuple[tuple[str, str], dict] | None = None
+        # los catálogos de las ajenas sintonizadas (por (usuario, emisora), los últimos pocos): la agenda que el sitio
+        # empuja no lo trae. Por clave: el aviso de una emisora que ya no suena no pisa el de la que se sintoniza.
+        self._catalogos: dict[tuple[str, str], dict] = {}
 
     def bajar_icono(self, usuario: str, nombre: str, version: str) -> tuple[str, bytes] | None:
         """El logo de una emisora de otra cadena, del sitio (`(tipo, bytes)`), o None."""
@@ -100,6 +112,19 @@ class Ajenas:
     def presencia(self) -> list[dict] | None:
         with self._lock:
             return self._presencia
+
+    def sin_control(self) -> None:
+        """Se cortó el control con el sitio: la presencia que quedó ya no vale (sin conexión no llegan los cambios y
+        figuraría gente escuchando para siempre). El directorio se conserva: `rotar` lo usa."""
+        with self._lock:
+            self._presencia = None
+
+    def _guardar_catalogo(self, usuario: str, nombre: str, catalogo: dict) -> None:
+        with self._lock:
+            self._catalogos.pop((usuario, nombre), None)
+            self._catalogos[(usuario, nombre)] = catalogo
+            while len(self._catalogos) > _MAX_CATALOGOS:
+                del self._catalogos[next(iter(self._catalogos))]
 
     def al_mensaje(self, mensaje: dict) -> None:
         tipo = mensaje.get("tipo")
@@ -119,7 +144,7 @@ class Ajenas:
                 return
             if tipo == "emisora_quitada":
                 with self._lock:
-                    self._catalogo = None
+                    self._catalogos.pop((usuario, nombre), None)
                 self._radio.quitar_ajena(usuario, nombre)
             else:
                 self._actualizar(tipo, usuario, nombre, mensaje)
@@ -129,8 +154,7 @@ class Ajenas:
             catalogo = mensaje.get("catalogo")
         else:
             with self._lock:
-                guardado = self._catalogo
-            catalogo = guardado[1] if guardado is not None and guardado[0] == (usuario, nombre) else None
+                catalogo = self._catalogos.get((usuario, nombre))
             if catalogo is None:
                 return
         try:
@@ -138,33 +162,67 @@ class Ajenas:
         except (ValueError, KeyError, TypeError) as e:
             _log.warning("el sitio mandó una emisora de %s que no se entiende (%s); se ignora", usuario, e)
             return
-        with self._lock:
-            self._catalogo = ((usuario, nombre), catalogo)
+        self._guardar_catalogo(usuario, nombre, catalogo)
         self._radio.actualizar_ajena(usuario, estacion)
 
     # --- sintonizar ---
 
-    def sintonizar(self, usuario: str | None, nombre: str, oir_aca: bool = True) -> None:
+    def sintonizar(self, usuario: str | None, nombre: str, oir_aca: bool = True, timeout: float | None = None) -> None:
         """Una emisora propia (con `usuario` None, o el de esta cuenta y que esta PC la tenga) va directo a la radio; las
-        demás se piden al sitio. `SinSitio` si no hay conexión (la radio no cambia)."""
+        demás se piden al sitio (esperando su respuesta `timeout` segundos, o lo de siempre). `SinSitio` si no hay
+        conexión (la radio no cambia); `SinSpotify` si esta PC no tiene Spotify."""
         if usuario is None or (usuario == self._propio() and nombre in [e.nombre for e in self._radio.estaciones()]):
             self._radio.sintonizar(nombre, oir_aca)
             return
-        respuesta = self._pedir(usuario, nombre)
+        respuesta = self._pedir(usuario, nombre) if timeout is None else self._pedir(usuario, nombre, timeout=timeout)
         if not respuesta.get("ok"):
             error = respuesta.get("error")
-            raise EmisoraAjenaInexistente(error if isinstance(error, str) and error else "esa emisora no existe")
-        catalogo = respuesta.get("catalogo")
+            raise EmisoraAjenaInexistente(error if isinstance(error, str) and error else NO_EXISTE)
+        estacion, ajuste = self._de_la_respuesta(usuario, nombre, respuesta)
+        self._guardar_catalogo(usuario, nombre, respuesta["catalogo"])
         try:
-            estacion = estacion_de(nombre, catalogo, respuesta.get("agenda"))
+            self._radio.sintonizar_ajena(usuario, estacion, ajuste_reloj=ajuste, oir_aca=oir_aca)
+        except SpotifyNoConfigurado:
+            raise SinSpotify() from None
+
+    def _de_la_respuesta(self, usuario: str, nombre: str, respuesta: dict) -> tuple[Estacion, float]:
+        """La emisora y el ajuste del reloj (para sonar según la hora del dueño: el desfase de esta PC menos el suyo) de
+        una respuesta `emisora` con `ok`."""
+        try:
+            estacion = estacion_de(nombre, respuesta.get("catalogo"), respuesta.get("agenda"))
             dueno = respuesta.get("desfase_dueno")
             ajuste = _numero(self._desfase() or 0.0) - (_numero(dueno) if dueno is not None else 0.0)
         except (ValueError, KeyError, TypeError) as e:
             _log.warning("el sitio mandó la emisora %r de %s y no se entiende (%s)", nombre, usuario, e)
             raise EmisoraAjenaInexistente("esa emisora no tiene temas que se puedan escuchar") from None
-        with self._lock:
-            self._catalogo = ((usuario, nombre), catalogo)
-        self._radio.sintonizar_ajena(usuario, estacion, ajuste_reloj=ajuste, oir_aca=oir_aca)
+        return estacion, ajuste
+
+    def resincronizar(self) -> None:
+        """Tras reconectar con el sitio: si suena una emisora de otra cadena, se la vuelve a pedir (una vez) por lo que
+        cambió mientras no había control. Con la respuesta se actualizan la agenda, el catálogo y el ajuste del reloj; si
+        la emisora ya no existe se quita (la radio se apaga con su aviso); cualquier otro fallo no hace nada."""
+        actual = self._radio.sintonia()
+        if actual is None or actual[0] is None:
+            return
+        usuario, nombre = actual
+        try:
+            respuesta = self._pedir(usuario, nombre)
+        except SinSitio:
+            return
+        if not respuesta.get("ok"):
+            if respuesta.get("error") == NO_EXISTE:
+                with self._lock:
+                    self._catalogos.pop((usuario, nombre), None)
+                self._radio.quitar_ajena(usuario, nombre)
+            return
+        try:
+            estacion, ajuste = self._de_la_respuesta(usuario, nombre, respuesta)
+        except EmisoraAjenaInexistente:
+            return
+        if self._radio.sintonia() != (usuario, nombre):          # cambió de emisora mientras se esperaba
+            return
+        self._guardar_catalogo(usuario, nombre, respuesta["catalogo"])
+        self._radio.actualizar_ajena(usuario, estacion, ajuste_reloj=ajuste)
 
     def rotar(self, paso: int, oir_aca: bool) -> None:
         """La emisora siguiente (paso +1) o anterior (-1) de la cadena de la ajena sintonizada, dando la vuelta."""

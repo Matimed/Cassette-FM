@@ -205,9 +205,10 @@ cassette tune juan/Rock      # la emisora «Rock» de la cadena de juan
 - Suena **la agenda de su dueño** en tu receptor, con el audio de tu Spotify y sin las voces del DJ: si el dueño pide un tema
   o corre la agenda, te llega solo. Tu volumen y tu escucha son tuyos.
 - Si Soloist no puede cargar un tema, lo saltea solo en tu receptor y en el próximo corte te reenganchás con la agenda.
-- Un pedido que hagas en una ajena es solo para vos: no lo ve nadie más y se pierde al volver a sintonizarla.
+- Un pedido que hagas en una ajena es solo para vos: no lo ve nadie más y se pierde al volver a sintonizarla o cuando el dueño cambia su agenda.
 - Si el dueño la borra o la renombra, tu radio se apaga con un aviso. Sin conexión con el sitio, la que suena sigue y
-  sintonizar otra ajena falla con «no hay conexión con el sitio central» (tus emisoras andan igual).
+  sintonizar otra ajena falla con «no hay conexión con el sitio central» (tus emisoras andan igual); al volver la conexión
+  se pone al día sola. Para escuchar una ajena hace falta Spotify configurado.
 - Nadie puede cambiarte la emisora, ni vos a nadie: cada cuenta maneja solo sus propios receptores.
 
 ## Si algo falla

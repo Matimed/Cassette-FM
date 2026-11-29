@@ -26,7 +26,7 @@ from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidSta
 from websockets.sync.client import connect
 
 from cassette_fm import publicacion
-from cassette_fm.ajenas import SIN_SITIO, EmisoraAjenaInexistente, SinSitio
+from cassette_fm.ajenas import SIN_SITIO, EmisoraAjenaInexistente, SinSitio, SinSpotify
 from cassette_fm.config import ConfigDJ
 from cassette_fm.cuenta import _abrir as _abrir_sin_redireccion, url_puente
 from cassette_fm.lan_server import TIPOS_IMAGEN, estado_publico, version_logo
@@ -40,6 +40,9 @@ _log_ws.setLevel(logging.INFO)
 
 PROTOCOLO = 2
 CALIDADES = (32, 64, 96, 160)
+# lo que se espera la respuesta a un `pedir_emisora` de una orden `sintonizar` del sitio: menos que los 10 s que el sitio
+# espera el resultado de la orden, así el error llega como error y no como "no respondió"
+_ESPERA_PEDIDO_ORDEN = 7.0
 _MAX_LOGO = 4 * 1024 * 1024    # lo más grande que se baja de un logo ajeno
 MAX_MENSAJE = 16 * 1024 * 1024  # lo más grande que el sitio acepta por el control
 RECHAZADO = "el sitio no reconoce esta PC: registrala con `cassette registrar`"
@@ -283,6 +286,7 @@ class PuenteSitio:
                     self._control_caido_desde = self._reloj()
                     for evento, _ in self._esperas.values():       # los pedidos en curso no esperan una respuesta que no viene
                         evento.set()
+                self._sin_control()
                 ws.close()
             if self._parar.is_set():
                 break
@@ -292,6 +296,14 @@ class PuenteSitio:
                 self._espera.reiniciar()
             if not self._despertar.is_set():
                 self._esperar(self._espera.siguiente())
+
+    def _sin_control(self) -> None:
+        ajenas = self.ajenas
+        if ajenas is not None:
+            try:
+                ajenas.sin_control()
+            except Exception:
+                _log.exception("puente al sitio: error al avisar que se cortó el control")
 
     def _esperar(self, segundos: float) -> None:
         self._despertar.wait(segundos)
@@ -315,6 +327,8 @@ class PuenteSitio:
             self._saludo(bienvenida, antes, llegada)
             with self._lock:
                 self._ws_sesion = ws
+            if self.ajenas is not None:           # lo que cambió con el control caído (agenda, emisora quitada)
+                self._ordenes.put((ws, {"tipo": "resincronizar"}))
             self._cambio.clear()
             self._revisar.clear()
             self._publicar(ws)                   # antes del estado: el sitio pide los logos de lo que ya tiene
@@ -701,11 +715,15 @@ class PuenteSitio:
                     propio = self._usuario
                 # la de otra cadena, o de la propia cuenta pero que esta PC no tiene (no publica): se pide al sitio
                 if self.ajenas is not None and isinstance(usuario, str) and (usuario != propio or nombre not in propias):
-                    self.ajenas.sintonizar(usuario, nombre, oir_aca=False)
+                    self.ajenas.sintonizar(usuario, nombre, oir_aca=False, timeout=_ESPERA_PEDIDO_ORDEN)
                     return {"ok": True}
                 if nombre not in propias or (isinstance(usuario, str) and usuario != propio):   # sin `ajenas`: de otro, no
                     return {"ok": False, "error": "esa emisora no existe"}
                 self._radio.sintonizar(nombre, oir_aca=False)
+            elif tipo == "resincronizar":
+                if self.ajenas is not None:
+                    self.ajenas.resincronizar()
+                return None
             elif tipo == "siguiente":
                 self._radio.siguiente(oir_aca=False)
             elif tipo == "anterior":
@@ -718,6 +736,8 @@ class PuenteSitio:
             return {"ok": False, "error": str(e) or "esa emisora no existe"}      # el texto del sitio, si lo trae
         except SinSitio:
             return {"ok": False, "error": SIN_SITIO}
+        except SinSpotify as e:
+            return {"ok": False, "error": str(e)}
         except Exception:
             _log.exception("puente al sitio: error al ejecutar %r", tipo)
             return {"ok": False, "error": "error interno"}

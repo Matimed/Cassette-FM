@@ -21,6 +21,7 @@ class ReproductorFalso:
         self.compartidas = []        # (emisora, compartida, ajuste_reloj) de cada sintonía
         self.enviadas = []           # la emisora tal como se mandó a sintonizar
         self.reacomodadas = []
+        self.ajustes_reacomodados = []
         self.marcadas = []           # marcar_compartida: la emisora (o None) de cada llamada
         self.durante_sintonizar = None   # algo que pasa mientras el reproductor arranca (un evento de la emisora nueva)
 
@@ -31,8 +32,9 @@ class ReproductorFalso:
         self.compartidas.append((estacion.nombre, compartida, ajuste_reloj))
         self.enviadas.append(estacion)
 
-    def reacomodar(self, estacion):
+    def reacomodar(self, estacion, ajuste_reloj=None):
         self.reacomodadas.append(estacion)
+        self.ajustes_reacomodados.append(ajuste_reloj)
 
     def marcar_compartida(self, estacion):
         self.marcadas.append(estacion.nombre if estacion else None)
@@ -1408,6 +1410,31 @@ def test_actualizar_ajena_reacomoda_si_suena(tmp_path):
     pedido_vencido = _pedido_de(PEDIDO, EPOCA + 10 - 165)
     radio.actualizar_ajena("juan", replace(nueva, pedidos=(pedido_vencido,)))
     assert rep.reacomodadas[-1].pedidos == () and rep.reacomodadas[-1].corrimiento == 12.0 + PEDIDO.duracion
+
+
+def test_actualizar_ajena_con_ajuste_nuevo_lo_toma(tmp_path):
+    radio, rep, *_ = crear_con_ajenas(tmp_path)
+    radio.sintonizar_ajena("juan", est("Rock", "spotify"), ajuste_reloj=30.0)
+    pedido = _pedido_de(PEDIDO, EPOCA + 10 - 100)          # con ajuste 30 no terminó (termina +50); con 80 sí
+    radio.actualizar_ajena("juan", replace(est("Rock", "spotify"), pedidos=(pedido,)), ajuste_reloj=80.0)
+    assert rep.ajustes_reacomodados == [80.0] and rep.reacomodadas[-1].pedidos == ()
+    radio.actualizar_ajena("juan", est("Rock", "spotify"))          # sin ajuste nuevo: conserva el de ahora (80)
+    assert rep.ajustes_reacomodados == [80.0, None]
+    assert radio._ajena[2] == 80.0
+
+
+def test_evento_tardio_de_mi_rock_no_toca_la_copia_de_el_rock_de_juan(tmp_path):
+    radio, rep, loc, plan, guardados, estado = crear_con_ajenas(tmp_path, fuentes={"Rock": "spotify"})
+    radio.sintonizar("Rock")
+    propia = _estacion(radio, "Rock")
+    radio.sintonizar_ajena("juan", est("Rock", "spotify"), ajuste_reloj=5.0)     # mismo nombre y mismos temas, otro objeto
+    pedido = _pedido_de(PEDIDO, EPOCA + 20)
+    rep.al_cambiar_agenda(replace(propia, pedidos=(pedido,), corrimiento=9.0), pedido)   # el evento de "mi Rock", tardío
+    assert radio._ajena[1].pedidos == () and radio._ajena[1].corrimiento == 0.0
+    assert estado.agendas == {} and plan.agendas == []
+    ajena = rep.enviadas[-1]                                                  # el de la ajena misma sí se aplica
+    rep.al_cambiar_agenda(replace(ajena, pedidos=(pedido,)), pedido)
+    assert radio._ajena[1].pedidos == (pedido,)
 
 
 def test_actualizar_otra_ajena_no_hace_nada(tmp_path):

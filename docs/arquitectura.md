@@ -271,11 +271,15 @@ sistema de claves).
     cortar el tema. **Sin DJ ni planificador**: el DJ solo trabaja las emisoras propias. Si Soloist no logra cargar un
     tema, el **salteo es local y transitorio** (no corre la agenda compartida) y en el próximo corte de la agenda el
     receptor se reengancha con ella; lo mismo vale para las propias *publicadas*. Un pedido en una ajena corre solo en tu
-    receptor: no se publica, no se guarda en `Estado` y se pierde al volver a sintonizarla.
+    receptor: no se publica, no se guarda en `Estado` y se pierde al volver a sintonizarla y con cualquier cambio de agenda
+    del dueño (la agenda que llega la reemplaza entera).
   - **Casos borde.** Si el dueño borra o renombra la emisora, la radio de quien la escucha se apaga con un aviso («la
     emisora … ya no está en la cadena de …»). Con el dueño desconectado se sigue sintonizando con lo último publicado (los
     pedidos vencidos se pliegan solos). Si se corta la conexión con el sitio, la ajena sigue con lo último que llegó;
-    sintonizar otra falla en el acto («no hay conexión con el sitio central») y las propias andan igual.
+    sintonizar otra falla en el acto («no hay conexión con el sitio central») y las propias andan igual. Al reconectar,
+    la PC vuelve a pedir (una vez) la emisora ajena que suena y se pone al día con lo que cambió mientras estuvo afuera
+    (agenda, catálogo, desfases de reloj, o apagarse con el aviso si el dueño la borró); la presencia que había se
+    descarta al perder el control. Sin Spotify configurado, sintonizar una ajena falla con un 409 claro.
   - **Presencia.** «Escuchando» es estar sintonizado en una emisora *publicada* con al menos un oyente (del receptor o de la
     web). Una cuenta figura una vez y nunca te mostrás a vos mismo. **Nadie cambia la emisora de otro**: el sitio solo manda
     órdenes a los receptores de la cuenta de la sesión (con `?pc=` de otra cuenta, 404).

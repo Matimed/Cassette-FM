@@ -16,7 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from cassette_fm import vista_cadenas
-from cassette_fm.ajenas import SIN_SITIO, EmisoraAjenaInexistente, SinSitio
+from cassette_fm.ajenas import SIN_SITIO, EmisoraAjenaInexistente, SinSitio, SinSpotify
 from cassette_fm.lan_stream import CodificadorNoDisponible, SinCapacidad
 from cassette_fm.radio import SinEstaciones
 
@@ -206,6 +206,8 @@ def crear_servidor_lan(radio, difusor, token, host: str, puerto: int, ajenas=Non
                     ajenas.sintonizar(usuario, nombre, oir_aca=False)
             except SinSitio:
                 return self._error(503, SIN_SITIO)
+            except SinSpotify as e:
+                return self._error(409, str(e))
             except EmisoraAjenaInexistente as e:
                 return self._error(404, str(e))
             except SinEstaciones:

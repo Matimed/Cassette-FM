@@ -15,7 +15,7 @@ from websockets.sync.server import serve
 
 from cassette_fm.biblioteca import Estacion
 from cassette_fm.config import ConfigDJ
-from cassette_fm.ajenas import EmisoraAjenaInexistente, SinSitio
+from cassette_fm.ajenas import Ajenas, EmisoraAjenaInexistente, SinSitio, SinSpotify
 from cassette_fm.puente_sitio import CALIDADES, PROTOCOLO, Espera, PuenteSitio, mensaje_estado
 from cassette_fm.radio import SinEstaciones
 
@@ -1055,10 +1055,17 @@ class AjenasFalsas:
     def __init__(self, falla=None):
         self.sintonizadas, self.mensajes, self.falla = [], [], falla
 
-    def sintonizar(self, usuario, nombre, oir_aca=True):
+    def sintonizar(self, usuario, nombre, oir_aca=True, timeout=None):
         if self.falla:
             raise self.falla
         self.sintonizadas.append((usuario, nombre, oir_aca))
+        self.timeouts = getattr(self, "timeouts", []) + [timeout]
+
+    def resincronizar(self):
+        self.resincronizadas = getattr(self, "resincronizadas", 0) + 1
+
+    def sin_control(self):
+        self.sin_controles = getattr(self, "sin_controles", 0) + 1
 
 
 def test_orden_sintonizar_ajena(relay, armar):
@@ -1298,3 +1305,110 @@ def test_empuje_mas_viejo_que_la_respuesta_no_se_aplica(relay, armar):
     hilo.join(3)
     assert recibidos.get(timeout=3) == otra and recibidos.get(timeout=3) == nueva
     assert recibidos.empty()
+
+
+# --- final del plan 2: reconexión, timeouts, presencia y Spotify ---
+
+def test_orden_sintonizar_del_sitio_espera_menos_que_el_sitio(relay, armar):
+    p = armar()
+    p.ajenas = AjenasFalsas()
+    c = relay.control()
+    relay.mandar(c, {"tipo": "sintonizar", "id": "o1", "usuario": "juan", "estacion": "Rock"})
+    relay.recibir_tipo(c, "resultado")
+    assert p.ajenas.timeouts == [7.0]                  # el sitio espera 10 s la respuesta a una orden
+
+
+def test_orden_sintonizar_sin_spotify_responde_con_un_error_claro(relay, armar):
+    p = armar()
+    p.ajenas = AjenasFalsas(SinSpotify())
+    c = relay.control()
+    relay.mandar(c, {"tipo": "sintonizar", "id": "o1", "usuario": "juan", "estacion": "Rock"})
+    assert relay.recibir_tipo(c, "resultado") == {"tipo": "resultado", "id": "o1", "ok": False,
+                                                  "error": "para escuchar emisoras de otras cadenas hace falta Spotify"}
+
+
+def _puente_con_ajenas(relay, radio, ajenas=None, **kw):
+    """Un puente con sus `ajenas` ya conectadas antes de iniciar (nada se pierde al conectar)."""
+    p = PuenteSitio(radio, None, relay.sitio, lambda: CLAVE, False, lambda n: ConfigDJ(), espera=EsperaCorta(), **kw)
+    p.ajenas = ajenas if ajenas is not None else Ajenas(radio, p.pedir_emisora, lambda: "ana", lambda: p.desfase_reloj)
+    p.al_mensaje = getattr(p.ajenas, "al_mensaje", None)
+    p.iniciar()
+    return p
+
+
+class RadioConAjena(RadioFalsa):
+    """Con una emisora de Juan sintonizada: anota lo que la radio recibe del sitio."""
+
+    def __init__(self, sintonia=("juan", "Rock")):
+        super().__init__()
+        self._sintonia, self.llamadas = sintonia, []
+
+    def sintonia(self):
+        return self._sintonia
+
+    def actualizar_ajena(self, usuario, estacion, ajuste_reloj=None):
+        self.llamadas.append(("actualizar_ajena", usuario, estacion, ajuste_reloj))
+
+    def quitar_ajena(self, usuario, nombre):
+        self.llamadas.append(("quitar_ajena", usuario, nombre))
+
+
+def _tema(uri="spotify:track:" + "a" * 22):
+    return {"uri": uri, "duracion": 200.0, "titulo": "T"}
+
+
+def test_al_reconectar_con_una_ajena_sonando_se_vuelve_a_pedir_y_se_aplica_la_agenda_nueva(relay):
+    relay.bienvenida["hora"] = time.time() + 10.0
+    radio = RadioConAjena()
+    p = _puente_con_ajenas(relay, radio)
+    try:
+        c = relay.control()
+        pedido = relay.recibir_tipo(c, "pedir_emisora")
+        assert (pedido["usuario"], pedido["emisora"]) == ("juan", "Rock")
+        relay.mandar(c, {"tipo": "emisora", "id": pedido["id"], "ok": True, "usuario": "juan", "emisora": "Rock",
+                         "catalogo": {"dj": {}, "temas": [_tema()]},
+                         "agenda": {"version": "v9", "corrimiento": 42.0, "pedidos": []}, "desfase_dueno": 1.0})
+        assert esperar(lambda: radio.llamadas)
+        (nombre, usuario, estacion, ajuste), = radio.llamadas
+        assert (nombre, usuario, estacion.corrimiento) == ("actualizar_ajena", "juan", 42.0)
+        assert 8.0 < ajuste < 10.0                                   # desfase propio (~10) − el del dueño (1)
+        with pytest.raises(AssertionError):
+            relay.recibir_tipo(c, "pedir_emisora", timeout=0.3)      # un solo pedido por reconexión
+    finally:
+        p.cerrar()
+
+
+def test_al_reconectar_con_la_emisora_borrada_la_radio_se_apaga(relay):
+    radio = RadioConAjena()
+    p = _puente_con_ajenas(relay, radio)
+    try:
+        c = relay.control()
+        pedido = relay.recibir_tipo(c, "pedir_emisora")
+        relay.mandar(c, {"tipo": "emisora", "id": pedido["id"], "ok": False, "error": "esa emisora no existe"})
+        assert esperar(lambda: radio.llamadas == [("quitar_ajena", "juan", "Rock")])
+    finally:
+        p.cerrar()
+
+
+def test_al_reconectar_con_una_propia_sonando_no_pide_nada(relay):
+    radio = RadioConAjena(sintonia=(None, "A"))
+    p = _puente_con_ajenas(relay, radio)
+    try:
+        c = relay.control()
+        relay.recibir_tipo(c, "estado")
+        with pytest.raises(AssertionError):
+            relay.recibir_tipo(c, "pedir_emisora", timeout=0.4)
+    finally:
+        p.cerrar()
+
+
+def test_al_cortarse_el_control_se_limpia_la_presencia_de_ajenas(relay):
+    ajenas = AjenasFalsas()
+    p = _puente_con_ajenas(relay, RadioFalsa(), ajenas)
+    try:
+        c = relay.control()
+        relay.recibir_tipo(c, "estado")
+        c.ws.close()
+        assert esperar(lambda: getattr(ajenas, "sin_controles", 0) >= 1)
+    finally:
+        p.cerrar()

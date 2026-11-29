@@ -442,6 +442,16 @@ def test_api_sintonizar_sin_sitio_503(servidor_con_cadenas, servidor):
         (503, {"error": "no hay conexión con el sitio central"})
 
 
+def test_api_sintonizar_y_siguiente_sin_spotify_409(servidor_con_cadenas, servidor):
+    from cassette_fm.ajenas import SinSpotify
+    msg = "para escuchar emisoras de otras cadenas hace falta Spotify"
+    srv = servidor_con_cadenas
+    srv.ajenas.error = SinSpotify()
+    assert pedir(srv, "POST", "/api/sintonizar", {"usuario": "juan", "estacion": "Rock"}) == (409, {"error": msg})
+    servidor.radio.error = SinSpotify()
+    assert pedir(servidor, "POST", "/siguiente") == (409, {"error": msg})
+
+
 def test_api_siguiente_sin_sitio_503(servidor):
     from cassette_fm.ajenas import SinSitio, EmisoraAjenaInexistente
     servidor.radio.error = SinSitio()

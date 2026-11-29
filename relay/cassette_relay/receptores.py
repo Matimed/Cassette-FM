@@ -91,6 +91,10 @@ def _texto(valor: object, maximo: int) -> bool:
     return isinstance(valor, str) and 1 <= len(valor) <= maximo
 
 
+def _version(valor: object) -> str | None:
+    return valor if isinstance(valor, str) else None
+
+
 def _desfase(valor: object) -> float | None:
     """El desfase de reloj de la PC si es un número creíble (finito y de menos de un día); si no, None."""
     if isinstance(valor, bool) or not isinstance(valor, (int, float)):
@@ -139,7 +143,8 @@ class Receptor:
                  reloj: Callable[[], float] = time.monotonic):
         self.pc = pc
         self.estado: dict | None = None
-        self.servida: tuple[tuple[str, str], dict] | None = None   # `((usuario, emisora), catálogo)` de la última ajena que pidió
+        # `((usuario, emisora), catálogo, versión de la agenda)` de la última ajena que pidió (o que se le avisó)
+        self.servida: tuple[tuple[str, str], dict, str | None] | None = None
         self.conectado_desde = 0.0                   # cuándo abrió el control vigente (con `reloj`)
         self.desconectado_desde: float | None = None  # cuándo se cortó su último control (con `reloj`)
         self.oyentes = Oyentes(self._mandar_demanda, gracia=ajustes.gracia, cola_segundos=ajustes.cola_segundos,
@@ -384,7 +389,7 @@ class Receptor:
         if respuesta is None:
             conexion.mandar({"tipo": "emisora", "id": ident, "ok": False, "error": "esa emisora no existe"})
             return
-        self.servida = ((usuario, emisora), respuesta["catalogo"])
+        self.servida = ((usuario, emisora), respuesta["catalogo"], _version((respuesta.get("agenda") or {}).get("version")))
         conexion.mandar({"tipo": "emisora", "id": ident, **{k: v for k, v in respuesta.items() if k != "tipo"}})
 
     def _estado_nuevo(self, conexion: _Control, mensaje: dict) -> None:
@@ -399,10 +404,13 @@ class Receptor:
         if "desfase_reloj" in nuevo:
             nuevo["desfase_reloj"] = _desfase(nuevo["desfase_reloj"])
         anterior = self.estado or {}
+        sintonia_anterior = sintonia_de(self)
         cambio = any(anterior.get(k) != nuevo.get(k) for k in ("sintonia", "oyentes", "desfase_reloj"))
         self.estado = nuevo
         if cambio:
             self._grupo.marcar_cambio()
+        if sintonia_de(self) != sintonia_anterior:
+            self._grupo.agenda_al_sintonizar(self)
         if self.pc.publica:
             self._pedir_iconos(conexion, mensaje.get("iconos"))
 
@@ -550,8 +558,24 @@ class Receptores:
             agenda = self._cadenas.agenda_de(cuenta_id, nombre)
             for r in self._sintonizados(dueno.usuario, nombre, origen) if agenda is not None else ():
                 r.avisar({"tipo": "agenda_ajena", "usuario": dueno.usuario, "emisora": nombre, "agenda": agenda})
+                if r.servida is not None and r.servida[0] == (dueno.usuario, nombre):
+                    r.servida = (r.servida[0], r.servida[1], _version(agenda.get("version")))
         elif que == "cadena":
             self._cadena_nueva(dueno, origen)
+
+    def agenda_al_sintonizar(self, receptor: "Receptor") -> None:
+        """La PC acaba de figurar sintonizada en otra emisora (su `estado` con la `sintonia` nueva): si ya le habíamos
+        servido esa emisora y su agenda cambió desde entonces, se la manda (hasta ahora no figuraba como sintonizada y
+        el aviso no le llegó)."""
+        sintonia, servida = sintonia_de(receptor), receptor.servida
+        if sintonia is None or servida is None or servida[0] != sintonia or not receptor.en_linea:
+            return
+        dueno = self._cuentas.por_usuario(sintonia[0])
+        agenda = self._cadenas.agenda_de(dueno.id, sintonia[1]) if dueno is not None else None
+        if agenda is None or _version(agenda.get("version")) == servida[2]:
+            return
+        receptor.servida = (servida[0], servida[1], _version(agenda.get("version")))
+        receptor.avisar({"tipo": "agenda_ajena", "usuario": sintonia[0], "emisora": sintonia[1], "agenda": agenda})
 
     def _cadena_nueva(self, dueno, origen: int | None) -> None:
         """La cadena de `dueno` se reemplazó: a quien está en una emisora que ya no está, que se quitó; a quien está en
@@ -567,7 +591,7 @@ class Receptores:
             previo = r.servida[1] if r.servida is not None and r.servida[0] == sintonia else None
             if previo is not None and (previo is mensaje["catalogo"] or previo == mensaje["catalogo"]):
                 continue
-            r.servida = (sintonia, mensaje["catalogo"])
+            r.servida = (sintonia, mensaje["catalogo"], _version((mensaje.get("agenda") or {}).get("version")))
             r.avisar(mensaje)
 
     def _emisoras_quitadas(self, cuenta_id: int, nombres: list[str], usuario: str | None) -> None:

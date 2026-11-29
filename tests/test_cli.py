@@ -1350,9 +1350,14 @@ def test_tune_con_barra_propia(con_cadenas):
     # un prefijo que no es usuario de nadie: la propia, con el nombre entero
     assert main(["tune", "Los", "Tigres/Rock", "--puerto", con_cadenas.puerto]) == 0
     assert con_cadenas.radio.llamadas[-1] == ("sintonizar", ("Los Tigres/Rock",), {})
-    # mi propio usuario no es una cadena ajena
+    # mi propio usuario también vale como prefijo (la emisora puede estar en otra PC de mi cuenta): va por la API de las
+    # cadenas, que la resuelve acá si esta PC la tiene y por el sitio si no
+    llamadas = len(con_cadenas.radio.llamadas)
     assert main(["tune", "ana/Lentos", "--puerto", con_cadenas.puerto]) == 0
-    assert con_cadenas.radio.llamadas[-1] == ("sintonizar", ("ana/Lentos",), {})
+    assert main(["tune", "ana/De", "otra", "PC", "--puerto", con_cadenas.puerto]) == 0
+    assert con_cadenas.sintonizadas == [{"usuario": "ana", "estacion": "Lentos"},
+                                        {"usuario": "ana", "estacion": "De otra PC"}]
+    assert len(con_cadenas.radio.llamadas) == llamadas
 
 
 def test_tune_con_barra_sin_cadenas_en_el_servicio(servicio):

@@ -278,8 +278,8 @@ def _ejecutar_dj(args, puerto: int) -> None:
 
 def _emisora_de_otra_cadena(puerto: int, texto: str) -> tuple[str, str] | None:
     """`(usuario, emisora)` si `texto` es `usuario/emisora` de una cadena ajena (la primera `/` separa) listada en
-    `/api/cadenas`; None si es una emisora propia (también una que tenga `/` en el nombre, como «AC/DC») o el servicio
-    no sabe de cadenas."""
+    `/api/cadenas` (la propia también, con el prefijo de mi usuario); None si es una emisora de esta PC (también una que
+    tenga `/` en el nombre, como «AC/DC») o el servicio no sabe de cadenas."""
     usuario, barra, emisora = texto.partition("/")
     if not barra or not emisora:
         return None
@@ -291,7 +291,9 @@ def _emisora_de_otra_cadena(puerto: int, texto: str) -> tuple[str, str] | None:
         return None
     if cadenas and any(e.get("nombre") == texto for e in cadenas[0].get("emisoras") or []):
         return None                       # la primera es la propia: esta emisora es mía
-    if any(c.get("usuario") == usuario for c in cadenas[1:]):
+    # también el usuario propio: la emisora puede ser de mi cuenta y de otra PC (el servicio la resuelve acá si esta PC
+    # la tiene y por el sitio si no; la entrada propia de `/api/cadenas` solo lista lo que hay en esta PC)
+    if usuario and any(c.get("usuario") == usuario for c in cadenas):
         return usuario, emisora
     return None
 

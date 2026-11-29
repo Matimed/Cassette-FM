@@ -406,6 +406,10 @@ def test_lan_sintonizar_ajena_con_errores(con_cadenas):
     con_cadenas.ajenas.error = EmisoraAjenaInexistente("esa emisora no existe")
     codigo, _, datos = pedir(con_cadenas, "POST", "/api/sintonizar", cuerpo=cuerpo)
     assert codigo == 404 and json.loads(datos) == {"error": "esa emisora no existe"}
+    from cassette_fm.ajenas import SinSpotify
+    con_cadenas.ajenas.error = SinSpotify()
+    codigo, _, datos = pedir(con_cadenas, "POST", "/api/sintonizar", cuerpo=cuerpo)
+    assert codigo == 409 and json.loads(datos) == {"error": "para escuchar emisoras de otras cadenas hace falta Spotify"}
     con_cadenas.ajenas.error = RuntimeError("detalle interno " + TOKEN)
     codigo, _, datos = pedir(con_cadenas, "POST", "/api/sintonizar", cuerpo=cuerpo)
     assert codigo == 500 and b"detalle" not in datos

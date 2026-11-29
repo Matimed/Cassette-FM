@@ -8,6 +8,10 @@ from pathlib import Path
 from cassette_fm.biblioteca import Estacion
 
 
+class SpotifyNoConfigurado(ValueError):
+    """Una emisora de Spotify y Spotify sin configurar."""
+
+
 class Reproductores:
     def __init__(self, local, spotify=None, estatica: Path | None = None):
         self._local = local
@@ -38,7 +42,7 @@ class Reproductores:
         with self._lock:
             if estacion.fuente == "spotify":
                 if self._spotify is None:
-                    raise ValueError(f"la emisora {estacion.nombre!r} es de Spotify y Spotify no está configurado")
+                    raise SpotifyNoConfigurado(f"la emisora {estacion.nombre!r} es de Spotify y Spotify no está configurado")
                 if self._activo is self._spotify:
                     self._spotify.detener()          # de Spotify a Spotify: que no siga sonando la anterior
                 else:
@@ -83,11 +87,15 @@ class Reproductores:
             if self._activo is self._spotify:
                 self._spotify.actualizar(estacion)
 
-    def reacomodar(self, estacion: Estacion) -> None:
-        """La emisora compartida que suena cambió de agenda o catálogo (solo le importa a Spotify)."""
+    def reacomodar(self, estacion: Estacion, ajuste_reloj: float | None = None) -> None:
+        """La emisora compartida que suena cambió de agenda o catálogo (solo le importa a Spotify), y quizá el ajuste de
+        su reloj."""
         with self._lock:
             if self._activo is self._spotify:
-                self._spotify.reacomodar(estacion)
+                if ajuste_reloj is None:
+                    self._spotify.reacomodar(estacion)
+                else:
+                    self._spotify.reacomodar(estacion, ajuste_reloj=ajuste_reloj)
 
     def marcar_compartida(self, estacion: Estacion | None) -> None:
         """La emisora de Spotify que suena pasó a ser publicada (o dejó de serlo) sin cortar el tema."""

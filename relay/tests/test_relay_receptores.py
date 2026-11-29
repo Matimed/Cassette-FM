@@ -841,6 +841,42 @@ def test_agenda_nueva_a_los_sintonizados():
     correr(escenario, con_cadenas)
 
 
+def test_agenda_que_cambia_entre_el_pedido_y_el_estado_se_manda_al_sintonizar():
+    """Entre la respuesta a `pedir_emisora` y el `estado` con la `sintonia` nueva el sitio no ve a la PC como
+    sintonizada: la agenda que cambió en ese hueco se le manda cuando el estado llega."""
+    async def escenario(m):
+        ana, _, tok_ana = await m.cuenta("ana")
+        _, _, tok_beto = await m.cuenta("beto")
+        await publicar(m, ana, "Rock")
+        ws_ana = await m.pc_en_linea(tok_ana)
+        await ws_ana.send_json(agenda("Rock", "a1"))
+        ws_beto = await m.pc_en_linea(tok_beto)
+        assert (await pedir(ws_beto, "ana", "Rock"))["agenda"]["version"] == "a1"
+        await ws_ana.send_json(agenda("Rock", "a2"))                # beto todavía no figura sintonizado: no se le manda
+        assert await esperar(lambda: m.cadenas.agenda_de(ana.id, "Rock")["version"] == "a2")
+        await no_llega(ws_beto, "agenda_ajena")
+        await ws_beto.send_json(estado_pc(sintonia=sintonia("ana", "Rock")))
+        recibido = await recibir(ws_beto, "agenda_ajena")
+        assert recibido["usuario"] == "ana" and recibido["emisora"] == "Rock" and recibido["agenda"]["version"] == "a2"
+        await ws_beto.send_json(estado_pc(seq=2, sintonia=sintonia("ana", "Rock"), oyentes=1))
+        await no_llega(ws_beto, "agenda_ajena")                      # ya la tiene: no se repite
+    correr(escenario, con_cadenas)
+
+
+def test_estado_con_la_agenda_al_dia_no_manda_nada():
+    async def escenario(m):
+        ana, _, tok_ana = await m.cuenta("ana")
+        _, _, tok_beto = await m.cuenta("beto")
+        await publicar(m, ana, "Rock")
+        ws_ana = await m.pc_en_linea(tok_ana)
+        await ws_ana.send_json(agenda("Rock", "a1"))
+        ws_beto = await m.pc_en_linea(tok_beto)
+        await pedir(ws_beto, "ana", "Rock")
+        await ws_beto.send_json(estado_pc(sintonia=sintonia("ana", "Rock")))
+        await no_llega(ws_beto, "agenda_ajena")
+    correr(escenario, con_cadenas)
+
+
 def test_cadena_nueva_cambia_el_catalogo():
     async def escenario(m):
         ana, _, tok_ana = await m.cuenta("ana")

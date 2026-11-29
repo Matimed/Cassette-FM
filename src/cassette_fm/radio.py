@@ -152,16 +152,21 @@ class Radio:
         with self._lock:
             self._sintonizar(estacion, oir_aca, ajena=(usuario, ajuste_reloj))
 
-    def actualizar_ajena(self, usuario: str, estacion: Estacion) -> None:
-        """La emisora ajena cambió de agenda o de catálogo en el sitio: si es la sintonizada (o recordada), la toma."""
+    def actualizar_ajena(self, usuario: str, estacion: Estacion, ajuste_reloj: float | None = None) -> None:
+        """La emisora ajena cambió de agenda o de catálogo en el sitio: si es la sintonizada (o recordada), la toma.
+        `ajuste_reloj`: el ajuste nuevo del reloj (al reconectar con el sitio se vuelven a medir los desfases); sin él,
+        se conserva el de la sintonía."""
         with self._lock:
             if not self._es_la_ajena(usuario, estacion.nombre):
                 return
-            ajuste = self._ajena[2]
+            ajuste = self._ajena[2] if ajuste_reloj is None else ajuste_reloj
             plegada = plegar_vencidos(estacion, self._reloj() + ajuste)
             self._ajena = (usuario, plegada, ajuste)
             if self.encendida:
-                self._reproductor.reacomodar(plegada)
+                if ajuste_reloj is None:
+                    self._reproductor.reacomodar(plegada)
+                else:
+                    self._reproductor.reacomodar(plegada, ajuste_reloj=ajuste)
 
     def republicada(self) -> None:
         """Lo que se publica de esta PC cambió (arranque, emisora agregada o sacada de la cadena): la emisora propia que
@@ -542,7 +547,9 @@ class Radio:
         with self._lock:
             if self._ajena is not None:        # un pedido en una ajena corre solo su copia en memoria
                 usuario, suya, ajuste = self._ajena
-                if estacion.nombre == suya.nombre:
+                # `pistas` es el mismo objeto en la copia de la ajena y en lo que el reproductor deriva de ella; el
+                # evento tardío de una propia del mismo nombre ("mi Rock") trae las pistas de la propia
+                if estacion.nombre == suya.nombre and estacion.pistas is suya.pistas:
                     self._ajena = (usuario, replace(suya, corrimiento=estacion.corrimiento,
                                                     pedidos=estacion.pedidos), ajuste)
                 return

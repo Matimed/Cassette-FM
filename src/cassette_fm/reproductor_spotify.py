@@ -479,13 +479,16 @@ class ReproductorSpotify:
             _log.info("la emisora compartida %r vuelve a la agenda compartida tras los salteos", self._estacion.nombre)
         self._resintonizar()
 
-    def reacomodar(self, estacion: Estacion) -> None:
-        """La emisora compartida que suena cambió de agenda o de catálogo: toma la nueva; si lo que tiene que sonar
-        ahora es el tema que suena y está dentro de la tolerancia, no corta; si no, vuelve a sintonizar."""
+    def reacomodar(self, estacion: Estacion, ajuste_reloj: float | None = None) -> None:
+        """La emisora compartida que suena cambió de agenda o de catálogo (y, si viene, el ajuste de su reloj): toma la
+        nueva; si lo que tiene que sonar ahora es el tema que suena y está dentro de la tolerancia, no corta; si no,
+        vuelve a sintonizar."""
         with self._lock:
             if self._compartida is None or self._estacion is None or self._estacion.nombre != estacion.nombre:
                 return
             self._cancelar_reenganche()
+            if ajuste_reloj is not None:
+                self._ajuste = ajuste_reloj
             self._compartida = self._estacion = estacion
             self._por_clave = {p.clave: p for p in estacion.pistas}
             actual, desde = next(secuencia(estacion, self._ahora()))

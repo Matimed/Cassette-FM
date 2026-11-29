@@ -1209,6 +1209,15 @@ def test_reacomodar_toma_la_agenda_nueva_para_lo_que_sigue():
     assert control.llamadas[-1][0] == [p.uri for p, _ in esperado]
 
 
+def test_reacomodar_con_ajuste_nuevo_corre_la_agenda():
+    r, control, reloj, e, _ = en_marcha_compartida()
+    r.reacomodar(e, ajuste_reloj=500.0)                                 # el reloj del dueño ahora marca otra cosa
+    assert len(control.llamadas) == 2
+    r.soloist_reconectado()
+    esperado = list(islice(secuencia(e, reloj() + 500.0), 100))
+    assert control.llamadas[-1][0] == [p.uri for p, _ in esperado]
+
+
 def test_reacomodar_cancela_el_reenganche():
     r, control, reloj, e, tempo = en_marcha_compartida()
     _saltear_x(r, reloj, e)
