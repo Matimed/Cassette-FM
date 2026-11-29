@@ -118,6 +118,11 @@ class Receptor:
     def en_linea(self) -> bool:
         return self._control is not None and self._control.saludo
 
+    def oyentes_declarados(self) -> int:
+        """Los oyentes que la PC dice tener en su último estado (0 si no lo dijo bien)."""
+        cuantos = (self.estado or {}).get("oyentes")
+        return cuantos if isinstance(cuantos, int) and not isinstance(cuantos, bool) else 0
+
     def visto_hace(self) -> int | None:
         """Segundos desde que se desconectó; None si está en línea o nunca se desconectó."""
         if self.en_linea or self.desconectado_desde is None:
@@ -335,14 +340,18 @@ class Receptores:
     def de_cuenta(self, cuenta_id: int) -> list[Receptor]:
         return [r for r in self._por_pc.values() if r.pc.cuenta_id == cuenta_id]
 
-    def elegido(self, cuenta_id: int) -> Receptor | None:
-        """El receptor al que se le habla por la cuenta, entre los que tienen el control en línea: primero uno con
-        oyentes de la web (eso el sitio lo sabe en el acto), después uno que dice tener oyentes en su último estado
-        (pueden ser de la LAN o de hace un rato) y, a igualdad, el último que se conectó."""
+    def en_orden(self, cuenta_id: int) -> list[Receptor]:
+        """Los receptores de la cuenta con el control en línea, del más al menos indicado para hablarle: primero uno
+        con oyentes de la web (eso el sitio lo sabe en el acto), después uno que dice tener oyentes en su último
+        estado (pueden ser de la LAN o de hace un rato) y, a igualdad, el último que se conectó."""
         en_linea = [r for r in self.de_cuenta(cuenta_id) if r.en_linea]
-        if not en_linea:
-            return None
-        return max(en_linea, key=lambda r: (r.oyentes.hay_alguno(), _oyentes(r) > 0, r.conectado_desde))
+        return sorted(en_linea, reverse=True,
+                      key=lambda r: (r.oyentes.hay_alguno(), r.oyentes_declarados() > 0, r.conectado_desde))
+
+    def elegido(self, cuenta_id: int) -> Receptor | None:
+        """El receptor al que se le habla por la cuenta: el primero de `en_orden`."""
+        en_orden = self.en_orden(cuenta_id)
+        return en_orden[0] if en_orden else None
 
     async def cerrar(self) -> None:
         receptores = list(self._por_pc.values())
@@ -451,8 +460,3 @@ class Receptores:
             receptor.pedido_de_icono_hecho(nombre)
         return web.Response(status=204)
 
-
-def _oyentes(receptor: Receptor) -> int:
-    """Los oyentes que la PC dice tener en su último estado (0 si no lo dijo bien)."""
-    cuantos = (receptor.estado or {}).get("oyentes")
-    return cuantos if isinstance(cuantos, int) and not isinstance(cuantos, bool) else 0
