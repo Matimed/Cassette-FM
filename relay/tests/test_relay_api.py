@@ -317,6 +317,28 @@ def test_estado_sin_receptor(relay):
                                                                       "cortado": False}
 
 
+def test_estado_radio_trae_de_quien_es_la_emisora_que_suena(relay):
+    """La PC manda `sintonia` (de quién es la emisora); la web lee `radio.usuario`: el sitio lo agrega."""
+    token_ana, token_beto = registrar(relay, "ana"), registrar(relay, "beto")
+    sesion_ana, sesion_beto = entrar(relay, token_ana), entrar(relay, token_beto)
+    ws_ana = pc_en_linea(relay, token_ana, estacion="Rock", sintonia=_sintonia("juan", "Rock"))   # una ajena
+    ws_beto = pc_en_linea(relay, token_beto, estacion="Jazz", sintonia=_sintonia("beto", "Jazz"))  # una propia
+    radio_ana = _json(relay.pedir("GET", "/api/estado", headers=sesion_ana))["receptor"]["radio"]
+    radio_beto = _json(relay.pedir("GET", "/api/estado", headers=sesion_beto))["receptor"]["radio"]
+    assert (radio_ana["usuario"], radio_ana["sintonia"]) == ("juan", {"usuario": "juan", "emisora": "Rock"})
+    assert radio_beto["usuario"] == "beto"
+    ws_ana.close()
+    ws_beto.close()
+
+
+def test_estado_radio_sin_sintonia_no_tiene_usuario(relay):
+    token = registrar(relay, "ana")
+    ws = pc_en_linea(relay, token, estacion="B")
+    radio = _json(relay.pedir("GET", "/api/estado", headers=entrar(relay, token)))["receptor"]["radio"]
+    assert radio["usuario"] is None
+    ws.close()
+
+
 def test_estado_con_receptor_y_lo_ultimo_al_irse(relay):
     token = registrar(relay, "ana", "escritorio")
     sesion = entrar(relay, token)

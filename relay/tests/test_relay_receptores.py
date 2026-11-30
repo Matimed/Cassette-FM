@@ -1204,7 +1204,8 @@ def test_no_avisa_agenda_a_la_radio_apagada():
         await ws_beto.send_json(estado_pc(seq=2, encendida=True, sintonia=sintonia("ana", "Rock")))
         nueva = await recibir(ws_beto, "emisora")
         assert "id" not in nueva and nueva["ok"] is True and nueva["catalogo"]["temas"] == [tema(), otro]
-        assert (await recibir(ws_beto, "agenda_ajena"))["agenda"]["version"] == "a2"
+        assert nueva["agenda"]["version"] == "a2"                            # la agenda ya viaja en la emisora
+        await no_llega(ws_beto, "agenda_ajena")                              # y no se manda otra vez aparte
         await ws_beto.send_json(estado_pc(seq=3, encendida=True, sintonia=sintonia("ana", "Rock"), oyentes=1))
         await no_llega(ws_beto, "agenda_ajena", "emisora")                   # ya está al día: no se repite
     correr(escenario, con_cadenas)

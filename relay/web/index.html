@@ -589,7 +589,7 @@ async function sintonizarEn(dueno, nombre) {
   const p = puedeSintonizar(estado);
   if (!p.ok) { aviso(conMayuscula(p.motivo)); return; }          // sin receptor no se manda nada
   if (esLaQueSuena(radioDe(), dueno, nombre, usuario)) { aviso("Esa ya está sonando"); return; }
-  if (enviando) return;
+  if (enviando) { aviso("Esperá, se está cambiando de emisora"); return; }
   clearTimeout(timerEnvio); hayTimer = false; enviando = true; empezarEstatica();
   try {
     const r = await api("POST", conPc("/api/sintonizar", pcElegida), { usuario: dueno, estacion: nombre });
@@ -813,8 +813,7 @@ function pintarSocial() {
       const quien = document.createElement("b"); quien.textContent = f.nombre;
       const rotulo = document.createElement("small"); rotulo.textContent = " " + rotuloCadena(f);
       texto.append(quien, " escucha " + f.emisora, rotulo);
-      const e = presencia.escuchando.find((x) => x.usuario === f.usuario);
-      fila.append(texto, boton("ir ahí", () => sintonizarEn(e.sintonia.usuario, f.emisora)));
+      fila.append(texto, boton("ir ahí", () => sintonizarEn(f.duenoUsuario, f.emisora)));
       ahora.el.append(fila);
     }
     caja.append(ahora.el);
@@ -824,7 +823,7 @@ function pintarSocial() {
   if (rutaCadena && !lista.length) { caja.append(parrafo("Esa cadena no existe")); return; }
   for (const c of lista) {
     let titulo;
-    if (rutaCadena) titulo = "Cadena de " + c.nombre;
+    if (rutaCadena) titulo = c.usuario === usuario ? "Tu cadena" : "Cadena de " + c.nombre;
     else { titulo = document.createElement("a"); titulo.href = "/" + encodeURIComponent(c.usuario); titulo.textContent = (c.usuario === usuario ? "Tu cadena" : "Cadena de " + c.nombre); }
     const sec = seccion(titulo);
     if (!c.emisoras.length) sec.el.append(parrafo("Todavía no publicó emisoras"));
@@ -867,7 +866,7 @@ async function actualizar(primera) {
   ultimoEstado = Date.now();
   let e;
   try {
-    const [r] = await Promise.all([api("GET", conPc("/api/estado", pcElegida)), cadenas ? null : consultar("cadenas")]);
+    const [r] = await Promise.all([api("GET", conPc("/api/estado", pcElegida)), primera === true && !cadenas ? consultar("cadenas") : null]);
     if (!r.ok) { if (pcElegida && (r.status === 404 || r.status === 400)) { olvidarPc(); return actualizar(primera); } return; }     // la PC guardada ya no es de la cuenta
     e = await r.json();
   } catch { return; }

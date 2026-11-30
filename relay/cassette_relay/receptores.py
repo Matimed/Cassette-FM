@@ -663,7 +663,7 @@ class Receptores:
         receptor.servida = (servida[0], mensaje["catalogo"], version_agenda)
         if catalogo_nuevo:
             receptor.avisar(mensaje)
-        if agenda_nueva:
+        if agenda_nueva and not catalogo_nuevo:               # la `emisora` ya trae la agenda
             receptor.avisar({"tipo": "agenda_ajena", "usuario": sintonia[0], "emisora": sintonia[1], "agenda": agenda})
 
     def _cadena_nueva(self, dueno, origen: int | None) -> None:

@@ -201,7 +201,8 @@ tienen uno); las de carpeta aparecen igual, pero con sus iniciales en vez del lo
   distingue por la cadena.
 - **Tu receptor**: si tenés más de una PC, en *Tus PCs* tocá una que esté en línea para que este navegador la use
   (queda guardada en el navegador, no en la cuenta). Si no elegís, el sitio usa la que suena. Sin ninguna PC en línea,
-  la web lo dice y no se puede escuchar ni sintonizar.
+  la web lo dice y no se puede escuchar ni sintonizar. Ojo: si la PC que elegiste está apagada, la web dice «tu PC no
+  está conectada» aunque tengas otra en línea; para usar la otra, tocala en *Tus PCs*.
 - **Tráfico del mes**: en el menú ⋮ (en la compu, debajo de los controles) se ve cuánto audio se usó, por ejemplo
   «Audio del mes: 1,2 de 5 GB (25 %)». Desde el 80 % aparece además una franja arriba del dial, y desde el 95 % el audio
   se corta pero la radio sigue sonando en tu PC.

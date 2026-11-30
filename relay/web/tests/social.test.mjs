@@ -18,7 +18,7 @@ const CADENAS = {
 
 test("test_cadena_de_ruta", () => {
   assert.equal(cadenaDeRuta("/juan"), "juan");
-  assert.equal(cadenaDeRuta("/juan/"), "juan");
+  assert.equal(cadenaDeRuta("/juan/"), null);             // el sitio da 404 para esa ruta
   assert.equal(cadenaDeRuta("/ana-maria"), "ana-maria");
   assert.equal(cadenaDeRuta("/"), null);
   assert.equal(cadenaDeRuta(""), null);
@@ -41,8 +41,8 @@ test("test_filas_ahora", () => {
   ] };
   const cadenas = { cadenas: [...CADENAS.cadenas, { usuario: "caro", nombre: "Carolina", emisoras: [] }] };
   assert.deepEqual(filasAhora(presencia, cadenas, "ana"), [
-    { usuario: "caro", nombre: "Caro", emisora: "Tango", cadena: "Carolina", deMiCadena: false },
-    { usuario: "juan", nombre: "Juan", emisora: "Jazz", cadena: "Ana", deMiCadena: true },
+    { usuario: "caro", nombre: "Caro", emisora: "Tango", cadena: "Carolina", duenoUsuario: "caro", deMiCadena: false },
+    { usuario: "juan", nombre: "Juan", emisora: "Jazz", cadena: "Ana", duenoUsuario: "ana", deMiCadena: true },
   ]);
   assert.deepEqual(filasAhora({ escuchando: [] }, cadenas, "ana"), []);
   assert.deepEqual(filasAhora(null, null, "ana"), []);
@@ -56,27 +56,32 @@ test("test_rotulo_cadena", () => {
   assert.equal(rotuloCadena({ deMiCadena: false, cadena: "Juan" }), "(cadena de Juan)");
 });
 
+// La forma real de `receptor.radio` en `/api/estado`: lo que manda la PC (`estacion`, `estaciones`, `sintonia` con la
+// cadena y la emisora que suenan) más el `usuario` que le agrega el sitio, copiado de `sintonia.usuario` (null sin sintonía).
+const radioReal = (usuario, estacion, estaciones) =>
+  ({ encendida: true, estacion, estaciones, sintonia: usuario ? { usuario, emisora: estacion } : null, usuario: usuario || null });
+
 test("test_emisoras_del_dial_de_la_cadena_que_suena", () => {
-  const propia = { receptor: { radio: { usuario: "ana", estacion: "Rock", estaciones: ["Rock", "Jazz", "Carpeta"] } } };
+  const propia = { receptor: { radio: radioReal("ana", "Rock", ["Rock", "Jazz", "Carpeta"]) } };
   assert.deepEqual(emisorasDelDial(propia, CADENAS, "ana"), {
     usuario: "ana",
     emisoras: [{ nombre: "Rock", icono: "/api/icono/ana/Rock?v=1" }, { nombre: "Jazz", icono: null }, { nombre: "Carpeta", icono: null }],
   });
-  const sinUsuario = { receptor: { radio: { estacion: "Rock", estaciones: ["Jazz", "Rock"] } } };   // `usuario` vacío: la propia
+  const sinUsuario = { receptor: { radio: radioReal(null, "Rock", ["Jazz", "Rock"]) } };   // sin sintonía: la propia
   assert.equal(emisorasDelDial(sinUsuario, CADENAS, "ana").usuario, "ana");
-  const ajena = { receptor: { radio: { usuario: "juan", estacion: "Cumbia", estaciones: ["Rock", "Jazz"] } } };
+  const ajena = { receptor: { radio: radioReal("juan", "Cumbia", ["Rock", "Jazz"]) } };   // la PC tiene tus emisoras en `estaciones`
   assert.deepEqual(emisorasDelDial(ajena, CADENAS, "ana"), {
     usuario: "juan",
     emisoras: [{ nombre: "Rock", icono: "/api/icono/juan/Rock?v=2" }, { nombre: "Cumbia", icono: null }],
   });
-  const perdida = { receptor: { radio: { usuario: "zeta", estacion: "X", estaciones: [] } } };
+  const perdida = { receptor: { radio: radioReal("zeta", "X", []) } };
   assert.deepEqual(emisorasDelDial(perdida, CADENAS, "ana"), { usuario: "zeta", emisoras: [] });
   assert.deepEqual(emisorasDelDial({ receptor: null }, CADENAS, "ana"), { usuario: "ana", emisoras: [] });
   assert.deepEqual(emisorasDelDial(propia, null, "ana").emisoras.map((e) => e.nombre), ["Rock", "Jazz", "Carpeta"]);
 });
 
 test("test_misma_emisora_en_dos_cadenas", () => {
-  const radio = { usuario: "juan", estacion: "Rock" };
+  const radio = radioReal("juan", "Rock", ["Rock"]);
   assert.equal(esLaQueSuena(radio, "juan", "Rock", "ana"), true);
   assert.equal(esLaQueSuena(radio, "ana", "Rock", "ana"), false);
   assert.equal(esLaQueSuena({ usuario: "", estacion: "Rock" }, "ana", "Rock", "ana"), true);

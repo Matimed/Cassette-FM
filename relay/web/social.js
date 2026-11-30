@@ -6,9 +6,9 @@ const USUARIO = /^[a-z0-9](?:[a-z0-9-]{1,30}[a-z0-9])$/;
 const GB = 1_000_000_000;
 const AVISO_VIEJO = 30;     // segundos: la primera consulta de la página no muestra lo que pasó antes de abrirla
 
-/** `/juan` o `/juan/` → "juan"; lo que no es una cadena (`/`, rutas del sitio, nombres inválidos) → null. */
+/** `/juan` → "juan"; lo que no es una cadena (`/`, `/juan/` que el sitio no sirve, rutas del sitio, nombres inválidos) → null. */
 export function cadenaDeRuta(pathname) {
-  const m = /^\/([^/]+)\/?$/.exec(pathname || "");
+  const m = /^\/([^/]+)$/.exec(pathname || "");
   return m && USUARIO.test(m[1]) && !RESERVADOS.has(m[1]) ? m[1] : null;
 }
 
@@ -19,7 +19,8 @@ export function filasAhora(presencia, cadenas, propio) {
     .filter((e) => e.usuario !== propio)
     .map((e) => ({
       usuario: e.usuario, nombre: e.nombre, emisora: e.sintonia.emisora,
-      cadena: nombres.get(e.sintonia.usuario) || e.sintonia.usuario, deMiCadena: e.sintonia.usuario === propio,
+      cadena: nombres.get(e.sintonia.usuario) || e.sintonia.usuario, duenoUsuario: e.sintonia.usuario,
+      deMiCadena: e.sintonia.usuario === propio,
     }))
     .sort((a, b) => a.nombre.localeCompare(b.nombre, "es"));
 }

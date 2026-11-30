@@ -378,6 +378,8 @@ class Api:
         if receptor.estado is None:
             return None
         radio = dict(receptor.estado)
+        # de quién es la emisora que suena (la PC manda `sintonia`; la web lee `usuario`)
+        radio["usuario"] = (radio.get("sintonia") or {}).get("usuario")
         if "aviso" in radio:
             radio["aviso"] = receptor.aviso_vigente()       # con el `hace` de ahora, y fuera cuando vence
         return radio
