@@ -117,9 +117,9 @@ class Radio:
         # lo conecta el servicio: (+1/-1, oir_aca) rota por las emisoras de las cadenas; sin él, siguiente/anterior
         # con una ajena sintonizada rotan las propias
         self.rotar_ajena: Callable[[int, bool], None] | None = None
-        # el último aviso de falla (id, emisora, texto, cuándo) y cuántos se dejaron: viaja en `estado()` 120 s
+        # el último aviso de falla (id, emisora, texto, cuándo) y el contador de ids: viaja en `estado()` 120 s
         self._aviso: tuple[int, str, str, float] | None = None
-        self._avisos_dejados = 0
+        self._avisos_dejados = int(time.time())     # no vuelve a 1 al reiniciar el servicio: la web ignora ids ya vistos
         self._probando_otra = False       # una emisora falló y se pasó a otra: si esta también falla, ya no se prueba otra
         # el último recurso antes de apagar cuando no hay otra emisora que probar: (emisora, motivo) -> True si pidió reiniciar
         # el servicio (la radio no se apaga: se retoma al volver); False o None: se apaga

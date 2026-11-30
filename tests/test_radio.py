@@ -1,5 +1,6 @@
 from dataclasses import replace
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -1679,6 +1680,21 @@ def test_dos_fallas_seguidas_dan_ids_distintos_y_consultar_no_cambia_el_id():
     radio.encender()
     rep.al_fallar(est("A"), "dos")
     assert radio.estado()["aviso"]["id"] != primero
+
+
+def test_el_id_del_aviso_no_vuelve_a_empezar_tras_un_reinicio(monkeypatch):
+    """El último recurso reinicia el servicio: la web ignora un aviso con id que ya vio, así que el contador
+    arranca de la hora y no de 1."""
+    monkeypatch.setattr(time, "time", lambda: 5_000_000.0)
+    viejo, rep, _, _ = crear(nombres=("A",))
+    viejo.encender()
+    rep.al_fallar(est("A"), "uno")
+    id_viejo = viejo.estado()["aviso"]["id"]
+    monkeypatch.setattr(time, "time", lambda: 5_000_030.0)       # el servicio vuelve 30 s después
+    nuevo, rep2, _, _ = crear(nombres=("A",))
+    nuevo.encender()
+    rep2.al_fallar(est("A"), "dos")
+    assert nuevo.estado()["aviso"]["id"] > id_viejo
 
 
 def test_dejar_un_aviso_dispara_el_aviso_de_cambio():
