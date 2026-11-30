@@ -258,6 +258,7 @@ class CassetteApplet extends Applet.TextIconApplet {
                 return;
             }
             this._logosBajados = bajados;
+            if (this._dial) this._dial.logosListos();       // el dial abierto cambia los logos que estaban en el genérico
             if (alListo) alListo();
         }, entorno);
     }
@@ -312,8 +313,7 @@ class CassetteApplet extends Applet.TextIconApplet {
         this._firmaMenu = firma;
         this._seccionEstaciones.removeAll();
         if (!estado) return;
-        const logic = AppletDir.logic;
-        const menu = logic.menuCadenas(this._cadenas || logic.cadenasODeEstado({ codigo: 0, datos: null }, estado), estado);
+        const menu = AppletDir.logic.menuCadenas(this._cadenas || AppletDir.logic.cadenasODeEstado({ codigo: 0, datos: null }, estado), estado);
         const entrada = (e) => {
             const item = new PopupMenu.PopupMenuItem(e.texto, { reactive: e.estacion !== null });
             if (e.estacion !== null) item.connect("activate", () => this._sintonizarEn(e.usuario, e.estacion));
@@ -422,10 +422,12 @@ class CassetteApplet extends Applet.TextIconApplet {
 
     // Para el cierre del dial: ¿ya suena la música de `estacion`? En modo remoto, cuando terminó de sincronizar (no hay
     // un resync esperando ni en curso); en local, cuando el servicio ya informa un tema nuevo de esa emisora.
-    _musicaSonando(estacion, pistaAntes, callback) {
+    // La emisora se identifica por (usuario, nombre): `propio` es el usuario de la cadena propia.
+    _musicaSonando(propio, usuario, estacion, pistaAntes, callback) {
         if (this.is_remote) return callback(!this._resync && !this._resincronizando);
         this._pedir("GET", "/estado", undefined, (r) => {
-            callback(r.codigo === 200 && AppletDir.logic.musicaSonando(r.datos, estacion, pistaAntes));
+            callback(r.codigo === 200
+                     && AppletDir.logic.musicaSonando(r.datos, propio, usuario, estacion, pistaAntes));
         });
     }
 
@@ -852,6 +854,8 @@ const DIAL_CHICO = 96;              // los demás
 const DIAL_PASO = 120;              // distancia entre los centros de los logos chicos
 const DIAL_LADO = 3;                // logos a cada lado de la actual
 const DIAL_ANIMACION_MS = 150;
+const DIAL_RODILLO_MS = 220;        // lo que tarda en deslizarse la tira al cambiar de cadena
+const DIAL_OYENTES_ALTO = 22;       // el renglón con quién más escucha, arriba de cada logo
 const DIAL_CIERRE_MS = 8000;        // sin tocar nada, se cierra solo (cuenta desde que suena la música de la emisora)
 const DIAL_ESPERA_MAX_MS = 12000;   // mientras sintoniza: lo más que espera la música antes de cerrarse igual
 const DIAL_VIGILIA_MS = 300;        // cada cuánto mira si ya suena
@@ -866,6 +870,11 @@ function _nombreDeTecla(simbolo) {
     const nombres = { [Clutter.KEY_Left]: "Left", [Clutter.KEY_Right]: "Right", [Clutter.KEY_Up]: "Up",
                       [Clutter.KEY_Down]: "Down", [Clutter.KEY_Escape]: "Escape", [Clutter.KEY_Return]: "Return",
                       [Clutter.KEY_KP_Enter]: "Return", [Clutter.KEY_space]: "space",
+                      // el volumen: + − y RePág/AvPág
+                      [Clutter.KEY_plus]: "plus", [Clutter.KEY_KP_Add]: "KP_Add", [Clutter.KEY_minus]: "minus",
+                      [Clutter.KEY_KP_Subtract]: "KP_Subtract", [Clutter.KEY_Page_Up]: "Page_Up",
+                      [Clutter.KEY_Page_Down]: "Page_Down", [Clutter.KEY_KP_Page_Up]: "Page_Up",
+                      [Clutter.KEY_KP_Page_Down]: "Page_Down",
                       // teclado numérico: sin NumLock manda KP_Left/…; con NumLock, los dígitos 4/6/8/2
                       [Clutter.KEY_KP_Left]: "Left", [Clutter.KEY_KP_Right]: "Right", [Clutter.KEY_KP_Up]: "Up",
                       [Clutter.KEY_KP_Down]: "Down", [Clutter.KEY_KP_4]: "Left", [Clutter.KEY_KP_6]: "Right",
@@ -900,19 +909,24 @@ class Dial {
         this._applet = applet;
         this._cerrado = false;
         this._estado = null;
-        this._actual = null;
+        this._cadenas = [];             // las del dial (cadenasDelDial): la propia primero, de las demás las que tienen emisoras
+        this._i = 0;                    // la cadena que se ve
+        this._actual = null;            // la emisora centrada, de esa cadena
+        this._pedida = null;            // {usuario, estacion} lo último que se sintonizó (o con lo que se abrió)
+        this._recordadas = new Map();   // usuario → la emisora elegida en esa cadena durante esta apertura
+        this._filas = new Map();        // i → {actor, logos: Map(nombre → {logo, rotulo, gicon}), lugares: Map}
+        this._avisoTimer = 0;
         this._volumen = 0;
         this._muteada = false;          // la radio está prendida pero no se oye en esta PC
         this._alternando = false;       // hay un pedido de mutear/desmutear en curso
-        this._logos = new Map();        // nombre → St.Icon
-        this._lugares = new Map();      // nombre → desplazamiento visible (undefined: no se ve)
         this._vencimiento = 0;
         this._sintonizando = false;     // se pidió una emisora y todavía no suena
         this._temaAntes = null;
         this._vigilia = 0;
         this._vigiliaTimer = 0;
-        this._colaEmisora = AppletDir.logic.crearCola((nombre) =>
-            applet._pedir("POST", "/sintonizar", { estacion: nombre }, (r) => this._alResponder(r, this._colaEmisora, true)));
+        this._colaEmisora = AppletDir.logic.crearCola((destino) =>
+            applet._sintonizarEn(destino.usuario, destino.estacion,
+                                 (r) => this._alResponder(r, this._colaEmisora, true)));
         this._colaVolumen = AppletDir.logic.crearCola((valor) =>
             applet._pedir("POST", "/volumen", { valor: valor }, (r) => this._alResponder(r, this._colaVolumen, false)));
 
@@ -921,19 +935,24 @@ class Dial {
                                       width: monitor.width, height: monitor.height });
         // sin caja: los logos flotan y solo los textos llevan un recuadro semitransparente
         this._tira = new St.BoxLayout({ vertical: true, reactive: true, style: "spacing: 10px;" });
-        this._fila = new St.Widget({ width: 2 * (_centroDial(DIAL_LADO) + DIAL_CHICO / 2), height: DIAL_GRANDE,
-                                     clip_to_allocation: true });
+        // el rodillo: un marco fijo que muestra una sola tira (la de la cadena actual); al cambiar de cadena la tira
+        // vieja sale y la nueva entra deslizándose en vertical
+        this._fila = new St.Widget({ width: 2 * (_centroDial(DIAL_LADO) + DIAL_CHICO / 2),
+                                     height: DIAL_GRANDE + DIAL_OYENTES_ALTO, clip_to_allocation: true });
         this._fila.add_effect(_difuminado());
         this._textos = new St.BoxLayout({ vertical: true, width: DIAL_ANCHO_TEXTOS, x_expand: true,
                                           x_align: Clutter.ActorAlign.CENTER,
                                           style: "background-color: rgba(20, 20, 26, 0.6); border-radius: 18px;"
                                                  + " padding: 10px 24px; spacing: 4px;" });
+        // el nombre de la cadena, arriba del de la emisora (solo si hay más de una)
+        this._cadena = new St.Label({ style: "font-size: 1.05em; color: rgba(255,255,255,0.7); text-align: center;",
+                                      x_expand: true, visible: false });
         // a lo ancho de la tira y centrados: si no, se quedan con la medida del primer texto ("…")
         this._nombre = new St.Label({ style: "font-size: 1.5em; font-weight: bold; color: #fff; text-align: center;",
                                       x_expand: true });
         this._ayuda = new St.Label({ style: "font-size: 1.25em; color: rgba(255,255,255,0.8); text-align: center;",
                                      x_expand: true });
-        for (const hijo of [this._nombre, this._ayuda]) this._textos.add_child(hijo);
+        for (const hijo of [this._cadena, this._nombre, this._ayuda]) this._textos.add_child(hijo);
         this._tira.add_child(this._fila);
         this._tira.add_child(this._textos);
         this._tira.set_pivot_point(0.5, 0);       // achica hacia el centro, sin mover el borde de arriba
@@ -970,75 +989,142 @@ class Dial {
                 if (e.codigo !== 200)
                     return this._avisarYCerrar(e.datos && e.datos.error ? e.datos.error : "cassette-fm no responde");
                 applet._aplicar(e.datos);
-                this._empezar(e.datos);
-                // se prendió la radio: el cierre cuenta desde que suena la música
-                this._temaAntes = null;
-                this._sintonizando = true;
-                this._reiniciarCierre();
-                this._vigilarMusica(++this._vigilia);
+                this._empezar(e.datos, () => {
+                    // se prendió la radio: el cierre cuenta desde que suena la música
+                    this._temaAntes = null;
+                    this._sintonizando = true;
+                    this._reiniciarCierre();
+                    this._vigilarMusica(++this._vigilia);
+                });
             });
         });
     }
 
-    _empezar(estado) {
-        this._estado = estado;
-        this._actual = estado.estacion;
-        this._volumen = estado.volumen;
-        for (const nombre of estado.estaciones) {
-            const ruta = AppletDir.logic.iconoDe(nombre, estado.iconos, this._applet.generico);
-            const logo = new St.Icon({ gicon: Gio.FileIcon.new(Gio.File.new_for_path(ruta)),
-                                       icon_size: DIAL_GRANDE, reactive: true, opacity: 0 });
-            logo.set_pivot_point(0.5, 0.5);
-            logo.connect("button-press-event", () => {
-                this._elegir(nombre);
-                return Clutter.EVENT_STOP;
-            });
-            this._fila.add_child(logo);
-            this._logos.set(nombre, logo);
-        }
-        this._ubicar(false);
-        this._refrescarTextos();
-        this._reiniciarCierre();
+    // `despues` corre cuando el dial ya tiene sus cadenas (se piden al sitio, y eso puede tardar).
+    _empezar(estado, despues) {
+        this._applet._pedirCadenas((cadenas) => {
+            if (this._cerrado) return;
+                this._cadenas = AppletDir.logic.cadenasDelDial(cadenas);
+            const inicio = AppletDir.logic.dialInicial(this._cadenas, estado);
+            this._estado = estado;
+            this._i = inicio.i;
+            this._actual = inicio.emisora;
+            this._pedida = { usuario: this._cadenas[this._i].usuario, estacion: inicio.emisora };
+            this._recordadas.set(this._cadenas[this._i].usuario, inicio.emisora);
+            this._volumen = estado.volumen;
+            const fila = this._filaDe(this._i);
+            fila.actor.set_position(0, 0);
+            fila.actor.show();
+            this._ubicar(false);
+            this._refrescarTextos();
+            this._reiniciarCierre();
+            if (despues) despues();
+        });
     }
 
-    // Lleva cada logo a su lugar según la emisora actual; los que dan la vuelta (de un extremo al otro) aparecen sin
-    // cruzar la fila.
+    // La tira de la cadena `i` (se arma la primera vez que se entra): una fila de logos, cada uno con un renglón
+    // arriba que dice quién más escucha esa emisora.
+    _filaDe(i) {
+        if (this._filas.has(i)) return this._filas.get(i);
+        const actor = new St.Widget({ width: this._fila.width, height: this._fila.height, visible: false });
+        const logos = new Map();
+        for (const e of this._cadenas[i].emisoras) {
+            const gicon = this._gicon(i, e.nombre);
+            const logo = new St.Icon({ gicon: gicon, icon_size: DIAL_GRANDE, reactive: true, opacity: 0 });
+            logo.set_pivot_point(0.5, 0.5);
+            logo.set_y(DIAL_OYENTES_ALTO);
+            logo.connect("button-press-event", () => {
+                if (this._i === i) this._elegir(e.nombre);
+                return Clutter.EVENT_STOP;
+            });
+            // centrado sobre el logo, y se mueve con él; vacío si nadie más escucha
+            const rotulo = new St.Label({ text: AppletDir.logic.rotuloOyentes(e.oyentes), width: DIAL_PASO, opacity: 0,
+                                          style: "font-size: 0.9em; color: rgba(255,255,255,0.85); text-align: center;" });
+            actor.add_child(logo);
+            actor.add_child(rotulo);
+            logos.set(e.nombre, { logo: logo, rotulo: rotulo, gicon: gicon });
+        }
+        const fila = { actor: actor, logos: logos, lugares: new Map() };
+        this._fila.add_child(actor);
+        this._filas.set(i, fila);
+        return fila;
+    }
+
+    _gicon(i, nombre) {
+        const ruta = AppletDir.logic.rutaLogo(this._cadenas, i, nombre, this._estado ? this._estado.iconos : {},
+                                              this._applet._logosBajados, this._applet.generico);
+        return Gio.FileIcon.new(Gio.File.new_for_path(ruta));
+    }
+
+    // Terminó de bajarse algún logo de las cadenas de los demás (o de las propias): se cambian los que seguían en el
+    // genérico.
+    logosListos() {
+        if (this._cerrado || !this._estado) return;
+        for (const [i, fila] of this._filas) {
+            for (const [nombre, entrada] of fila.logos) {
+                const nuevo = this._gicon(i, nombre);
+                if (nuevo.equal(entrada.gicon)) continue;
+                entrada.gicon = nuevo;
+                entrada.logo.gicon = nuevo;
+            }
+        }
+    }
+
+    // Lleva cada logo de la tira actual a su lugar según la emisora actual; los que dan la vuelta (de un extremo al otro)
+    // aparecen sin cruzar la fila.
     _ubicar(animado) {
-        const fila = AppletDir.logic.filaDial(this._estado.estaciones, this._actual, DIAL_LADO);
-        const nuevos = new Map(fila.map((e) => [e.nombre, e.desplazamiento]));
+        const fila = this._filas.get(this._i);
+        const nombres = this._cadenas[this._i].emisoras.map((e) => e.nombre);
+        const nuevos = new Map(AppletDir.logic.filaDial(nombres, this._actual, DIAL_LADO).map((e) => [e.nombre, e.desplazamiento]));
         const mitad = this._fila.width / 2;
-        for (const [nombre, logo] of this._logos) {
-            const antes = this._lugares.get(nombre);
+        for (const [nombre, { logo, rotulo }] of fila.logos) {
+            const antes = fila.lugares.get(nombre);
             const d = nuevos.get(nombre);
             const visible = d !== undefined;
+            const opacidad = !visible ? 0 : d === 0 ? 255 : 210;
             const destino = {
                 x: mitad + _centroDial(visible ? d : 0) - DIAL_GRANDE / 2,
                 scale_x: d === 0 ? 1 : DIAL_CHICO / DIAL_GRANDE,
                 scale_y: d === 0 ? 1 : DIAL_CHICO / DIAL_GRANDE,
-                opacity: !visible ? 0 : d === 0 ? 255 : 210,
+                opacity: opacidad,
+            };
+            // el renglón de los oyentes queda pegado arriba del logo, que achicado se ve más abajo
+            const destinoRotulo = {
+                x: mitad + _centroDial(visible ? d : 0) - DIAL_PASO / 2,
+                y: d === 0 || !visible ? 0 : (DIAL_GRANDE - DIAL_CHICO) / 2,
+                opacity: opacidad,
             };
             const salta = antes === undefined || !visible || Math.abs(antes - d) > 1;
             logo.remove_all_transitions();
+            rotulo.remove_all_transitions();
             if (!animado || salta) {
-                logo.set_position(destino.x, 0);
+                logo.set_position(destino.x, DIAL_OYENTES_ALTO);
                 logo.set_scale(destino.scale_x, destino.scale_y);
+                rotulo.set_position(destinoRotulo.x, destinoRotulo.y);
                 if (animado && visible) {
                     logo.opacity = 0;
+                    rotulo.opacity = 0;
                     logo.ease({ opacity: destino.opacity, duration: DIAL_ANIMACION_MS,
                                 mode: Clutter.AnimationMode.EASE_OUT_QUAD });
+                    rotulo.ease({ opacity: destinoRotulo.opacity, duration: DIAL_ANIMACION_MS,
+                                  mode: Clutter.AnimationMode.EASE_OUT_QUAD });
                 } else {
                     logo.opacity = destino.opacity;
+                    rotulo.opacity = destinoRotulo.opacity;
                 }
             } else {
-                logo.ease(Object.assign({ duration: DIAL_ANIMACION_MS, mode: Clutter.AnimationMode.EASE_OUT_QUAD },
-                                        destino));
+                const ease = { duration: DIAL_ANIMACION_MS, mode: Clutter.AnimationMode.EASE_OUT_QUAD };
+                logo.ease(Object.assign({}, ease, destino));
+                rotulo.ease(Object.assign({}, ease, destinoRotulo));
             }
             logo.reactive = visible;
         }
-        this._lugares = nuevos;
+        fila.lugares = nuevos;
     }
 
     _refrescarTextos() {
+        this._cadena.visible = this._cadenas.length > 1;
+        if (this._cadena.visible) this._cadena.text = AppletDir.logic.rotuloCadena(this._cadenas[this._i], this._i);
         this._nombre.text = this._actual || "";
         this._ayuda.text = this._muteada && this._volumen > 0 ? "Muteada" : AppletDir.logic.barraVolumen(this._volumen);
         this._centrar();
@@ -1053,6 +1139,7 @@ class Dial {
     }
 
     _mostrarAviso(texto) {
+        this._cadena.visible = false;
         this._nombre.text = texto;
         this._ayuda.text = " ";
         this._centrar();
@@ -1079,6 +1166,8 @@ class Dial {
         if (accion === "cerrar") this.cerrar();
         else if (accion === "anterior") this._mover(-1);
         else if (accion === "siguiente") this._mover(+1);
+        else if (accion === "cadenaAnterior") this._cambiarCadena(-1);
+        else if (accion === "cadenaSiguiente") this._cambiarCadena(+1);
         else if (accion === "subir") this._cambiarVolumen(+DIAL_PASO_VOLUMEN);
         else if (accion === "bajar") this._cambiarVolumen(-DIAL_PASO_VOLUMEN);
         else if (accion === "alternar") this._alternar();
@@ -1086,24 +1175,65 @@ class Dial {
     }
 
     _mover(paso) {
-        if (!this._estado || this._estado.estaciones.length === 0) return;
-        const lista = this._estado.estaciones;
-        const i = Math.max(0, lista.indexOf(this._actual));
-        this._elegir(lista[((i + paso) % lista.length + lista.length) % lista.length]);
+        if (!this._estado) return;
+        const nombres = this._cadenas[this._i].emisoras.map((e) => e.nombre);
+        if (nombres.length === 0) return;
+        const i = Math.max(0, nombres.indexOf(this._actual));
+        this._elegir(nombres[AppletDir.logic.pasoCiclico(nombres.length, i, paso)]);
+    }
+
+    // ▲ ▼: la tira de la cadena siguiente (o anterior) entra deslizándose en vertical y la vieja sale; las cadenas dan toda
+    // la vuelta, sin tope. Con una sola cadena no hace nada.
+    _cambiarCadena(paso) {
+        if (!this._estado || this._cadenas.length < 2) return;
+        this._reiniciarCierre();
+        const vieja = this._i;
+        this._recordadas.set(this._cadenas[vieja].usuario, this._actual);
+        const j = AppletDir.logic.pasoCiclico(this._cadenas.length, vieja, paso);
+        const emisora = AppletDir.logic.emisoraAlEntrar(this._cadenas[j], this._recordadas.get(this._cadenas[j].usuario));
+        const alto = this._fila.height;
+        const filaVieja = this._filas.get(vieja);
+        const filaNueva = this._filaDe(j);
+        // si otra ▲ ▼ llega a mitad de camino, la tira que venía entrando sale desde donde está
+        filaVieja.actor.remove_all_transitions();
+        filaNueva.actor.remove_all_transitions();
+        // la nueva empieza afuera (abajo con ▼, arriba con ▲); si todavía se estaba yendo, vuelve desde donde está
+        if (!filaNueva.actor.visible) {
+            filaNueva.actor.set_position(0, paso * alto);
+            filaNueva.actor.show();
+        }
+        const modo = Clutter.AnimationMode.EASE_OUT_QUAD;
+        filaNueva.actor.ease({ y: 0, duration: DIAL_RODILLO_MS, mode: modo });
+        // la vieja se oculta al terminar, salvo que mientras tanto se haya vuelto a entrar a ella
+        filaVieja.actor.ease({ y: -paso * alto, duration: DIAL_RODILLO_MS, mode: modo,
+                               onComplete: () => { if (this._i !== vieja) filaVieja.actor.hide(); } });
+        this._i = j;
+        this._actual = emisora;
+        this._ubicar(false);
+        this._elegir(emisora);
     }
 
     // La tira se mueve en el acto; a la radio le llega de a un pedido (con la radio apagada, sintonizar la prende).
     _elegir(nombre) {
         if (!this._estado) return;
         this._reiniciarCierre();
-        if (nombre === this._actual && this._estado.encendida) return;
+        const usuario = this._cadenas[this._i].usuario;
+        const propio = this._cadenas[0].usuario;
+        const yaPedida = this._pedida && this._pedida.usuario === usuario && this._pedida.estacion === nombre;
         this._actual = nombre;
+        if (nombre !== null) this._recordadas.set(usuario, nombre);
+        if (nombre === null || (yaPedida && AppletDir.logic.esLaQueSuena(this._estado, propio, usuario, nombre))) {
+            this._ubicar(true);         // ya suena (o la cadena no tiene emisoras): solo se centra
+            this._refrescarTextos();
+            return;
+        }
+        this._pedida = { usuario: usuario, estacion: nombre };
         this._temaAntes = this._estado.pista || null;
         this._sintonizando = true;      // el cierre de 3 s cuenta desde que suena la música, no desde que se pide
         this._reiniciarCierre();
         this._ubicar(true);
         this._refrescarTextos();
-        this._colaEmisora.pedir(nombre);
+        this._colaEmisora.pedir({ usuario: usuario, estacion: nombre });
     }
 
     // Barra espaciadora: lo mismo que el clic en el applet o la tecla de pausa (mutea o desmutea). Un pedido a la vez:
@@ -1141,11 +1271,30 @@ class Dial {
 
     _alResponder(r, cola, eraSintonizar) {
         cola.listo();
-        if (this._cerrado || r.codigo !== 200) return;
+        if (this._cerrado) return;
+        if (r.codigo !== 200) {
+            if (eraSintonizar) this._avisarFalla(r);
+            return;
+        }
         this._aplicarEstado(r.datos);
         this._volumen = AppletDir.logic.volumenTrasRespuesta(this._volumen, r.datos.volumen, eraSintonizar);
         this._refrescarTextos();
         if (eraSintonizar) this._vigilarMusica(++this._vigilia);
+    }
+
+    // No se pudo sintonizar (una emisora que ya no existe, el sitio caído…): se dice por qué, sin cerrar el dial, y deja
+    // de esperar la música.
+    _avisarFalla(r) {
+        this._sintonizando = false;
+        this._vigilia++;
+        this._mostrarAviso((r.datos && r.datos.error) || "no pude sintonizarla");
+        if (this._avisoTimer) Mainloop.source_remove(this._avisoTimer);
+        this._avisoTimer = Mainloop.timeout_add(DIAL_AVISO_MS, () => {
+            this._avisoTimer = 0;
+            if (!this._cerrado) this._refrescarTextos();
+            return false;
+        });
+        this._reiniciarCierre();
     }
 
     // Mira cada tanto si ya suena la música de la emisora elegida; entonces sí empiezan los 3 s del cierre. Cada nueva
@@ -1154,7 +1303,8 @@ class Dial {
         if (this._vigiliaTimer) Mainloop.source_remove(this._vigiliaTimer);
         this._vigiliaTimer = 0;
         if (this._cerrado || vigilia !== this._vigilia) return;
-        this._applet._musicaSonando(this._actual, this._temaAntes, (suena) => {
+        this._applet._musicaSonando(this._cadenas[0].usuario, this._cadenas[this._i].usuario, this._actual,
+                                    this._temaAntes, (suena) => {
             if (this._cerrado || vigilia !== this._vigilia) return;
             if (suena) {
                 this._sintonizando = false;
@@ -1176,6 +1326,8 @@ class Dial {
         this._vencimiento = 0;
         if (this._vigiliaTimer) Mainloop.source_remove(this._vigiliaTimer);
         this._vigiliaTimer = 0;
+        if (this._avisoTimer) Mainloop.source_remove(this._avisoTimer);
+        this._avisoTimer = 0;
         if (this._modal) Main.popModal(this._fondo);
         this._modal = false;
         if (this._applet._dial === this) this._applet._dial = null;

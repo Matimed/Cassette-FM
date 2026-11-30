@@ -131,7 +131,7 @@ def test_el_dial_siempre_suelta_el_teclado_al_cerrarse():
 
 def test_el_dial_usa_la_logica_probada():
     js = _js()
-    for funcion in ("teclaDial", "filaDial", "crearCola", "barraVolumen", "iconoDe"):
+    for funcion in ("teclaDial", "filaDial", "crearCola", "barraVolumen", "rutaLogo", "cadenasDelDial", "esLaQueSuena"):
         assert f"AppletDir.logic.{funcion}(" in js, funcion
 
 
@@ -357,3 +357,65 @@ def test_el_remoto_manda_el_cuerpo_y_devuelve_las_cadenas_crudas():
     # un sintonizar que falla vuelve al applet con su {error} y recién después se refresca el estado
     falla = cuerpo[cuerpo.index('plan.ruta === "/api/sintonizar"'):]
     assert falla.index("callback(r)") < falla.index('"/status"')
+
+
+def _dial(js):
+    return js[js.index("class Dial {"):]
+
+
+def test_el_dial_cambia_de_cadena_con_las_flechas_verticales():
+    js = _js()
+    dial = _dial(js)
+    assert '"cadenaSiguiente"' in dial and '"cadenaAnterior"' in dial
+    assert "AppletDir.logic.pasoCiclico(" in dial and "AppletDir.logic.dialInicial(" in dial
+    assert "AppletDir.logic.emisoraAlEntrar(" in dial and "AppletDir.logic.cadenasDelDial(" in dial
+    # el rodillo: la tira nueva entra y la vieja sale deslizándose en vertical, con una transición corta
+    assert re.search(r"const DIAL_RODILLO_MS = 220;", js) and re.search(r"const DIAL_OYENTES_ALTO = 22;", js)
+    cuerpo = _funcion(js, "    _cambiarCadena(paso) {")
+    assert "DIAL_RODILLO_MS" in cuerpo and "remove_all_transitions" in cuerpo and "this._cadenas.length < 2" in cuerpo
+    assert "this._elegir(" in cuerpo
+
+
+def test_el_dial_entiende_mas_menos_y_repag_avpag():
+    js = _js()
+    cuerpo = js[js.index("function _nombreDeTecla"):]
+    cuerpo = cuerpo[:cuerpo.index("\n}\n")]
+    for tecla, nombre in (("plus", "plus"), ("KP_Add", "KP_Add"), ("minus", "minus"), ("KP_Subtract", "KP_Subtract"),
+                          ("Page_Up", "Page_Up"), ("Page_Down", "Page_Down")):
+        assert re.search(rf'\[Clutter\.KEY_{tecla}\]: "{nombre}"', cuerpo), tecla
+
+
+def test_el_dial_muestra_cadena_y_oyentes():
+    dial = _dial(_js())
+    assert "AppletDir.logic.rotuloCadena(" in dial and "AppletDir.logic.rotuloOyentes(" in dial
+    assert "rgba(255,255,255,0.85)" in dial and "font-size: 1.05em" in dial
+
+
+def test_el_dial_sintoniza_con_usuario():
+    dial = _dial(_js())
+    assert "applet._sintonizarEn(" in dial       # POST /api/sintonizar {usuario, estacion}, con el timeout largo
+    assert '"/sintonizar"' not in dial
+    assert "esLaQueSuena(" in _funcion(_js(), "    _elegir(nombre) {")
+
+
+def test_el_dial_avisa_por_que_no_pudo_sintonizar_y_sigue_abierto():
+    js = _js()
+    responder = _funcion(js, "    _alResponder(r, cola, eraSintonizar) {")
+    assert "_avisarFalla(r)" in responder and "this.cerrar()" not in responder and "_avisarYCerrar" not in responder
+    falla = _funcion(js, "    _avisarFalla(r) {")
+    assert "r.datos.error" in falla and "no pude sintonizarla" in falla and "DIAL_AVISO_MS" in falla
+    assert "_reiniciarCierre()" in falla and "_sintonizando = false" in falla     # sigue abierto y deja de esperar
+
+
+def test_la_musica_sonando_compara_tambien_la_cadena():
+    js = _js()
+    cuerpo = _funcion(js, "    _musicaSonando(")
+    assert "_musicaSonando(propio, usuario, estacion, pistaAntes, callback)" in cuerpo
+    assert "AppletDir.logic.musicaSonando(r.datos, propio, usuario, estacion, pistaAntes)" in cuerpo
+    assert "_cadenas[0].usuario" in _funcion(js, "    _vigilarMusica(vigilia) {")
+
+
+def test_el_dial_cambia_los_logos_cuando_terminan_de_bajarse():
+    js = _js()
+    assert "logosListos()" in _funcion(js, "    _actualizarLogos(")
+    assert "    logosListos() {" in js
