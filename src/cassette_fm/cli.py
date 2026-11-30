@@ -157,9 +157,13 @@ def _armar_parser() -> argparse.ArgumentParser:
     tune.add_argument("nombre", nargs="+")
     sub.add_parser("cadenas", parents=[comun], help="las cadenas (la tuya y las de otros) con sus emisoras y quién las "
                                                     "escucha; `cassette tune usuario/emisora` sintoniza una ajena")
-    sub.add_parser("dial", aliases=["sintonizar"], parents=[comun],
-                   help="el dial en la terminal (también `cassette sintonizar`): las cadenas con sus emisoras; ↑↓ emisora, "
-                                                 "←→ cadena, Enter sintoniza, +− volumen, Espacio escuchar/parar, q sale")
+    dial = sub.add_parser("dial", aliases=["sintonizar"], parents=[comun],
+                          help="el dial en la terminal (también `cassette sintonizar`): las cadenas con sus emisoras; "
+                               "↑↓ emisora, ←→ cadena, Enter sintoniza, +− volumen, Espacio escuchar/parar, q sale")
+    dial.add_argument("--ventana", action="store_true",
+                      help="lo abre en una terminal nueva (para un atajo o el clic de Waybar); si ya está abierto, lo cierra")
+    dial.add_argument("--en-ventana", action="store_true",
+                      help="el dial que abre --ventana: Enter sintoniza y cierra")
     sub.add_parser("waybar", parents=[comun],
                    help="el módulo de Waybar: escribe una línea JSON cada vez que cambia lo que suena (lo corre Waybar)")
     vol = sub.add_parser("vol", parents=[comun], help="volumen: N, +N o -N")
@@ -337,6 +341,73 @@ def _modulo_waybar(puerto: int) -> None:
         pass
 
 
+def _avisar_en_el_escritorio(mensaje: str) -> None:
+    """Una notificación (si hay `notify-send`): `--ventana` lo lanza un atajo o un clic, y nadie ve la terminal."""
+    notificar = shutil.which("notify-send")
+    if notificar:
+        try:
+            subprocess.run([notificar, "cassette-fm", mensaje], timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+
+def _dial_en_ventana(args, puerto: int) -> None:
+    """`cassette dial --ventana`: si el dial de la ventana ya está abierto lo cierra (como el atajo del dial de
+    Cinnamon); si no, abre una terminal nueva con `cassette dial --en-ventana`, sin atarse a ella."""
+    import signal
+    from cassette_fm import ventana_dial
+    archivo = ventana_dial.ruta_pid(os.environ.get("XDG_RUNTIME_DIR"))
+    try:
+        texto = archivo.read_text()
+    except OSError:
+        texto = None
+    abierto = ventana_dial.dial_abierto(texto, ventana_dial.leer_cmdline)
+    if abierto is not None:
+        try:
+            os.kill(abierto, signal.SIGTERM)
+        except OSError:
+            pass
+        return
+    try:
+        _llamar(puerto, "GET", "/estado", timeout=3)
+    except _ErrorCli as e:
+        _avisar_en_el_escritorio(str(e))
+        raise
+    dial = [shutil.which("cassette") or os.path.abspath(sys.argv[0]), "dial", "--en-ventana"]
+    if hasattr(args, "puerto"):
+        dial += ["--puerto", str(args.puerto)]
+    argv = ventana_dial.comando_terminal(dial, shutil.which, os.environ.get("TERMINAL"))
+    if argv is None:
+        mensaje = "no encontré una terminal para abrir el dial: abrí una y corré `cassette dial`"
+        _avisar_en_el_escritorio(mensaje)
+        raise _ErrorCli(mensaje)
+    subprocess.Popen(argv, start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL)
+
+
+def _registrar_dial_en_ventana() -> Path:
+    """El dial de la ventana deja su PID (para que `--ventana` lo cierre) y sale limpio con SIGTERM: curses devuelve la
+    terminal a su estado y la ventana se cierra porque su comando terminó."""
+    import signal
+    from cassette_fm import ventana_dial
+    archivo = ventana_dial.ruta_pid(os.environ.get("XDG_RUNTIME_DIR"))
+    try:
+        archivo.parent.mkdir(parents=True, exist_ok=True)
+        archivo.write_text(f"{os.getpid()}\n")
+    except OSError:
+        pass                                            # sin el archivo, el atajo abre otro en vez de cerrar este
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    return archivo
+
+
+def _borrar_dial_en_ventana(archivo: Path) -> None:
+    try:
+        if archivo.read_text().strip() == str(os.getpid()):        # no borrar el de otro dial que se abrió después
+            archivo.unlink()
+    except OSError:
+        pass
+
+
 def _ejecutar(args, puerto: int) -> None:
     if args.comando == "status":
         print(_linea_estado(_llamar(puerto, "GET", "/estado")))
@@ -354,13 +425,21 @@ def _ejecutar(args, puerto: int) -> None:
                                         {"usuario": ajena[0], "estacion": ajena[1]}, timeout=20)))
         else:
             print(_linea_estado(_llamar(puerto, "POST", "/sintonizar", {"estacion": texto})))
+    elif args.comando in ("dial", "sintonizar") and args.ventana:
+        _dial_en_ventana(args, puerto)
     elif args.comando in ("dial", "sintonizar"):
         if not (sys.stdin.isatty() and sys.stdout.isatty()):
             raise _ErrorCli("`cassette dial` necesita una terminal")
         from cassette_fm import dial_terminal
         _llamar(puerto, "GET", "/estado")               # si el servicio no corre, el error de siempre antes de la pantalla
-        dial_terminal.correr(lambda metodo, ruta, cuerpo=None, timeout=10: _llamar(puerto, metodo, ruta, cuerpo, timeout),
-                             _linea_estado, _ErrorCli)
+        archivo_pid = _registrar_dial_en_ventana() if args.en_ventana else None
+        try:
+            dial_terminal.correr(
+                lambda metodo, ruta, cuerpo=None, timeout=10: _llamar(puerto, metodo, ruta, cuerpo, timeout),
+                _linea_estado, _ErrorCli, cerrar_al_elegir=args.en_ventana)
+        finally:
+            if archivo_pid is not None:
+                _borrar_dial_en_ventana(archivo_pid)
     elif args.comando == "cadenas":
         _imprimir_cadenas(_llamar(puerto, "GET", "/api/cadenas"), _llamar(puerto, "GET", "/estado"))
     elif args.comando == "waybar":
