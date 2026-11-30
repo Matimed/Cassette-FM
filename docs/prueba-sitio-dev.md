@@ -216,8 +216,11 @@ cuenta de la parte E; sin ella se prueba la cadena propia.
 
    ```fish
    set respaldo ~/cassette-applet-estable-(date +%F).bak
-   test -e $respaldo; and echo "ya existe $respaldo: no sigas, borrala o cambiale el nombre"
-   cp -a ~/.local/share/cinnamon/applets/cassette-fm@cassette-fm $respaldo
+   if test -e $respaldo
+       echo "ya existe $respaldo: no sigas, borrala o cambiale el nombre"
+   else
+       cp -a ~/.local/share/cinnamon/applets/cassette-fm@cassette-fm $respaldo
+   end
    ```
 
    Anotá el nombre (`ls -d ~/cassette-applet-estable-*.bak`): es el que se usa para volver atrás.
