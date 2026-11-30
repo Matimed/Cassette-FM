@@ -5,7 +5,7 @@ status: in-progress
 type: feature
 priority: normal
 created_at: 2026-11-27T03:48:26Z
-updated_at: 2026-11-30T15:00:00Z
+updated_at: 2026-11-30T20:00:00Z
 parent: CASSETTE-FM-k960
 ---
 
@@ -49,3 +49,19 @@ Diferido de las revisiones del plan 4:
 - Dial: con dos cadenas y ▼▼ rápido la tira que vuelve entra desde donde salía (cruce de ~220 ms); no se rearma tras un 404 al sintonizar (se arregla al reabrir).
 - Menú: si cambian las cadenas con un submenú abierto, se reconstruye y lo cierra.
 - El modo remoto con cadenas no se probó en real (la instancia de desarrollo tiene la `[lan]` apagada).
+
+
+## Avance (30/11, noche): primera instalación de un amigo e instalador guiado
+
+- Primera instalación real de un amigo (Arch/Omarchy): publica su cadena y se escuchan entre los dos.
+  - Arreglado: `cassette nueva` sin carpetas de música ni DJ (060e199).
+  - Faltaban `pulsesrc` y `lamemp3enc` de GStreamer, y la web solo recibía estática.
+- Instalador guiado (`docs/superpowers/specs/2026-11-30-instalador-guiado-design.md`,
+  `docs/superpowers/plans/2026-11-30-instalador-guiado.md`, 01959cb..fd3f7d5 + 0d900ca..2958354):
+  - `instalar.sh` detecta apt o pacman, comprueba Python 3.12 y los elementos de GStreamer, instala la radio (y el
+    escritorio en Cinnamon) y sigue con `cassette setup`.
+  - `cassette setup` guía el Client ID, la clave de Soloist, el emparejamiento y el login, la primera emisora y el
+    registro (despierta el sitio antes). Se puede volver a correr.
+  - Suite: 3351 pasan.
+  - No se probó de verdad en una PC limpia: falta correrlo en una Mint y una Arch nuevas.
+  - Diferido: en Arch, instalar `pipewire-pulse` con `--noconfirm` puede chocar con paquetes `pulseaudio-*`.
