@@ -160,6 +160,8 @@ def _armar_parser() -> argparse.ArgumentParser:
     sub.add_parser("dial", aliases=["sintonizar"], parents=[comun],
                    help="el dial en la terminal (también `cassette sintonizar`): las cadenas con sus emisoras; ↑↓ emisora, "
                                                  "←→ cadena, Enter sintoniza, +− volumen, Espacio escuchar/parar, q sale")
+    sub.add_parser("waybar", parents=[comun],
+                   help="el módulo de Waybar: escribe una línea JSON cada vez que cambia lo que suena (lo corre Waybar)")
     vol = sub.add_parser("vol", parents=[comun], help="volumen: N, +N o -N")
     vol.add_argument("valor")
     nueva = sub.add_parser("nueva", parents=[comun],
@@ -318,6 +320,23 @@ def _imprimir_cadenas(datos: dict, estado: dict) -> None:
             print(f"  {'▶' if suena else ' '} {e['nombre']}{f'  🎧 {oyentes}' if oyentes else ''}")
 
 
+def _modulo_waybar(puerto: int) -> None:
+    """`cassette waybar`: no termina (Waybar lo corre y lee su salida). Si la radio no responde, el módulo lo muestra y
+    sigue intentando."""
+    from cassette_fm import waybar
+
+    def leer() -> dict | None:
+        try:
+            return _llamar(puerto, "GET", "/estado", timeout=2)
+        except _ErrorCli:
+            return None
+
+    try:
+        waybar.correr(leer, lambda linea: print(linea, flush=True), glifos=waybar.elegir_glifos(waybar.familias_fc))
+    except KeyboardInterrupt:
+        pass
+
+
 def _ejecutar(args, puerto: int) -> None:
     if args.comando == "status":
         print(_linea_estado(_llamar(puerto, "GET", "/estado")))
@@ -344,6 +363,8 @@ def _ejecutar(args, puerto: int) -> None:
                              _linea_estado, _ErrorCli)
     elif args.comando == "cadenas":
         _imprimir_cadenas(_llamar(puerto, "GET", "/api/cadenas"), _llamar(puerto, "GET", "/estado"))
+    elif args.comando == "waybar":
+        _modulo_waybar(puerto)
     elif args.comando == "dj":
         _ejecutar_dj(args, puerto)
     elif args.comando == "vol":

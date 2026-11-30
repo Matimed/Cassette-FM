@@ -49,7 +49,7 @@ flotante. La instalación es `cassette wayland`, y `instalar.sh` la ofrece.
 
 ---
 
-### Tarea 1: `cassette waybar`
+### Task 1 (tarea 1): `cassette waybar`
 
 **Archivos:** crear `src/cassette_fm/waybar.py` y `tests/test_waybar.py`; modificar `src/cassette_fm/cli.py`.
 
@@ -85,7 +85,7 @@ flotante. La instalación es `cassette wayland`, y `instalar.sh` la ofrece.
 - [ ] **Paso 4:** ver que pasan.
 - [ ] **Paso 5:** commit.
 
-### Tarea 2: `cassette dial --ventana` y `--en-ventana`
+### Task 2 (tarea 2): `cassette dial --ventana` y `--en-ventana`
 
 **Archivos:** crear `src/cassette_fm/ventana_dial.py` y `tests/test_ventana_dial.py`; modificar
 `src/cassette_fm/dial_terminal.py`, `src/cassette_fm/cli.py` y `tests/test_dial_terminal.py`.
@@ -125,7 +125,7 @@ flotante. La instalación es `cassette wayland`, y `instalar.sh` la ofrece.
 - [ ] **Paso 4:** ver que pasan.
 - [ ] **Paso 5:** commit.
 
-### Tarea 3: `cassette wayland`
+### Task 3 (tarea 3): `cassette wayland`
 
 **Archivos:** crear `src/cassette_fm/integracion_wayland.py` y `tests/test_integracion_wayland.py`; modificar
 `src/cassette_fm/cli.py`.
@@ -157,7 +157,7 @@ flotante. La instalación es `cassette wayland`, y `instalar.sh` la ofrece.
 - [ ] **Paso 4:** ver que pasan.
 - [ ] **Paso 5:** commit.
 
-### Tarea 4: el instalador y el asistente
+### Task 4 (tarea 4): el instalador y el asistente
 
 **Archivos:** crear `scripts/instalar-wayland.sh`; modificar `instalar.sh` y `src/cassette_fm/asistente.py`; pruebas en
 `tests/test_scripts_instalacion.py`, `tests/test_instalador_sh.py` y `tests/test_asistente.py`.
@@ -168,7 +168,7 @@ flotante. La instalación es `cassette wayland`, y `instalar.sh` la ofrece.
   - El cierre del asistente en Wayland con Hyprland integrado, y sin integrar.
 - [ ] **Paso 2:** ver que fallan. **Paso 3:** implementar. **Paso 4:** ver que pasan. **Paso 5:** commit.
 
-### Tarea 5: documentación y prueba a mano
+### Task 5 (tarea 5): documentación y prueba a mano
 
 - [ ] **Documentación:** `docs/setup.md`, `docs/uso.md`, `docs/project-context.md` y el bean.
 - [ ] **Prueba a mano en esta PC:**
