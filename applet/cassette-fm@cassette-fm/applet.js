@@ -17,13 +17,13 @@ const UUID = "cassette-fm@cassette-fm";
 let AppletDir = null;
 
 const INTERVALO_SEGUNDOS = 2;
-const TIMEOUT_MS = 3000;
 const ESPERA_RUEDA_MS = 150;
 const LIMITE_VOCES_SEGUNDOS = 30;
 // `cassette nueva` espera el rescan de la radio hasta 120 s después de guardar: cortarlo antes la deja guardada sin avisar
 const LIMITE_NUEVA_SEGUNDOS = 180;
 const LIMITE_MUESTRA_SEGUNDOS = 60;         // la primera muestra espera que el servicio DJ cargue el modelo
 const LIMITE_SONANDO_SEGUNDOS = 120;
+const LIMITE_LOGOS_SEGUNDOS = 30;             // lan_receiver.py logos: baja los logos de las cadenas de los demás
 const LIMITE_RECEPTOR_SEGUNDOS = 10;          // lan_receiver.py (modo remoto): prender, apagar, volumen, estado
 const RESYNC_ESPERA_MS = 400;               // tras el último cambio de emisora, antes de volver a "en vivo"
 const ICONOS_REINTENTO_MS = 30000;          // si bajar los logos falla, no se reintenta antes
@@ -64,6 +64,12 @@ class CassetteApplet extends Applet.TextIconApplet {
         this._iconosReintento = 0;
         this._resync = 0;               // temporizador del resync tras cambiar de emisora
         this._resincronizando = false;  // el receptor está reconectando
+        this._cadenas = null;           // el último resultado de cadenasODeEstado (la propia primero)
+        this._logosBajados = {};        // {"usuario/emisora": ruta local} de los logos de las cadenas de los demás
+        this._firmaLogos = null;
+        this._logosReintento = 0;
+        this._generacionLogos = 0;      // para descartar lo que vuelve de una bajada anterior a un cambio de modo
+        this._firmaEstaciones = "[]";   // si cambian las emisoras propias, se piden de nuevo las cadenas
         this.settings.bind("is_remote", "is_remote", () => this._alCambiarRemoto());
         this.settings.bind("server_url", "server_url", () => this._alCambiarRemoto());
         this.settings.bind("server_token", "server_token", () => this._alCambiarRemoto());
@@ -75,12 +81,17 @@ class CassetteApplet extends Applet.TextIconApplet {
 
         this._seccionEstaciones = new PopupMenu.PopupMenuSection();
         this._applet_context_menu.addMenuItem(this._seccionEstaciones, 0);
+        // Al abrir el menú se piden las cadenas: así se ve quién escucha qué en este momento.
+        this._applet_context_menu.connect("open-state-changed", (menu, abierto) => {
+            if (abierto) this._pedirCadenas();
+        });
 
         // La clase base Applet de Cinnamon no atiende la rueda por su cuenta: se conecta la señal del actor.
         this.actor.connect("scroll-event", (actor, event) => this._alRueda(event));
 
         this._aplicar(null);
         this._sondear();
+        this._pedirCadenas();
         this._temporizador = Mainloop.timeout_add_seconds(INTERVALO_SEGUNDOS, () => {
             this._sondear();
             return true;
@@ -136,6 +147,12 @@ class CassetteApplet extends Applet.TextIconApplet {
         this._iconosLocales = {};
         this._firmaIconos = null;
         this._iconosReintento = 0;
+        this._cadenas = null;
+        this._logosBajados = {};
+        this._firmaLogos = null;
+        this._logosReintento = 0;
+        this._generacionLogos++;
+        this._firmaEstaciones = null;       // el próximo estado vuelve a pedir las cadenas
         this._firmaMenu = null;
         if (escuchaba) {
             // el receptor sigue sonando con la configuración vieja (otro servidor, o ya no es modo remoto): se corta y,
@@ -181,7 +198,68 @@ class CassetteApplet extends Applet.TextIconApplet {
         this.set_applet_label(AppletDir.logic.etiqueta(estado, this.mostrar_estacion));
         this.set_applet_tooltip(AppletDir.logic.tooltip(estado));
         this._ponerBarras(AppletDir.puntos.modo(estado));
+        // si cambian las emisoras propias (una nueva, una borrada), la cadena propia del menú tiene que enterarse
+        const firmaEstaciones = JSON.stringify((estado && estado.estaciones) || []);
+        if (firmaEstaciones !== this._firmaEstaciones) {
+            this._firmaEstaciones = firmaEstaciones;
+            this._pedirCadenas();
+        }
         this._reconstruirMenu();
+    }
+
+    // Las cadenas (la tuya primero) con sus emisoras y quién las escucha: GET /api/cadenas, o una sola armada con el
+    // estado si no hay (sin cuenta, sin sitio, o un servicio viejo sin la ruta).
+    _pedirCadenas(callback) {
+        this._pedir("GET", "/api/cadenas", undefined, (r) => {
+            this._cadenas = AppletDir.logic.cadenasODeEstado(r, this.estado);
+            this._actualizarLogos(this._cadenas);
+            this._reconstruirMenu();
+            if (callback) callback(this._cadenas);
+        });
+    }
+
+    // Sintonizar una emisora de la cadena `usuario` ("" o el tuyo: la propia). Una ajena tarda (va al sitio y vuelve con
+    // el catálogo): _pedirHttp espera hasta 20 s. Si el que llama pasa callback, él muestra el error; si no, se avisa acá.
+    _sintonizarEn(usuario, estacion, callback) {
+        this._pedir("POST", "/api/sintonizar", { usuario: usuario, estacion: estacion }, (r) => {
+            if (r.codigo === 200) {
+                this._aplicar(r.datos);
+            } else {
+                if (!callback) Main.notify("cassette-fm", (r.datos && r.datos.error) || "cassette-fm no responde");
+                if (r.codigo === 404) this._pedirCadenas();     // la emisora ya no existe: el menú se actualiza
+                this._sondear();
+            }
+            if (callback) callback(r);
+        });
+    }
+
+    // Baja los logos de las cadenas de los demás con `lan_receiver.py logos`, solo cuando cambia la lista (y, si falla,
+    // no antes de ICONOS_REINTENTO_MS). En local le habla al servicio de esta PC (que los trae del sitio); en remoto, al
+    // servidor de la LAN.
+    _actualizarLogos(cadenas, alListo) {
+        const firma = AppletDir.logic.firmaLogos(cadenas);
+        if (firma === this._firmaLogos || Date.now() < this._logosReintento) return;
+        this._firmaLogos = firma;
+        if (firma === "[]") {
+            this._logosBajados = {};
+            if (alListo) alListo();
+            return;
+        }
+        const entorno = this.is_remote
+            ? { CASSETTE_LAN_URL: (this.server_url || "").trim(), CASSETTE_LAN_TOKEN: (this.server_token || "").trim() }
+            : { CASSETTE_LAN_URL: "http://127.0.0.1:" + this.puerto };
+        const generacion = this._generacionLogos;
+        this._correr("python3", [this._dirApplet + "/lan_receiver.py", "logos"], LIMITE_LOGOS_SEGUNDOS, (r) => {
+            if (generacion !== this._generacionLogos) return;       // cambió el modo mientras se bajaban
+            const bajados = r.error || r.codigo !== 0 ? null : AppletDir.logic.parsearIconos(r.stdout);
+            if (bajados === null) {
+                this._firmaLogos = null;
+                this._logosReintento = Date.now() + ICONOS_REINTENTO_MS;
+                return;
+            }
+            this._logosBajados = bajados;
+            if (alListo) alListo();
+        }, entorno);
     }
 
     // Apagada: el casete. Sonando: las barritas (y la animación corre solo mientras suena). Muteada: ni uno ni otro, solo el
@@ -228,16 +306,27 @@ class CassetteApplet extends Applet.TextIconApplet {
 
     _reconstruirMenu() {
         const estado = this.estado;
-        const firma = estado ? JSON.stringify([estado.estaciones, estado.estacion, estado.encendida, this.is_remote]) : "";
+        const firma = estado ? JSON.stringify([estado.estaciones, estado.estacion, estado.encendida,
+                                              estado.usuario || null, this.is_remote, this._cadenas]) : "";
         if (firma === this._firmaMenu) return;
         this._firmaMenu = firma;
         this._seccionEstaciones.removeAll();
         if (!estado) return;
-        for (const nombre of estado.estaciones) {
-            const actual = estado.encendida && nombre === estado.estacion;
-            const item = new PopupMenu.PopupMenuItem((actual ? "▶ " : "    ") + nombre);
-            item.connect("activate", () => this._accion("/sintonizar", { estacion: nombre }));
-            this._seccionEstaciones.addMenuItem(item);
+        const logic = AppletDir.logic;
+        const menu = logic.menuCadenas(this._cadenas || logic.cadenasODeEstado({ codigo: 0, datos: null }, estado), estado);
+        const entrada = (e) => {
+            const item = new PopupMenu.PopupMenuItem(e.texto, { reactive: e.estacion !== null });
+            if (e.estacion !== null) item.connect("activate", () => this._sintonizarEn(e.usuario, e.estacion));
+            return item;
+        };
+        if (menu.plano) {           // una sola cadena: las emisoras sueltas, como siempre
+            for (const e of menu.cadenas[0].emisoras) if (e.estacion !== null) this._seccionEstaciones.addMenuItem(entrada(e));
+        } else {
+            for (const cadena of menu.cadenas) {
+                const sub = new PopupMenu.PopupSubMenuMenuItem(cadena.titulo);
+                for (const e of cadena.emisoras) sub.menu.addMenuItem(entrada(e));
+                this._seccionEstaciones.addMenuItem(sub);
+            }
         }
         if (!this.is_remote) {      // en modo remoto no se edita nada: las emisoras son de la otra PC
             const nueva = new PopupMenu.PopupMenuItem("    Nueva emisora…");
@@ -268,7 +357,7 @@ class CassetteApplet extends Applet.TextIconApplet {
                 global.logError("cassette-fm: " + e + "\n" + e.stack);
             }
         };
-        const vencimiento = Mainloop.timeout_add(TIMEOUT_MS, () => {
+        const vencimiento = Mainloop.timeout_add(AppletDir.logic.timeoutDe(ruta), () => {
             cancelable.cancel();
             terminar(null, true);
             return false;
@@ -382,11 +471,12 @@ class CassetteApplet extends Applet.TextIconApplet {
     _pedirRemoto(metodo, ruta, cuerpo, callback) {
         const servidor = AppletDir.logic.parsearUrlServidor(this.server_url);
         const host = servidor ? servidor.host : (this.server_url || "");
-        const responder = (status) => {
+        const actualizar = (status) => {
             this._ultimoStatus = status;
             if (status.codigo === 200 && status.datos) this._actualizarIconos(status.datos.iconos || {});
-            callback({ codigo: 200, datos: this._estadoRemoto(status, host) });
+            return this._estadoRemoto(status, host);
         };
+        const responder = (status) => callback({ codigo: 200, datos: actualizar(status) });
         const ultimo = () => this._ultimoStatus || { codigo: 0, datos: null };
         if (!servidor) {
             const estado = this._estadoRemoto({ codigo: 0, datos: null }, host);
@@ -397,14 +487,22 @@ class CassetteApplet extends Applet.TextIconApplet {
         const plan = AppletDir.logic.planRemoto(ruta, cuerpo, estadoActual, this._receptor);
         if (plan.destino === "servidor") {
             const pedir = (m, r, despues) => this._pedirHttp(servidor.host, servidor.puerto, this.server_token, m, r,
-                                                             undefined, despues);
+                                                             plan.cuerpo, despues);
             if (plan.ruta === "/status") {
                 this._receptorAlDia(() => pedir("GET", "/status", responder));
+            } else if (plan.ruta === "/api/cadenas") {
+                pedir("GET", "/api/cadenas", callback);     // tal cual llega ({codigo, datos}): no es un estado
             } else {
                 pedir(plan.metodo, plan.ruta, (r) => {
-                    // 404: la lista cambió en la otra PC; se vuelve a pedir el estado y el menú se refresca
-                    if (r.codigo === 404) pedir("GET", "/status", responder);
-                    else if (r.codigo === 200 && plan.despues) {
+                    if (plan.ruta === "/api/sintonizar" && r.codigo !== 200) {
+                        // falló (una emisora que ya no existe, el sitio caído…): el applet recibe el {error} de la
+                        // API y después se refresca el estado
+                        callback(r);
+                        pedir("GET", "/status", (status) => this._aplicar(actualizar(status)));
+                    } else if (r.codigo === 404) {
+                        // la lista cambió en la otra PC; se vuelve a pedir el estado y el menú se refresca
+                        pedir("GET", "/status", responder);
+                    } else if (r.codigo === 200 && plan.despues) {
                         // elegiste emisora cuando nadie escuchaba: ahora sí se abre el stream en esta PC
                         this._correrReceptor(plan.despues, (e) => {
                             if (!e.error && e.codigo === 0 && plan.despues[0] === "on")

@@ -312,3 +312,48 @@ def test_el_modo_remoto_actualiza_escuchando_tras_un_volumen():
     cuerpo = js[js.index("    _pedirRemoto("):]
     cuerpo = cuerpo[:cuerpo.index("\n    }\n")]
     assert "AppletDir.logic.receptorTrasVolumen(" in cuerpo
+
+
+def _funcion(js, firma):
+    """El cuerpo de un método de la clase (hasta el siguiente cierre a cuatro espacios)."""
+    cuerpo = js[js.index(firma):]
+    return cuerpo[:cuerpo.index("\n    }\n")]
+
+
+def test_el_pedido_http_usa_el_timeout_de_la_logica():
+    js = _js()
+    assert "timeoutDe(" in js
+    assert not re.search(r"\bTIMEOUT_MS\b", js)     # el vencimiento ya no es una constante fija del applet
+
+
+def test_el_menu_arma_submenus_por_cadena():
+    js = _js()
+    assert "PopupSubMenuMenuItem" in js and "menuCadenas(" in js and '"/api/sintonizar"' in js
+    menu = _funcion(js, "    _reconstruirMenu() {")
+    assert "PopupSubMenuMenuItem" in menu and "menuCadenas(" in menu and "_sintonizarEn(" in menu
+
+
+def test_el_menu_pide_las_cadenas_al_abrirse():
+    js = _js()
+    assert '"open-state-changed"' in js and "_pedirCadenas(" in js
+    assert "_applet_context_menu.connect(\"open-state-changed\"" in js
+
+
+def test_los_logos_de_las_cadenas_los_baja_el_receptor():
+    js = _js()
+    cuerpo = _funcion(js, "    _actualizarLogos(")
+    assert '"logos"' in cuerpo and "CASSETTE_LAN_URL" in cuerpo and "firmaLogos(" in cuerpo
+    assert "_logosReintento" in cuerpo and "ICONOS_REINTENTO_MS" in cuerpo      # sin martillar si falla
+    assert "http://127.0.0.1:" in cuerpo                                         # en local, el servicio de esta PC
+
+
+def test_el_remoto_manda_el_cuerpo_y_devuelve_las_cadenas_crudas():
+    js = _js()
+    cuerpo = _funcion(js, "    _pedirRemoto(")
+    assert "plan.cuerpo" in cuerpo
+    rama = cuerpo[cuerpo.index('plan.ruta === "/api/cadenas"'):]
+    rama = rama[:rama.index("} else")]
+    assert "callback" in rama and "responder" not in rama      # las cadenas vuelven tal cual, no como un estado
+    # un sintonizar que falla vuelve al applet con su {error} y recién después se refresca el estado
+    falla = cuerpo[cuerpo.index('plan.ruta === "/api/sintonizar"'):]
+    assert falla.index("callback(r)") < falla.index('"/status"')
