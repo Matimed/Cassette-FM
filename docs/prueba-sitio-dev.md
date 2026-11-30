@@ -202,37 +202,71 @@ navegador (`cassette-dev web`) y tené a mano la de la notebook en otra ventana 
 Prueba en real del applet de la rama (menú por cadenas, dial con ▲ ▼ y oyentes sobre los logos). Hace falta la segunda
 cuenta de la parte E; sin ella se prueba la cadena propia.
 
-1. **Copia de seguridad** del applet instalado:
+**Antes de empezar, dos cuidados:**
+
+- El applet instalado apunta al puerto `7710`, que es la radio de siempre (la estable). Por eso el puerto `7711` se pone
+  **antes** de instalar el applet de la rama: abrir el dial o el menú con el puerto equivocado prendería la estable.
+- Con el puerto `7711` el applet sigue llamando al `cassette` de siempre (la CLI estable) para lo que no pasa por la API.
+  Si la de desarrollo no responde, el clic en el panel corre `cassette on` y **levanta la estable**; y «Nueva emisora…»
+  crea la emisora en la configuración estable. Por eso: tené `cassette-dev` levantada (`cassette-dev start`) durante toda
+  la prueba y no uses «Nueva emisora…».
+
+1. **Copia de seguridad** del applet instalado, con la fecha en el nombre (si ya existía una del mismo día, `cp -a`
+   copiaría adentro y no la reemplaza: se frena):
 
    ```fish
-   cp -a ~/.local/share/cinnamon/applets/cassette-fm@cassette-fm ~/cassette-applet-estable.bak
+   set respaldo ~/cassette-applet-estable-(date +%F).bak
+   test -e $respaldo; and echo "ya existe $respaldo: no sigas, borrala o cambiale el nombre"
+   cp -a ~/.local/share/cinnamon/applets/cassette-fm@cassette-fm $respaldo
    ```
 
-2. **Instalar el applet de la rama** encima del instalado (desde el worktree) y recargarlo: en Configuración del sistema
-   → Applets, quitarlo y volverlo a agregar, o reiniciar Cinnamon con `Alt+F2` y `r`.
+   Anotá el nombre (`ls -d ~/cassette-applet-estable-*.bak`): es el que se usa para volver atrás.
+
+2. **Puerto `7711`** en los ajustes del applet que ya está instalado (el viejo), con `cassette-dev` levantada. Todavía no
+   se instala nada de la rama.
+
+3. **Instalar el applet de la rama** encima del instalado (desde el worktree) y recargarlo: en Configuración del sistema
+   → Applets, quitarlo y volverlo a agregar, o reiniciar Cinnamon con `Alt+F2` y `r`. (Si lo quitás, el puerto vuelve a
+   `7710` al agregarlo: revisalo.)
 
    ```fish
    cp -a applet/cassette-fm@cassette-fm/. ~/.local/share/cinnamon/applets/cassette-fm@cassette-fm/
    ```
 
-   - Sin la segunda cuenta ya se puede probar lo de la cadena propia: las teclas, + − y el menú plano.
-   - Lo de las otras cadenas necesita la segunda cuenta.
-
-3. **Puerto** `7711` en los ajustes del applet (la instancia de desarrollo).
-
 4. **Probar:**
+   - Sin la segunda cuenta ya se puede probar lo de la cadena propia: las teclas, + − y el menú plano. Lo de las otras
+     cadenas necesita la segunda cuenta.
    - el menú con las dos cadenas (▶ en la que suena, oyentes al lado de cada emisora);
    - sintonizar la emisora de la otra cuenta desde el menú (puede tardar unos segundos);
+   - sintonizar una propia desde «Tu cadena», con la cuenta: la ▶ se mueve y el dial abre en esa cadena;
    - el dial con ▲ ▼ (tiene que dar la vuelta por las cadenas);
    - + − (y RePág / AvPág) para el volumen, Espacio para mutear;
-   - ver a la otra cuenta sobre el logo de su emisora (nunca a vos).
+   - ver a la otra cuenta sobre el logo de su emisora (nunca a vos);
+   - los logos de las cadenas ajenas, sin Cinnamon de por medio:
 
-5. **Volver atrás:** restaurar la copia, poner el puerto `7710` otra vez y recargar el applet.
+     ```fish
+     CASSETTE_LAN_URL=http://127.0.0.1:7711 python3 applet/cassette-fm@cassette-fm/lan_receiver.py logos
+     ls ~/.cache/cassette-fm/logos-cadenas
+     ```
+
+     (Imprime el mapa `{"usuario/emisora": ruta}` y la carpeta tiene un archivo por logo.)
+   - la misma emisora con el mismo nombre en las dos cadenas: cada una se sintoniza en su cadena, sin confundirse;
+   - un error: que la otra cuenta borre una emisora y elegirla con el dial abierto (el aviso sale en el dial) y con el
+     dial cerrado, desde el menú (sale una notificación);
+   - quitar el applet del panel con el dial abierto: no tiene que quedar nada colgado ni errores;
+   - los errores de GJS: mirá Looking Glass (`Alt+F2`, `lg`, pestaña «Errors») o `~/.xsession-errors` mientras probás.
+
+   **Lo que no se prueba acá:** el modo remoto (la radio de otra PC por la LAN). La instancia de desarrollo tiene la
+   `[lan]` apagada; eso queda cubierto por los tests.
+
+5. **Volver atrás:** restaurar la copia (la del paso 1), poner el puerto `7710` otra vez y recargar el applet.
 
    ```fish
    rm -rf ~/.local/share/cinnamon/applets/cassette-fm@cassette-fm
-   cp -a ~/cassette-applet-estable.bak ~/.local/share/cinnamon/applets/cassette-fm@cassette-fm
+   cp -a ~/cassette-applet-estable-AAAA-MM-DD.bak ~/.local/share/cinnamon/applets/cassette-fm@cassette-fm
    ```
+
+   (Con la fecha de tu copia.)
 
 ## Volver atrás
 
