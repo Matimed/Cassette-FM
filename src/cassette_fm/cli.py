@@ -427,7 +427,7 @@ def _tiene_emisoras_de_spotify(rutas) -> bool:
     return any(isinstance(e.get("fuente"), dict) and "spotify" in e["fuente"] for e in emisoras)
 
 
-def _registrar(args, rutas) -> int:
+def _registrar(args, rutas, aconsejar_reinicio: bool = True) -> int:
     from cassette_fm import cuenta
     try:
         if cuenta.leer(rutas) is not None:
@@ -455,7 +455,8 @@ def _registrar(args, rutas) -> int:
     elif _tiene_emisoras_de_spotify(rutas):
         print("Ojo: esta PC queda como receptor: sus emisoras no se publican (las publica otra PC de la cuenta).")
     # el servicio que ya corre leyó la cuenta (o su falta) al arrancar: el puente al sitio recién conecta al reiniciarlo
-    print(f"Reiniciá el servicio para que se conecte al sitio: `systemctl --user restart {config.unidad('cassette-fm')}`.")
+    if aconsejar_reinicio:
+        print(f"Reiniciá el servicio para que se conecte al sitio: `systemctl --user restart {config.unidad('cassette-fm')}`.")
     print("Para entrar a la web: `cassette web`.")
     return 0
 
@@ -471,9 +472,30 @@ def _setup(cfg, rutas, puerto: int) -> int:
 
     def abrir(url: str) -> None:
         try:
-            subprocess.Popen(["xdg-open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.Popen(["xdg-open", url], start_new_session=True, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
         except OSError:
-            print(f"Abrí este link en el navegador: {url}")
+            pass
+        print(f"Si no se abrió, copiá: {url}")
+
+    def despertar(sitio: str) -> bool:
+        """Un GET al sitio (Render duerme los servicios gratis y tardan en arrancar): cualquier respuesta HTTP, aun un
+        404, quiere decir que despertó."""
+        try:
+            urllib.request.urlopen(sitio.rstrip("/") + "/", timeout=90).close()
+        except urllib.error.HTTPError:
+            return True
+        except (urllib.error.URLError, OSError, http.client.HTTPException):
+            return False
+        return True
+
+    def nueva(nombre: str, link: str) -> int:
+        try:        # el paso del Client ID acaba de escribir config.toml: la emisora se crea con lo que quedó
+            cfg_actual = config.cargar_config(rutas.config)
+        except config.ErrorConfig:
+            cfg_actual = cfg
+        return _nueva(argparse.Namespace(nombre=nombre, playlist=link, voz=None, idioma=None, icono=None),
+                      cfg_actual, rutas, puerto)
 
     def estado() -> dict | None:
         try:
@@ -487,10 +509,10 @@ def _setup(cfg, rutas, puerto: int) -> int:
         unidades=config_home / "systemd" / "user",
         preguntar=leer, preguntar_secreto=lambda texto: leer(texto, secreto=True), abrir=abrir,
         correr=subprocess.call, estado=estado,
-        nueva=lambda nombre, link: _nueva(argparse.Namespace(nombre=nombre, playlist=link, voz=None, idioma=None,
-                                                             icono=None), cfg, rutas, puerto),
+        nueva=nueva, despertar=despertar,
         registrar=lambda sitio, link: _registrar(argparse.Namespace(sitio=sitio, link=link, usuario=None,
-                                                                    nombre=None, pc=None), rutas))
+                                                                    nombre=None, pc=None), rutas,
+                                                 aconsejar_reinicio=False))
     try:
         return asistente.correr_asistente(entorno)
     except KeyboardInterrupt:
@@ -903,6 +925,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.comando not in ("cuenta", "setup"):
             print(e, file=sys.stderr)
             return 1
+        if args.comando == "setup":
+            print(e, file=sys.stderr)        # sigue: el asistente justamente puede arreglar el Client ID
         cfg = config.Config()
     if args.comando == "setup":
         return _setup(cfg, rutas, getattr(args, "puerto", cfg.puerto))

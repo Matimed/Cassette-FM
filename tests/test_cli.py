@@ -1439,3 +1439,83 @@ def test_setup_anda_con_config_rota_y_arma_el_entorno_real(tmp_path, monkeypatch
     assert e.rutas == r and e.unidades == tmp_path / "xdg" / "systemd" / "user"
     assert (e.repo / "scripts" / "instalar-spotify.sh").exists()
     assert e.puerto == config.Config().puerto
+
+
+def _entorno_de_setup(monkeypatch, tmp_path):
+    """Corre `cassette setup` con el asistente falso y devuelve (Entorno armado, código)."""
+    from cassette_fm import asistente
+    visto = {}
+
+    def mira(entorno):
+        visto["e"] = entorno
+        return 0
+    monkeypatch.setattr(asistente, "correr_asistente", mira)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    return visto
+
+
+def test_setup_con_config_rota_muestra_el_error_y_sigue(tmp_path, monkeypatch, capsys):
+    r = _rutas_tmp(monkeypatch, tmp_path)
+    r.config.write_text("esto no es toml [")
+    visto = _entorno_de_setup(monkeypatch, tmp_path)
+    assert main(["setup"]) == 0
+    assert "e" in visto
+    assert str(r.config) in capsys.readouterr().err
+
+
+def test_setup_recarga_la_config_para_crear_la_emisora(tmp_path, monkeypatch):
+    from cassette_fm import cli
+    r = _rutas_tmp(monkeypatch, tmp_path)
+    visto = _entorno_de_setup(monkeypatch, tmp_path)
+    assert main(["setup"]) == 0
+    r.config.write_text('puerto = 7799\n[spotify]\nclient_id = "' + "a" * 32 + '"\n')    # lo que escribió el paso 2
+    recibido = {}
+    monkeypatch.setattr(cli, "_nueva", lambda args, cfg, rutas, puerto: recibido.update(cfg=cfg) or 0)
+    assert visto["e"].nueva("Sing", "link") == 0
+    assert recibido["cfg"].spotify.client_id == "a" * 32
+
+
+def test_setup_abre_links_sin_atar_el_proceso_y_los_imprime_siempre(tmp_path, monkeypatch, capsys):
+    _rutas_tmp(monkeypatch, tmp_path)
+    visto = _entorno_de_setup(monkeypatch, tmp_path)
+    assert main(["setup"]) == 0
+    llamadas = []
+    monkeypatch.setattr(subprocess, "Popen", lambda argv, **kw: llamadas.append((argv, kw)))
+    visto["e"].abrir("https://developer.spotify.com/dashboard")
+    argv, kw = llamadas[0]
+    assert argv == ["xdg-open", "https://developer.spotify.com/dashboard"] and kw["start_new_session"] is True
+    assert kw["stdout"] == subprocess.DEVNULL and kw["stderr"] == subprocess.DEVNULL
+    assert "Si no se abrió, copiá: https://developer.spotify.com/dashboard" in capsys.readouterr().out
+
+
+def test_setup_imprime_el_link_aunque_no_haya_xdg_open(tmp_path, monkeypatch, capsys):
+    _rutas_tmp(monkeypatch, tmp_path)
+    visto = _entorno_de_setup(monkeypatch, tmp_path)
+    assert main(["setup"]) == 0
+
+    def falla(*a, **k):
+        raise FileNotFoundError("xdg-open")
+    monkeypatch.setattr(subprocess, "Popen", falla)
+    visto["e"].abrir("https://x.example")
+    assert "Si no se abrió, copiá: https://x.example" in capsys.readouterr().out
+
+
+def test_setup_despertar_cuenta_cualquier_respuesta_http(tmp_path, monkeypatch, servidor_http):
+    _rutas_tmp(monkeypatch, tmp_path)
+    visto = _entorno_de_setup(monkeypatch, tmp_path)
+    assert main(["setup"]) == 0
+    servidor_http.responder("/", {"error": "no"}, codigo=404)
+    assert visto["e"].despertar(servidor_http.url) is True
+    assert visto["e"].despertar("http://127.0.0.1:1") is False
+
+
+def test_registrar_sin_aconsejar_el_reinicio(tmp_path, monkeypatch, capsys):
+    from cassette_fm import cli, config
+    _rutas_lan(tmp_path, monkeypatch)
+    _cuenta_falsa(monkeypatch)
+    args = SimpleNamespace(sitio=None, link="https://radio.example.com/asociar/abc", usuario=None, nombre=None, pc="pc")
+    assert cli._registrar(args, config.rutas(), aconsejar_reinicio=False) == 0
+    salida = capsys.readouterr().out
+    assert "Reiniciá el servicio" not in salida and "cassette web" in salida
+    assert cli._registrar(args, config.rutas()) == 0
+    assert "Reiniciá el servicio" in capsys.readouterr().out
