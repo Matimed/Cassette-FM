@@ -453,12 +453,20 @@ function emisoraAlEntrar(cadena, recordada) {
     return nombres.length ? nombres[0] : null;
 }
 
+// El pedido para sintonizar una emisora: la propia (sin usuario) va por /sintonizar, que entiende cualquier servicio
+// local (también uno anterior a las cadenas); la de otra cadena, por /api/sintonizar.
+function pedidoSintonizar(usuario, estacion) {
+    if (usuario === undefined || usuario === null || usuario === "") return { ruta: "/sintonizar", cuerpo: { estacion: estacion } };
+    return { ruta: "/api/sintonizar", cuerpo: { usuario: usuario, estacion: estacion } };
+}
+
 // {i, emisora}: la cadena de lo que suena (o la propia) y la emisora sintonizada en ella.
 function dialInicial(cadenas, estado) {
     const usuario = (estado && estado.usuario) || cadenas[0].usuario;
     const encontrada = cadenas.findIndex((c) => c.usuario === usuario);
     const i = encontrada < 0 ? 0 : encontrada;
-    const suena = estado && estado.estacion;
+    // lo que suena solo cuenta si se encontró su cadena: si no, un nombre igual en la propia sería otra emisora
+    const suena = encontrada < 0 ? null : estado && estado.estacion;
     const esta = suena && cadenas[i].emisoras.some((e) => e.nombre === suena);
     return { i: i, emisora: esta ? suena : emisoraAlEntrar(cadenas[i], null) };
 }
@@ -496,6 +504,6 @@ if (typeof module !== "undefined") {
         filaDial, teclaDial, muteada, crearCola, barraVolumen, iconoDe, volumenTrasRespuesta, receptorTrasVolumen,
         parsearUrlServidor, idEstacion, planRemoto, estadoRemoto, parsearReceptor, parsearIconos, musicaSonando,
         TIMEOUT_MS, TIMEOUT_SINTONIZAR_MS, timeoutDe, claveEmisora, cadenasODeEstado, esLaQueSuena, rotuloCadena,
-        rotuloOyentes, menuCadenas, cadenasDelDial, pasoCiclico, emisoraAlEntrar, dialInicial, firmaLogos, rutaLogo,
+        rotuloOyentes, menuCadenas, cadenasDelDial, pasoCiclico, emisoraAlEntrar, dialInicial, pedidoSintonizar, firmaLogos, rutaLogo,
     };
 }

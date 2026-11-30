@@ -539,6 +539,21 @@ test("dialInicial: abre en la cadena ajena que suena", () => {
   assert.deepEqual(L.dialInicial(c, null), { i: 0, emisora: "Rock" });
 });
 
+test("dialInicial: si la cadena que suena no está, no centra en la propia la emisora que suena", () => {
+  const c = L.cadenasDelDial(CADENAS);
+  // "Jazz" es de la cadena de "nadie", no de la propia, aunque la propia tenga una con el mismo nombre
+  assert.deepEqual(L.dialInicial(c, { encendida: true, estacion: "Jazz", usuario: "nadie" }), { i: 0, emisora: "Rock" });
+});
+
+test("pedidoSintonizar: sin usuario va por /sintonizar (anda con un servicio viejo) y con usuario por /api/sintonizar", () => {
+  for (const sinUsuario of ["", null, undefined]) {
+    assert.deepEqual(L.pedidoSintonizar(sinUsuario, "Jazz"), { ruta: "/sintonizar", cuerpo: { estacion: "Jazz" } });
+  }
+  assert.deepEqual(L.pedidoSintonizar("juan", "Cumbia"),
+                   { ruta: "/api/sintonizar", cuerpo: { usuario: "juan", estacion: "Cumbia" } });
+  assert.equal(L.timeoutDe("/sintonizar"), 3000);
+});
+
 test("teclaDial: ▲ ▼ cadena, + − y RePág/AvPág volumen", () => {
   assert.equal(L.teclaDial("Up"), "cadenaAnterior");
   assert.equal(L.teclaDial("Down"), "cadenaSiguiente");
