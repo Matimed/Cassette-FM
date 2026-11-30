@@ -129,8 +129,8 @@ escuchar la de desarrollo en esta PC: `cassette-dev on` (su volumen es aparte: `
 4. Cambiá de emisora desde la web y desde `cassette-dev next`.
 5. *Manual Deploy* → *Restart service* en Render: al volver, la cadena tiene que seguir ahí y la PC reconectarse sola.
 6. (Opcional) recuperar la cuenta: desde la web, *Sumar una PC* → en la notebook `cassette registrar --link <link>`.
-7. Mirá el uso de tráfico del mes después de un rato de escucha (`/api/estado` lo trae; la web lo va a mostrar en el
-   plan 3) y comparalo con el *Bandwidth* del panel de Render.
+7. Mirá el uso de tráfico del mes después de un rato de escucha (en el menú ⋮ de la web, o en `/api/estado`) y comparalo
+   con el *Bandwidth* del panel de Render.
 
 ## E. Emisoras de otras cadenas (con una segunda cuenta)
 
@@ -166,6 +166,36 @@ Render la imagen `:dev` con el código nuevo (ver «Cuando cambie el código del
    que llegó; sintonizar otra ajena falla con «no hay conexión con el sitio central».
 
 La cookie de sesión es una credencial: no la pegues en chats ni en el historial.
+
+## F. La web social (con la segunda cuenta)
+
+Con las dos cuentas de la parte E, la de la notebook publicando y las dos PCs conectadas. Abrí la web de esta PC en el
+navegador (`cassette-dev web`) y tené a mano la de la notebook en otra ventana o en el celular.
+
+1. **Ahora.** Con la notebook escuchando una emisora, en esta web tiene que aparecer «<nombre> escucha <emisora>» con el
+   rótulo «(cadena de …)» o «(tu cadena)»; tu propio nombre no aparece nunca. Con nadie escuchando dice «Nadie está
+   escuchando ahora». Se actualiza solo, a los 3 s.
+2. **Las cadenas.** Debajo, tu cadena primero y la de la otra cuenta después, cada emisora con su logo (o sus iniciales) y
+   los oyentes («🎧 …»). Que el logo de una emisora que cambiaste en la notebook se actualice a los 15 s.
+3. **Sintonizar de otra cadena.** Tocá una emisora de la otra cadena (o **ir ahí** en *Ahora*): el dial pasa a mostrar la
+   cadena de esa emisora, con «Cadena de …» arriba, y suena lo mismo que en la notebook. Elegir en el dial otra emisora de
+   esa cadena sigue en ella; tocar una tuya vuelve a tu cadena. Si las dos cadenas tienen una emisora con el mismo nombre, el
+   resaltado marca solo la de la cadena que suena.
+4. **La página de una cadena.** Abrí `https://cassette-fm-dev.onrender.com/<usuario de la notebook>`: solo esa cadena y
+   «← todas las cadenas». Con un usuario que no existe, «Esa cadena no existe». En una ventana sin sesión, la pantalla de
+   entrar.
+5. **Elegir receptor.** Con una segunda PC tuya en línea, en *Tus PCs* tocala: pasa a ser «la que escuchás», el dial y el
+   audio son los de ella y la elección sobrevive a recargar la página. Desasociá esa PC desde otra ventana: al recargar
+   la web vuelve sola a la del sitio.
+6. **Sin receptor.** Apagá la PC (o `systemctl --user stop cassette-fm-dev`): la web dice que tu PC no está conectada,
+   tocar una emisora o **ir ahí** muestra ese aviso sin mandar nada y el botón de escuchar queda apagado.
+7. **Tráfico.** En el menú ⋮ (en la compu, debajo de los controles) la línea «Audio del mes: … GB (… %)». Con
+   `LIMITE_TRAFICO_GB` bajo (por ejemplo 0.05) en el servicio de desarrollo se prueba el aviso (franja desde el 80 %) y el corte («Se terminó el
+   audio de este mes: la radio sigue sonando en tu PC», desde el 95 %).
+8. **Por qué no suena.** Con Spotify cerrado en esta PC, sintonizá una emisora de la otra cadena: la web muestra el aviso
+   de la PC una sola vez, no cada 3 s.
+9. **Segundo plano.** Con la pestaña oculta y sin escuchar, el panel de *Bandwidth* de Render no tiene que subir (la web no
+   consulta nada); escuchando, solo el estado cada 15 s.
 
 ## Volver atrás
 

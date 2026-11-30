@@ -142,7 +142,7 @@ def test_pagina_avisa_del_link_vencido_y_del_bloqueo(pagina):
 
 def test_pagina_no_muestra_comillas_invertidas(pagina):
     """Lo que lee la persona no lleva el `formato` de la terminal: en el HTML va <code>, y en los textos, nada."""
-    html = pagina[:pagina.index("<script>")]
+    html = pagina[:pagina.index("<script")]
     assert "`" not in html
     mensajes = pagina[pagina.index("const MENSAJES_ENTRAR"):].split("\n", 1)[0]
     assert "`" not in mensajes

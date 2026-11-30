@@ -24,7 +24,7 @@
     background: center / contain no-repeat; filter: blur(calc(60 * var(--u))) saturate(1.5); opacity: 0; transition: opacity .7s ease; }
   .amb.on { opacity: .38; }
 
-  #app { position: relative; height: 100dvh; overflow-y: auto; display: flex; flex-direction: column; align-items: center; justify-content: safe center;
+  #app { position: relative; height: 100dvh; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; align-items: center; justify-content: safe center;
     padding: env(safe-area-inset-top) calc(16 * var(--u)) env(safe-area-inset-bottom); }
   header { position: fixed; top: 0; left: 0; right: 0; display: flex; align-items: center; gap: calc(10 * var(--u));
     padding: calc(calc(14 * var(--u)) + env(safe-area-inset-top)) calc(18 * var(--u)) 0; z-index: 20; }
@@ -132,10 +132,46 @@
   #sumar .botones button { padding: calc(10 * var(--u)) calc(18 * var(--u)); border-radius: calc(99 * var(--u)); background: #ffffff1f; }
   #sumar .botones button.principal { background: var(--acento); color: #1a1008; font-weight: 700; }
 
+  /* el dial social: la franja del tráfico, la cadena de lo que suena, Ahora y las cadenas */
+  body:not(.login) #app { justify-content: flex-start; padding-top: calc(calc(64 * var(--u)) + env(safe-area-inset-top)); padding-bottom: calc(calc(36 * var(--u)) + env(safe-area-inset-bottom)); }
+  #franja { padding: calc(8 * var(--u)) calc(16 * var(--u)); border-radius: calc(12 * var(--u)); font-size: .85rem; text-align: center; max-width: 100%; }
+  #franja.aviso { background: #d9822b33; color: #ffd9a8; }
+  #franja.cortado { background: #b3403a55; color: #ffd6d0; }
+  #cadena-dial { font-size: .75rem; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--acento); }
+  #trafico-pie { font-size: .75rem; color: var(--tenue); text-align: center; }
+  #trafico-menu { padding: calc(6 * var(--u)) calc(10 * var(--u)); font-size: .8rem; color: var(--tenue); max-width: calc(260 * var(--u)); }
+  #social { width: min(calc(860 * var(--u)), 100%); display: flex; flex-direction: column; gap: calc(18 * var(--u)); margin-top: calc(26 * var(--u)); }
+  #social section { display: flex; flex-direction: column; gap: calc(10 * var(--u)); padding: calc(16 * var(--u)); border-radius: calc(18 * var(--u)); background: var(--caja);
+    backdrop-filter: blur(calc(12 * var(--u))); -webkit-backdrop-filter: blur(calc(12 * var(--u))); }
+  #social h2 { margin: 0; font-size: .75rem; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--tenue); }
+  #social h2 a { color: inherit; text-decoration: none; }
+  #social h2 a:hover { color: #fff; }
+  #social .vacio { margin: 0; color: var(--tenue); font-size: .9rem; }
+  #social .todas { align-self: flex-start; color: var(--tenue); font-size: .85rem; text-decoration: none; }
+  #social .todas:hover { color: #fff; }
+  .ahora { display: flex; align-items: center; gap: calc(10 * var(--u)); font-size: .92rem; }
+  .ahora .texto { flex: 1; min-width: 0; overflow-wrap: anywhere; line-height: 1.35; }
+  .ahora .texto small { color: var(--tenue); }
+  .ahora button { padding: calc(6 * var(--u)) calc(14 * var(--u)); border-radius: calc(99 * var(--u)); background: #ffffff1f; font-size: .8rem; flex: none; }
+  .ahora button:hover { background: #ffffff33; }
+  .emisoras { display: grid; grid-template-columns: repeat(auto-fill, minmax(calc(190 * var(--u)), 1fr)); gap: calc(8 * var(--u)); }
+  .emisora { display: flex; align-items: center; gap: calc(10 * var(--u)); padding: calc(8 * var(--u)); border-radius: calc(14 * var(--u)); background: #ffffff0f; text-align: left; min-width: 0; }
+  .emisora:hover { background: #ffffff1c; }
+  .emisora.suena { box-shadow: inset 0 0 0 calc(2 * var(--u)) var(--acento); }
+  .emisora .logo-chico { width: calc(44 * var(--u)); height: calc(44 * var(--u)); flex: none; position: relative; }
+  .emisora .logo-chico img, .emisora .logo-chico .sin-logo { width: 100%; height: 100%; display: block; object-fit: contain; }
+  .emisora .logo-chico .sin-logo { border-radius: 50%; display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: .95rem; color: #ffffffe6; }
+  .emisora .datos { display: flex; flex-direction: column; min-width: 0; }
+  .emisora .datos b { font-weight: 600; overflow-wrap: anywhere; line-height: 1.2; }
+  .emisora .datos small { color: var(--tenue); font-size: .78rem; overflow-wrap: anywhere; }
+  #tocar.apagado { opacity: .4; }
+  #pcs .pc button.elegir { background: #ffffff1f; color: #fff; }
+
   /* celular */
   body.movil header { padding-left: calc(16 * var(--u)); padding-right: calc(8 * var(--u)); }
   body.movil #menu-btn { display: flex; }
   body.movil #barra, body.movil #cal-web { display: none; }
+  body.movil #trafico-pie { display: none; }
   body.movil #radio { gap: calc(14 * var(--u)); }
   body.movil #fila { -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 9%, #000 91%, transparent 100%); mask-image: linear-gradient(90deg, transparent 0, #000 9%, #000 91%, transparent 100%); }
   body.movil #textos { width: min(calc(340 * var(--u)), 100%); }
@@ -171,6 +207,7 @@
     <div id="bloque-instalar" hidden><button id="instalar">Instalar app</button><hr></div>
     <button id="sumar-menu">Sumar una PC</button>
     <hr>
+    <div id="trafico-menu" hidden></div>
     <button id="salir-menu">Salir</button>
   </div>
 
@@ -188,12 +225,14 @@
   </div>
 
   <main id="radio" hidden>
+    <div id="franja" role="status" hidden></div>
     <div id="fila" role="listbox" aria-label="Emisoras">
       <div id="halo"></div>
       <div id="sobre"><span><svg class="i"><use href="#i-play"/></svg></span></div>
     </div>
 
     <div id="textos">
+      <div id="cadena-dial" hidden></div>
       <div id="nombre">…</div>
       <div id="tema"></div>
       <div id="vol"><svg class="i"><use href="#i-vol"/></svg><input id="volumen" type="range" min="0" max="100" step="1" aria-label="Volumen"><output id="vol-num" for="volumen">100</output></div>
@@ -209,21 +248,31 @@
       <button id="sumar-btn">Sumar una PC</button>
     </div>
     <div id="pcs" hidden></div>
+    <div id="trafico-pie" hidden></div>
     <audio id="audio" preload="none"></audio>
   </main>
+
+  <div id="social" hidden></div>
 </div>
 <div id="aviso" role="status"></div>
 
-<script>
+<script type="module">
+import { cadenaDeRuta, filasAhora, rotuloCadena, emisorasDelDial, esLaQueSuena, puedeSintonizar, textoOyentes, textoTrafico, avisoNuevo, conPc } from "/web/social.js";
+
 const $ = (id) => document.getElementById(id);
 const audio = $("audio"), fila = $("fila");
 const ETIQUETAS = { 32: "Ahorro de datos · 32", 64: "Baja · 64", 96: "Normal · 96", 160: "Alta · 160" };
 const mod = (a, n) => ((a % n) + n) % n;
 const guardado = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
 const guardar = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
+const olvidar = (k) => { try { localStorage.removeItem(k); } catch {} };
+const conMayuscula = (t) => t.charAt(0).toUpperCase() + t.slice(1);
 
 let escuchando = false, enLinea = true, sinAudio = false;
-let estado = null, usuario = "", nombres = [], iconos = {}, firmaLista = "";
+let estado = null, usuario = "", nombres = [], iconos = {}, firmaLista = "", dialUsuario = "";   // `iconos`: nombre -> url del logo (de la cadena del dial)
+let pcElegida = guardado("pc") || null, cadenas = null, presencia = null, ultimoAviso = null, firmaSocial = "";
+const rutaCadena = cadenaDeRuta(location.pathname);      // `/juan`: la página de esa cadena
+const claveDe = (dueno, nombre) => dueno + "\n" + nombre;
 let pos = 0, objetivo = 0, arrastrando = null, raf = 0, ultimoT = 0, mostrada = -1;
 let confirmada = null, pendiente = null, timerEnvio = 0, hayTimer = false, enviando = false, reenviar = false;
 let movil = false, G = {};
@@ -270,7 +319,7 @@ function aplicarVolumen() {
 }
 
 function abrirAudio() {
-  audio.src = "/api/escuchar?calidad=" + calidad + "&t=" + Date.now();
+  audio.src = conPc("/api/escuchar?calidad=" + calidad + "&t=" + Date.now(), pcElegida);
   audio.play().catch(() => {});
 }
 function cerrarAudio() { audio.pause(); audio.removeAttribute("src"); audio.load(); }
@@ -292,9 +341,11 @@ function pintarReproduccion() {
   if (!escuchando) document.body.classList.remove("cargando"); else if (audio.paused || audio.readyState < 3) document.body.classList.add("cargando");
   $("tocar").innerHTML = `<svg class="i"><use href="#${escuchando ? "i-pausa" : "i-play"}"/></svg>`;
   $("tocar").setAttribute("aria-label", escuchando ? "Pausar" : "Escuchar");
+  const sinReceptor = !!estado && !enLinea && !escuchando; $("tocar").classList.toggle("apagado", sinReceptor); $("tocar").setAttribute("aria-disabled", String(sinReceptor));
   if ("mediaSession" in navigator) navigator.mediaSession.playbackState = escuchando ? "playing" : "paused";
 }
 function alternar() {
+  if (!escuchando && estado) { const p = puedeSintonizar(estado); if (!p.ok) { aviso(conMayuscula(p.motivo)); return; } }     // sin receptor no hay música
   escuchando = !escuchando;
   if (escuchando) { aplicarVolumen(); abrirAudio(); if (volumenNativo) { const e = prepararEstatica(); if (e) e.ctx.suspend().catch(() => {}); } } else { pararEstatica(); cerrarAudio(); }
   pintarReproduccion();
@@ -354,21 +405,25 @@ function pararEstatica() {
 }
 
 /* ---------- red ---------- */
-async function api(metodo, ruta, cuerpo) {
-  const opciones = { method: metodo, headers: {} };
+async function api(metodo, ruta, cuerpo, cabeceras) {
+  const opciones = { method: metodo, headers: { ...cabeceras } };
   if (metodo === "POST") { opciones.headers["Content-Type"] = "application/json"; opciones.body = JSON.stringify(cuerpo || {}); }
   const r = await fetch(ruta, opciones);
   if (r.status === 401) { sinAcceso(); throw new Error("sin acceso"); }
   return r;
 }
 async function mensajeDe(r) { try { return (await r.json()).error || "no se pudo"; } catch { return "no se pudo"; } }
-function sinAcceso() { escuchando = false; sinAudio = false; estado = null; pararEstatica(); cerrarAudio(); pintarReproduccion(); mostrar(false); }
+function sinAcceso() {
+  escuchando = false; sinAudio = false; estado = null; cadenas = presencia = null; ultimoAviso = null; firmaSocial = ""; socialIniciado = false;
+  for (const c of Object.values(consultas)) c.etag = null;
+  pararEstatica(); cerrarAudio(); pintarReproduccion(); mostrar(false);
+}
 
 function mostrar(adentro) {
   const antes = $("radio").hidden;
   document.body.classList.toggle("login", !adentro);
   $("entrar").hidden = adentro; $("radio").hidden = !adentro; $("menu-btn").hidden = !adentro; $("salir").hidden = !adentro;
-  if (!adentro) { $("menu").hidden = true; cerrarSumar(); setAmbiente(null); $("error-entrar").textContent = mensajeEntrar; }
+  if (!adentro) { $("menu").hidden = true; $("social").hidden = true; cerrarSumar(); setAmbiente(null); $("error-entrar").textContent = mensajeEntrar; }
   else { if (mensajeEntrar) { aviso(mensajeEntrar); mensajeEntrar = ""; } if (antes) medir(); }
 }
 async function salir() {
@@ -379,7 +434,9 @@ async function salir() {
 $("salir").onclick = $("salir-menu").onclick = salir;
 
 /* ---------- el dial ---------- */
-const iconoUrl = (n) => "/api/icono/" + encodeURIComponent(usuario) + "/" + encodeURIComponent(n) + "?v=" + encodeURIComponent(iconos[n]);
+// El logo de una emisora de la cadena del dial: la ruta que da `/api/cadenas`; mientras no llegó, el de tu PC (`radio.iconos`: versiones).
+const iconoPropio = (n, versiones) => (versiones && versiones[n] ? "/api/icono/" + encodeURIComponent(usuario) + "/" + encodeURIComponent(n) + "?v=" + encodeURIComponent(versiones[n]) : null);
+const nombreCadena = (dueno) => { const c = cadenas && cadenas.cadenas.find((x) => x.usuario === dueno); return c ? c.nombre : dueno; };
 function iniciales(n) { const p = n.replace(/[^\p{L}\p{N} ]/gu, "").split(/\s+/).filter(Boolean); return ((p[0] || "?")[0] + (p.length > 1 ? p[1][0] : "")).toUpperCase(); }
 function sinLogo(n) {
   let h = 0; for (const c of n) h = (h * 31 + c.charCodeAt(0)) % 360;
@@ -432,7 +489,7 @@ function construirLogos() {
   nombres.forEach((nombre, i) => {
     const el = document.createElement("div"); el.className = "logo"; el.dataset.i = i; el.setAttribute("role", "option"); el.title = nombre;
     if (iconos[nombre]) {
-      const img = document.createElement("img"); img.alt = nombre; img.draggable = false; img.src = iconoUrl(nombre);
+      const img = document.createElement("img"); img.alt = nombre; img.draggable = false; img.src = iconos[nombre];
       img.onerror = () => img.replaceWith(sinLogo(nombre)); el.append(img);
     } else el.append(sinLogo(nombre));
     fila.insertBefore(el, ref);
@@ -470,14 +527,16 @@ function pintarTextos() {
   if (estado && estado.trafico && estado.trafico.cortado) tema = "Se terminó el audio de este mes";
   else if (estado && !enLinea) tema = "Tu PC está apagada o desconectada" + (radio && !nombre ? " (lo último: " + radio.estacion + ")" : "");
   else if (radio && !radio.encendida) tema = "Radio apagada · estática";
-  else if (radio && nombre && nombre !== radio.estacion) tema = "Sintonizando…";
+  else if (radio && nombre && !esLaQueSuena(radio, dialUsuario, nombre, usuario)) tema = "Sintonizando…";
   else if (radio) tema = radio.pista || "";
   $("tema").textContent = tema;
-  setAmbiente(nombre && iconos[nombre] ? iconoUrl(nombre) : null);
+  const ajena = !!dialUsuario && dialUsuario !== usuario;      // el dial muestra la cadena de lo que suena
+  $("cadena-dial").hidden = !ajena; $("cadena-dial").textContent = ajena ? "Cadena de " + nombreCadena(dialUsuario) : "";
+  setAmbiente(nombre && iconos[nombre] ? iconos[nombre] : null);
   const clave = nombre + "|" + (radio && radio.pista);
   if ("mediaSession" in navigator && nombre && clave !== ultimaFicha) {
     ultimaFicha = clave;
-    const arte = iconos[nombre] ? [{ src: iconoUrl(nombre), sizes: "512x512" }] : [];
+    const arte = iconos[nombre] ? [{ src: iconos[nombre], sizes: "512x512" }] : [];
     navigator.mediaSession.metadata = new MediaMetadata({ title: (radio && radio.pista) || nombre, artist: nombre, album: "cassette-fm", artwork: arte });
   }
 }
@@ -492,7 +551,8 @@ function setAmbiente(url) {
 
 /* ---------- cambiar de emisora: la pantalla se mueve en el acto, el pedido va de a uno y solo el último destino ---------- */
 function elegir(nuevoObjetivo) {
-  if (estado && !enLinea) { aviso("Tu PC está apagada o desconectada"); volverAlServidor(); return; }
+  const p = puedeSintonizar(estado);
+  if (estado && !p.ok) { aviso(conMayuscula(p.motivo)); volverAlServidor(); return; }
   objetivo = nuevoObjetivo; anim(); empezarEstatica();
   clearTimeout(timerEnvio); hayTimer = true; timerEnvio = setTimeout(() => { hayTimer = false; despachar(); }, 220);
   alCambiarMostrada();
@@ -502,25 +562,45 @@ const mover = (delta) => elegir(Math.round(objetivo) + delta);
 async function despachar() {
   const n = nombres.length; if (!n) return;
   const nombre = nombres[mod(Math.round(objetivo), n)];
-  if (nombre === confirmada) { pararEstatica(); return; }      // volvió a la que suena: no hay nada que sintonizar
+  const clave = claveDe(dialUsuario, nombre);
+  if (clave === confirmada) { pararEstatica(); return; }      // volvió a la que suena: no hay nada que sintonizar
   if (enviando) { reenviar = true; return; }
-  enviando = true; pendiente = { nombre, hasta: Date.now() + 6000 };
+  enviando = true; pendiente = { clave, hasta: Date.now() + 6000 };
   try {
-    const r = await api("POST", "/api/sintonizar", { estacion: nombre });
+    const r = await api("POST", conPc("/api/sintonizar", pcElegida), { usuario: dialUsuario, estacion: nombre });
     if (r.ok) {
-      confirmada = nombre;
+      confirmada = clave;
       if (escuchando) {
         abrirAudio(); esperandoAudio = true;
         clearTimeout(timerReintento); timerReintento = setTimeout(() => { if (esperandoAudio && escuchando) abrirAudio(); }, 5000);   // no sonó: se pide de nuevo
       }
     }   // entrar en la emisora nueva sin arrastrar el buffer
-    else { pararEstatica(); aviso(await mensajeDe(r)); pendiente = null; confirmada = radioDe() ? radioDe().estacion : null; volverAlServidor(); }
+    else { pararEstatica(); aviso(await mensajeDe(r)); pendiente = null; confirmada = claveRadio(radioDe()); volverAlServidor(); }
   } catch { pendiente = null; pararEstatica(); }
   enviando = false;
   if (reenviar) { reenviar = false; despachar(); return; }
   actualizar();
 }
 const radioDe = () => (estado && estado.receptor && estado.receptor.radio) || null;
+const claveRadio = (radio) => (radio ? claveDe(radio.usuario || usuario, radio.estacion) : null);
+
+// Tocar una emisora de la lista (o "ir ahí" en Ahora): se sintoniza en tu receptor, sea de tu cadena o de otra.
+async function sintonizarEn(dueno, nombre) {
+  const p = puedeSintonizar(estado);
+  if (!p.ok) { aviso(conMayuscula(p.motivo)); return; }          // sin receptor no se manda nada
+  if (esLaQueSuena(radioDe(), dueno, nombre, usuario)) { aviso("Esa ya está sonando"); return; }
+  if (enviando) return;
+  clearTimeout(timerEnvio); hayTimer = false; enviando = true; empezarEstatica();
+  try {
+    const r = await api("POST", conPc("/api/sintonizar", pcElegida), { usuario: dueno, estacion: nombre });
+    if (r.ok) {
+      confirmada = claveDe(dueno, nombre); pendiente = { clave: confirmada, hasta: Date.now() + 6000 };
+      if (escuchando) { abrirAudio(); esperandoAudio = true; clearTimeout(timerReintento); timerReintento = setTimeout(() => { if (esperandoAudio && escuchando) abrirAudio(); }, 5000); }
+      else aviso("Sintonizando " + nombre + "…");
+    } else { pararEstatica(); aviso(await mensajeDe(r)); }
+  } catch { pararEstatica(); }
+  enviando = false; actualizar();
+}
 function volverAlServidor() { const radio = radioDe(), i = radio ? nombres.indexOf(radio.estacion) : -1; if (i >= 0) irA(i); }
 
 /* ---------- gestos ---------- */
@@ -642,8 +722,9 @@ function pintarPcs(lista, receptor) {
   for (const pc of lista) {
     const elegida = !!receptor && receptor.en_linea && pc.pc === receptor.pc;
     const el = document.createElement("span"); el.className = "pc" + (elegida ? " elegida" : "") + (pc.en_linea ? "" : " apagada");
-    const texto = document.createElement("span");
-    texto.textContent = pc.nombre + " · " + (elegida ? "la que escuchás" : pc.en_linea ? "en línea" : "desconectada"); el.append(texto);
+    const rotuloPc = pc.nombre + " · " + (elegida ? "la que escuchás" : pc.en_linea ? "en línea" : "desconectada");
+    if (pc.en_linea && !elegida) el.append(boton(rotuloPc, () => elegirPc(pc), "elegir"));      // tocarla la elige como receptor de este navegador
+    else { const texto = document.createElement("span"); texto.textContent = rotuloPc; el.append(texto); }
     if (aConfirmar === pc.pc) {
       const pregunta = document.createElement("span"); pregunta.textContent = "¿Desasociarla? Para volver a usarla hay que sumarla de nuevo";
       el.append(pregunta, boton("Sí, desasociar", () => desasociar(pc), "peligro"), boton("Cancelar", () => confirmarPc(null), "cancelar"));
@@ -651,6 +732,15 @@ function pintarPcs(lista, receptor) {
     caja.append(el);
   }
 }
+// La PC que escucha este navegador: se guarda acá (no en la cuenta) y todas las llamadas llevan `?pc=`.
+function elegirPc(pc) {
+  pcElegida = String(pc.pc); guardar("pc", pcElegida);
+  ultimoAviso = null; confirmada = null; pendiente = null; firmaLista = "";
+  if (escuchando) abrirAudio();
+  aviso("Ahora escuchás en " + pc.nombre);
+  actualizar();
+}
+function olvidarPc() { pcElegida = null; olvidar("pc"); ultimoAviso = null; confirmada = null; pendiente = null; firmaLista = ""; }
 function confirmarPc(id) {
   aConfirmar = id; pintarPcs(pcs, receptorPcs);
   if (id !== null) $("pcs").querySelector("button.cancelar").focus();      // Enter no desasocia sin querer
@@ -669,33 +759,140 @@ async function desasociar(pc) {
 $("menu-btn").onclick = (e) => { e.stopPropagation(); const abre = $("menu").hidden; $("menu").hidden = !abre; $("menu-btn").setAttribute("aria-expanded", String(abre)); };
 document.addEventListener("click", (e) => { if (!$("menu").hidden && !e.target.closest("#menu")) { $("menu").hidden = true; $("menu-btn").setAttribute("aria-expanded", "false"); } });
 
+/* ---------- cadenas y presencia: se piden con If-None-Match (un 304 no trae cuerpo) y solo con la página a la vista ---------- */
+const consultas = { presencia: { ruta: "/api/presencia", etag: null }, cadenas: { ruta: "/api/cadenas", etag: null } };
+let socialIniciado = false;
+async function consultar(cual) {
+  const c = consultas[cual];
+  try {
+    const r = await api("GET", c.ruta, undefined, c.etag ? { "If-None-Match": c.etag } : undefined);
+    if (r.status === 304 || !r.ok) return;
+    const cuerpo = await r.json(); c.etag = r.headers.get("ETag");
+    if (cual === "cadenas") { cadenas = cuerpo; aplicarRadio(false); alCambiarMostrada(); } else presencia = cuerpo;
+    pintarSocial();
+  } catch {}
+}
+const aLaVista = () => !document.hidden && !$("radio").hidden;
+
+function seccion(titulo) {
+  const el = document.createElement("section"), h = document.createElement("h2");
+  if (typeof titulo === "string") h.textContent = titulo; else h.append(titulo);
+  el.append(h); return { el, h };
+}
+function parrafo(texto) { const p = document.createElement("p"); p.className = "vacio"; p.textContent = texto; return p; }
+function logoChico(nombre, icono) {
+  const caja = document.createElement("span"); caja.className = "logo-chico";
+  if (icono) { const img = document.createElement("img"); img.alt = ""; img.loading = "lazy"; img.src = icono; img.onerror = () => img.replaceWith(sinLogo(nombre)); caja.append(img); }
+  else caja.append(sinLogo(nombre));
+  return caja;
+}
+function pintarEmisora(dueno, e, sonando) {
+  const b = document.createElement("button"); b.className = "emisora" + (sonando ? " suena" : ""); b.onclick = () => sintonizarEn(dueno, e.nombre);
+  const datos = document.createElement("span"); datos.className = "datos";
+  const nombre = document.createElement("b"); nombre.textContent = e.nombre;
+  const oyentes = document.createElement("small"); oyentes.textContent = textoOyentes(e.oyentes);
+  datos.append(nombre, oyentes); b.append(logoChico(e.nombre, e.icono), datos); return b;
+}
+// Se repinta solo si algo cambió: llegan cada 3 s y no pueden sacarle el foco a nadie.
+function pintarSocial() {
+  const caja = $("social");
+  if (!estado || !usuario) { caja.hidden = true; return; }
+  const radio = radioDe();
+  const firma = JSON.stringify([rutaCadena, usuario, presencia, cadenas, radio && claveRadio(radio)]);
+  if (firma === firmaSocial) { caja.hidden = false; return; }
+  firmaSocial = firma; caja.hidden = false; caja.replaceChildren();
+  if (rutaCadena) {
+    const a = document.createElement("a"); a.className = "todas"; a.href = "/"; a.textContent = "← todas las cadenas"; caja.append(a);
+  } else {
+    const ahora = seccion("Ahora");
+    const filas = filasAhora(presencia, cadenas, usuario);
+    if (!filas.length) ahora.el.append(parrafo("Nadie está escuchando ahora"));
+    for (const f of filas) {
+      const fila = document.createElement("div"); fila.className = "ahora";
+      const texto = document.createElement("span"); texto.className = "texto";
+      const quien = document.createElement("b"); quien.textContent = f.nombre;
+      const rotulo = document.createElement("small"); rotulo.textContent = " " + rotuloCadena(f);
+      texto.append(quien, " escucha " + f.emisora, rotulo);
+      const e = presencia.escuchando.find((x) => x.usuario === f.usuario);
+      fila.append(texto, boton("ir ahí", () => sintonizarEn(e.sintonia.usuario, f.emisora)));
+      ahora.el.append(fila);
+    }
+    caja.append(ahora.el);
+  }
+  if (!cadenas) { if (rutaCadena) caja.append(parrafo("Cargando…")); return; }
+  const lista = cadenas.cadenas.filter((c) => !rutaCadena || c.usuario === rutaCadena);
+  if (rutaCadena && !lista.length) { caja.append(parrafo("Esa cadena no existe")); return; }
+  for (const c of lista) {
+    let titulo;
+    if (rutaCadena) titulo = "Cadena de " + c.nombre;
+    else { titulo = document.createElement("a"); titulo.href = "/" + encodeURIComponent(c.usuario); titulo.textContent = (c.usuario === usuario ? "Tu cadena" : "Cadena de " + c.nombre); }
+    const sec = seccion(titulo);
+    if (!c.emisoras.length) sec.el.append(parrafo("Todavía no publicó emisoras"));
+    const grilla = document.createElement("div"); grilla.className = "emisoras";
+    for (const e of c.emisoras) grilla.append(pintarEmisora(c.usuario, e, esLaQueSuena(radio, c.usuario, e.nombre, usuario)));
+    if (c.emisoras.length) sec.el.append(grilla);
+    caja.append(sec.el);
+  }
+}
+
+/* ---------- tráfico del mes ---------- */
+function pintarTrafico(trafico) {
+  const t = textoTrafico(trafico);
+  $("trafico-menu").textContent = $("trafico-pie").textContent = t.texto;
+  $("trafico-menu").hidden = !t.texto; $("trafico-pie").hidden = !t.texto || t.nivel !== "ok";      // con aviso ya está la franja
+  $("franja").hidden = t.nivel === "ok"; $("franja").textContent = t.texto; $("franja").className = t.nivel;
+}
+
 /* ---------- estado ---------- */
 let firmaCal = "", ultimoEstado = 0;
+// La lista del dial es la cadena de lo que suena; lo que suena y el pedido en curso mandan sobre dónde está el dial.
+function aplicarRadio(primera) {
+  const radio = radioDe(); if (!radio) return;
+  const dial = emisorasDelDial(estado, cadenas, usuario), lista = dial.emisoras.map((e) => e.nombre);
+  const nuevos = {}; for (const e of dial.emisoras) nuevos[e.nombre] = e.icono || (dial.usuario === usuario ? iconoPropio(e.nombre, radio.iconos) : null);
+  const firma = JSON.stringify([dial.usuario, lista, nuevos]);
+  if (firma !== firmaLista) {
+    firmaLista = firma; const actual = nombres[mostrada], mismaCadena = dial.usuario === dialUsuario;
+    dialUsuario = dial.usuario; nombres = lista; iconos = nuevos; construirLogos();
+    if (mismaCadena && actual && lista.includes(actual)) irA(lista.indexOf(actual), true);
+  }
+  if (pendiente && Date.now() < pendiente.hasta && claveRadio(radio) !== pendiente.clave) { /* el pedido sigue en curso */ }
+  else {
+    pendiente = null; confirmada = claveRadio(radio);
+    const i = dial.usuario === (radio.usuario || usuario) ? nombres.indexOf(radio.estacion) : -1;
+    if (i >= 0 && !arrastrando && !hayTimer && !enviando && mod(Math.round(objetivo), nombres.length) !== i) irA(i, primera === true || mostrada < 0);
+  }
+}
 async function actualizar(primera) {
   ultimoEstado = Date.now();
   let e;
-  try { e = await (await api("GET", "/api/estado")).json(); } catch { return; }
+  try {
+    const [r] = await Promise.all([api("GET", conPc("/api/estado", pcElegida)), cadenas ? null : consultar("cadenas")]);
+    if (!r.ok) { if (pcElegida && (r.status === 404 || r.status === 400)) { olvidarPc(); return actualizar(primera); } return; }     // la PC guardada ya no es de la cuenta
+    e = await r.json();
+  } catch { return; }
+  if (pcElegida && !(e.receptores || []).some((pc) => String(pc.pc) === pcElegida)) { olvidarPc(); return actualizar(primera); }
   mostrar(true);
   estado = e; usuario = e.usuario || ""; enLinea = !!(e.receptor && e.receptor.en_linea);
   pintarPcs(e.receptores || [], e.receptor);
+  pintarTrafico(e.trafico);
   if (sinAudio && escuchando && puedeEscuchar()) { sinAudio = false; abrirAudio(); }     // volvió la PC o el mes: retoma el audio
   const cal = (e.calidades && e.calidades.length ? e.calidades : [32, 64, 96, 160]);
   if (JSON.stringify(cal) !== firmaCal) { firmaCal = JSON.stringify(cal); pintarCalidades(cal); }
   const radio = e.receptor && e.receptor.radio;
   if (radio) {
-    const lista = radio.estaciones || [];
-    iconos = radio.iconos || {};
-    const firma = JSON.stringify([usuario, lista, iconos]);
-    if (firma !== firmaLista) { firmaLista = firma; const actual = nombres[mostrada]; nombres = lista; construirLogos(); if (actual && lista.includes(actual)) irA(lista.indexOf(actual), true); }
-    if (pendiente && Date.now() < pendiente.hasta && radio.estacion !== pendiente.nombre) { /* el pedido sigue en curso */ }
-    else {
-      pendiente = null; confirmada = radio.estacion;
-      const i = nombres.indexOf(radio.estacion);
-      if (i >= 0 && !arrastrando && !hayTimer && !enviando && mod(Math.round(objetivo), nombres.length) !== i) irA(i, primera === true || mostrada < 0);
-    }
+    aplicarRadio(primera);
+    const av = avisoNuevo(radio.aviso, ultimoAviso, e.receptor.pc);       // por qué no suena una emisora: una sola vez
+    if (av.clave !== null) ultimoAviso = av.clave;
+    if (av.texto) aviso(av.texto);
   }
   pintarReproduccion();
+  iniciarSocial();
   mostrada = -1; alCambiarMostrada();
+}
+function iniciarSocial() {
+  if (!socialIniciado) { socialIniciado = true; consultar("presencia"); if (!cadenas) consultar("cadenas"); }
+  pintarSocial();
 }
 
 if ("mediaSession" in navigator) {
@@ -710,12 +907,15 @@ if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").cat
 pintarVolumen(); medir();
 actualizar(true);
 // Cada 3 s a la vista; en segundo plano (escuchando con la pantalla apagada), cada 15 s: cada pedido cuenta para el tráfico del mes.
+// La presencia (cada 3 s) y las cadenas (cada 15 s) solo se piden con la página a la vista.
 setInterval(() => {
   if ($("radio").hidden || (document.hidden && !escuchando)) return;
   if (document.hidden && Date.now() - ultimoEstado < 15000) return;
   actualizar();
 }, 3000);
-document.addEventListener("visibilitychange", () => { if (!document.hidden && !$("radio").hidden) actualizar(); });
+setInterval(() => { if (aLaVista()) consultar("presencia"); }, 3000);
+setInterval(() => { if (aLaVista()) consultar("cadenas"); }, 15000);
+document.addEventListener("visibilitychange", () => { if (aLaVista()) { actualizar(); consultar("presencia"); consultar("cadenas"); } });
 </script>
 </body>
 </html>

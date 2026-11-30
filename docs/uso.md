@@ -189,6 +189,27 @@ acabó el tráfico del mes el audio se corta («Se terminó el audio de este mes
 En el dial de la web solo tienen logo las emisoras de Spotify, que son las que se publican en el sitio (con su logo, si
 tienen uno); las de carpeta aparecen igual, pero con sus iniciales en vez del logo.
 
+**La web social.** Debajo del dial:
+
+- **Ahora**: quién escucha qué en este momento (nunca vos), con la cadena de cada emisora («tu cadena» o «cadena de Juan»)
+  y un botón **ir ahí** que la sintoniza en tu receptor.
+- **Las cadenas**: la tuya primero y después las de los demás, con el logo de cada emisora y quién la escucha. Tocar una
+  emisora la sintoniza; el título de cada cadena lleva a su página, `https://<sitio>/<usuario>`, que muestra solo esa
+  cadena (con un link «← todas las cadenas»). Sin sesión, esa dirección muestra la pantalla de entrar.
+- **El dial** muestra la cadena de lo que está sonando (con su nombre arriba cuando no es la tuya): arrastrar o elegir
+  ahí sintoniza otra emisora de esa cadena. Una emisora con el mismo nombre en dos cadenas no se confunde: se
+  distingue por la cadena.
+- **Tu receptor**: si tenés más de una PC, en *Tus PCs* tocá una que esté en línea para que este navegador la use
+  (queda guardada en el navegador, no en la cuenta). Si no elegís, el sitio usa la que suena. Sin ninguna PC en línea,
+  la web lo dice y no se puede escuchar ni sintonizar.
+- **Tráfico del mes**: en el menú ⋮ (en la compu, debajo de los controles) se ve cuánto audio se usó, por ejemplo
+  «Audio del mes: 1,2 de 5 GB (25 %)». Desde el 80 % aparece además una franja arriba del dial, y desde el 95 % el audio
+  se corta pero la radio sigue sonando en tu PC.
+- **Por qué no suena**: si la PC no pudo cargar una emisora, la web muestra el aviso una sola vez («Rock: …»).
+
+La presencia se consulta cada 3 s y las cadenas cada 15 s, solo con la página a la vista, y un 304 no trae cuerpo: dejar
+la pestaña abierta en segundo plano no gasta tráfico del sitio (salvo el estado cada 15 s mientras se escucha).
+
 ### Emisoras de otras cadenas
 
 Con la PC registrada, además de tu cadena ves las de las demás cuentas del sitio y podés sintonizar sus emisoras:

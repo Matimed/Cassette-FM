@@ -131,12 +131,13 @@ el splash oscuro; la reproducción sigue con la pantalla apagada y se maneja des
 |---|---|---|
 | `POST /api/registro` `{codigo, usuario, nombre, pc}` | cualquiera | Cuenta nueva con su primera PC: 201 `{token, usuario, publica: true}`. |
 | `POST /api/asociar` `{link, pc}` | cualquiera | Suma una PC con el link: 201 `{token, usuario, publica}` (`publica` es `true` solo si la cuenta no tenía ninguna PC que publique). |
+| `GET /<usuario>` | cualquiera | La página de la web (`index.html`) abierta en la cadena de ese usuario (la web muestra solo esa cadena); 404 si no es un nombre de usuario válido. Las rutas del sitio (`/api/…`, `/casa/…`, `/web/…`, `/admin/…`, `/entrar/…`, `/salud`) tienen prioridad. |
 | `GET /entrar/<link>` | cualquiera | La página con el botón *Entrar* (no gasta el link ni dice de quién es). |
 | `POST /entrar` (formulario, campo `link`) | cualquiera | El botón: gasta el link, pone la cookie y manda a `/`; si el link no vale, a `/?entrar=vencido` (o `/?entrar=bloqueado`). Un formulario de otro sitio (`Origin` ajeno) recibe 403. |
 | `POST /api/salir` | sesión | Borra la cookie. |
-| `GET /api/estado` | sesión | `{usuario, nombre, receptor, receptores, calidades, trafico}`. |
+| `GET /api/estado` | sesión | `{usuario, nombre, receptor, receptores, calidades, trafico}`; con `?pc=<id>` el `receptor` es esa PC (de tu cuenta, en línea o no; 404 si no es tuya). La web guarda la elegida y la manda en todas sus llamadas. |
 | `POST /api/sintonizar` `{usuario?, estacion}` | sesión | Orden al receptor elegido (o al de `?pc=<id>`, que tiene que ser de tu cuenta: si no, 404); también `/api/siguiente` y `/api/anterior`. Sin `usuario` (o con el tuyo) es una emisora tuya; con el de otra cuenta, la receptora pide la emisora al sitio. 404 si ese usuario o esa emisora no existen en la cadena publicada; 503 sin receptor en línea. |
-| `GET /api/cadenas` | sesión | `{cadenas: [{usuario, nombre, emisoras: [{nombre, icono, oyentes: [{usuario, nombre}]}]}]}`: las cadenas de todos, la tuya primero, con el logo (`icono` es una ruta `/api/icono/…?v=`) y quién escucha cada emisora, sin contarte a vos. |
+| `GET /api/cadenas` | sesión | Con `ETag`/`If-None-Match` (304 si no cambió). `{cadenas: [{usuario, nombre, emisoras: [{nombre, icono, oyentes: [{usuario, nombre}]}]}]}`: las cadenas de todos, la tuya primero, con el logo (`icono` es una ruta `/api/icono/…?v=`) y quién escucha cada emisora, sin contarte a vos. |
 | `GET /api/presencia` | sesión | `{escuchando: [{usuario, nombre, sintonia: {usuario, emisora}}]}`: quién escucha qué (una vez por cuenta, sin quien pregunta). Con `ETag`/`If-None-Match`: 304 si no cambió. |
 | `GET /api/escuchar?calidad=64` | sesión | El MP3 en vivo del receptor (32, 64, 96 o 160 kbps). 503 si se terminó el tráfico del mes. |
 | `GET /api/icono/<usuario>/<emisora>?v=<versión>` | sesión o token de la PC | El logo publicado de una emisora de cualquier cadena (la PC los baja con su token para las ajenas). |
@@ -192,6 +193,10 @@ Corren con el pytest del repo:
 ```fish
 .venv/bin/pytest relay/tests
 ```
+
+La lógica de la web está aparte, en `web/social.js` (un módulo sin DOM que `index.html` importa), y se prueba con
+`node --test relay/web/tests/`; el pytest de arriba también la corre (si hay `node`) y revisa que el script de
+`index.html` compile.
 
 Los del almacén y del arranque con base también corren contra Postgres si está `CASSETTE_TEST_PG`:
 
