@@ -210,8 +210,6 @@ test("filaDial: sin actual, la primera en el centro", () => {
 test("teclaDial", () => {
   assert.equal(L.teclaDial("Left"), "anterior");
   assert.equal(L.teclaDial("Right"), "siguiente");
-  assert.equal(L.teclaDial("Up"), "subir");
-  assert.equal(L.teclaDial("Down"), "bajar");
   assert.equal(L.teclaDial("Escape"), "cerrar");
   assert.equal(L.teclaDial("a"), null);
 });
@@ -414,13 +412,14 @@ test("parsearIconos: la salida de lan_receiver.py icons", () => {
 
 test("musicaSonando: la emisora pedida ya tiene un tema distinto del que había", () => {
   const ya = { encendida: true, estacion: "B", pista: "Nuevo - Tema", volumen: 50 };
-  assert.equal(L.musicaSonando(ya, "B", "Viejo - Tema"), true);
-  assert.equal(L.musicaSonando({ ...ya, pista: "Viejo - Tema" }, "B", "Viejo - Tema"), false);   // sigue el tema viejo
-  assert.equal(L.musicaSonando({ ...ya, pista: null }, "B", "Viejo - Tema"), false);               // todavía carga
-  assert.equal(L.musicaSonando({ ...ya, estacion: "A" }, "B", "Viejo - Tema"), false);
-  assert.equal(L.musicaSonando({ ...ya, encendida: false }, "B", null), false);
-  assert.equal(L.musicaSonando(ya, "B", null), true);                                              // al abrir con la radio apagada
-  assert.equal(L.musicaSonando(null, "B", null), false);
+  const m = (e, estacion, antes) => L.musicaSonando(e, "yo", "yo", estacion, antes);
+  assert.equal(m(ya, "B", "Viejo - Tema"), true);
+  assert.equal(m({ ...ya, pista: "Viejo - Tema" }, "B", "Viejo - Tema"), false);   // sigue el tema viejo
+  assert.equal(m({ ...ya, pista: null }, "B", "Viejo - Tema"), false);               // todavía carga
+  assert.equal(m({ ...ya, estacion: "A" }, "B", "Viejo - Tema"), false);
+  assert.equal(m({ ...ya, encendida: false }, "B", null), false);
+  assert.equal(m(ya, "B", null), true);                                              // al abrir con la radio apagada
+  assert.equal(m(null, "B", null), false);
 });
 
 test("receptorTrasVolumen: en 0 deja de escuchar y subir desde cerrado vuelve a escuchar", () => {
@@ -430,4 +429,160 @@ test("receptorTrasVolumen: en 0 deja de escuchar y subir desde cerrado vuelve a 
   assert.deepEqual(L.receptorTrasVolumen(cerrado, 10), { escuchando: true, volumen: 10, error: null });
   assert.deepEqual(L.receptorTrasVolumen(escuchando, 60), { escuchando: true, volumen: 60, error: null });
   assert.equal(L.receptorTrasVolumen({ escuchando: false, volumen: 70, error: null }, 60).escuchando, false);
+});
+
+// --- Cadenas: el menú y el dial ---
+
+const CADENAS = [
+  { usuario: "yo", nombre: "Yo", emisoras: [{ nombre: "Rock", icono: "/api/icono/yo/Rock?v=1", oyentes: [] },
+                                             { nombre: "Jazz", icono: null, oyentes: [] }] },
+  { usuario: "juan", nombre: "Juan", emisoras: [{ nombre: "Rock", icono: null, oyentes: [{ usuario: "ana", nombre: "Ana" }] },
+                                                 { nombre: "Cumbia", icono: "/api/icono/juan/Cumbia?v=z", oyentes: [] }] },
+  { usuario: "eva", nombre: "Eva", emisoras: [] },
+];
+
+test("timeoutDe: sintonizar espera 20 s", () => {
+  assert.equal(L.timeoutDe("/api/sintonizar"), 20000);
+  assert.equal(L.timeoutDe("/estado"), 3000);
+  assert.equal(L.TIMEOUT_MS, 3000);
+  assert.equal(L.TIMEOUT_SINTONIZAR_MS, 20000);
+});
+
+test("claveEmisora: usuario/emisora", () => {
+  assert.equal(L.claveEmisora("juan", "Rock"), "juan/Rock");
+});
+
+test("esLaQueSuena: misma emisora en dos cadenas", () => {
+  const ajena = { encendida: true, estacion: "Rock", usuario: "juan" };
+  assert.equal(L.esLaQueSuena(ajena, "yo", "juan", "Rock"), true);
+  assert.equal(L.esLaQueSuena(ajena, "yo", "yo", "Rock"), false);
+  const propia = { encendida: true, estacion: "Rock", usuario: null };
+  assert.equal(L.esLaQueSuena(propia, "yo", "juan", "Rock"), false);
+  assert.equal(L.esLaQueSuena(propia, "yo", "yo", "Rock"), true);
+  const apagada2 = { ...ajena, encendida: false };
+  assert.equal(L.esLaQueSuena(apagada2, "yo", "juan", "Rock"), false);
+  assert.equal(L.esLaQueSuena({ ...propia, encendida: false }, "yo", "yo", "Rock"), false);
+});
+
+test("rotuloOyentes", () => {
+  const o = (...n) => n.map((x) => ({ usuario: x.toLowerCase(), nombre: x }));
+  assert.equal(L.rotuloOyentes([]), "");
+  assert.equal(L.rotuloOyentes(o("Ana")), "Ana");
+  assert.equal(L.rotuloOyentes(o("Ana", "Juan")), "Ana, Juan");
+  assert.equal(L.rotuloOyentes(o("Ana", "Juan", "Eva", "Leo")), "Ana, Juan +2");
+});
+
+test("rotuloCadena", () => {
+  assert.equal(L.rotuloCadena(CADENAS[0], 0), "Tu cadena");
+  assert.equal(L.rotuloCadena(CADENAS[1], 1), "Cadena de Juan");
+  assert.equal(L.rotuloCadena({ usuario: "sin", nombre: "", emisoras: [] }, 2), "Cadena de sin");
+});
+
+test("menuCadenas: marca la que suena solo en su cadena y muestra oyentes", () => {
+  const estado = { encendida: true, estacion: "Rock", usuario: "juan" };
+  const m = L.menuCadenas(CADENAS, estado);
+  assert.equal(m.plano, false);
+  assert.equal(m.cadenas[1].titulo, "▶ Cadena de Juan");
+  assert.equal(m.cadenas[0].titulo, "    Tu cadena");
+  assert.equal(m.cadenas[1].emisoras[0].texto, "▶ Rock  · Ana");
+  assert.equal(m.cadenas[0].emisoras[0].texto, "    Rock");
+  assert.equal(m.cadenas[1].emisoras[0].usuario, "juan");
+  assert.equal(m.cadenas[1].emisoras[0].estacion, "Rock");
+});
+
+test("menuCadenas: cadena vacía", () => {
+  const m = L.menuCadenas(CADENAS, null);
+  assert.deepEqual(m.cadenas[2].emisoras, [{ texto: "    (sin emisoras)", usuario: null, estacion: null }]);
+});
+
+test("menuCadenas: una sola cadena es plana", () => {
+  const m = L.menuCadenas([CADENAS[0]], { encendida: true, estacion: "Rock", usuario: null });
+  assert.equal(m.plano, true);
+  assert.equal(m.cadenas[0].emisoras[0].texto, "▶ Rock");
+});
+
+test("cadenasODeEstado: sin /api/cadenas usa el estado", () => {
+  const una = L.cadenasODeEstado({ codigo: 404, datos: { error: "x" } }, { estaciones: ["A", "B"] });
+  assert.deepEqual(una, [{ usuario: "", nombre: "", emisoras: [{ nombre: "A", icono: null, oyentes: [] },
+                                                              { nombre: "B", icono: null, oyentes: [] }] }]);
+  assert.equal(L.cadenasODeEstado({ codigo: 200, datos: { cadenas: CADENAS } }, null), CADENAS);
+  const caida = L.cadenasODeEstado({ codigo: 0, datos: null }, null);
+  assert.equal(caida.length, 1);
+  assert.deepEqual(caida[0].emisoras, []);
+  assert.equal(L.cadenasODeEstado({ codigo: 200, datos: { cadenas: [] } }, { estaciones: ["A"] })[0].emisoras.length, 1);
+});
+
+test("cadenasDelDial: saltea las ajenas vacías", () => {
+  assert.deepEqual(L.cadenasDelDial(CADENAS).map((c) => c.usuario), ["yo", "juan"]);
+  const vacia = [{ usuario: "yo", nombre: "Yo", emisoras: [] }, CADENAS[1]];
+  assert.deepEqual(L.cadenasDelDial(vacia).map((c) => c.usuario), ["yo", "juan"]);
+});
+
+test("pasoCiclico: da toda la vuelta", () => {
+  assert.equal(L.pasoCiclico(3, 2, +1), 0);
+  assert.equal(L.pasoCiclico(3, 0, -1), 2);
+  assert.equal(L.pasoCiclico(1, 0, +1), 0);
+});
+
+test("emisoraAlEntrar", () => {
+  assert.equal(L.emisoraAlEntrar(CADENAS[1], "Cumbia"), "Cumbia");
+  assert.equal(L.emisoraAlEntrar(CADENAS[1], "Nada"), "Rock");     // la que tiene oyentes
+  assert.equal(L.emisoraAlEntrar(CADENAS[0], null), "Rock");
+  assert.equal(L.emisoraAlEntrar(CADENAS[2], null), null);
+});
+
+test("dialInicial: abre en la cadena ajena que suena", () => {
+  const c = L.cadenasDelDial(CADENAS);
+  assert.deepEqual(L.dialInicial(c, { encendida: true, estacion: "Cumbia", usuario: "juan" }), { i: 1, emisora: "Cumbia" });
+  assert.deepEqual(L.dialInicial(c, { encendida: true, estacion: "Jazz", usuario: null }), { i: 0, emisora: "Jazz" });
+  assert.deepEqual(L.dialInicial(c, { encendida: true, estacion: "Rock", usuario: "nadie" }), { i: 0, emisora: "Rock" });
+  assert.deepEqual(L.dialInicial(c, null), { i: 0, emisora: "Rock" });
+});
+
+test("teclaDial: ▲ ▼ cadena, + − y RePág/AvPág volumen", () => {
+  assert.equal(L.teclaDial("Up"), "cadenaAnterior");
+  assert.equal(L.teclaDial("Down"), "cadenaSiguiente");
+  for (const t of ["plus", "KP_Add", "Page_Up"]) assert.equal(L.teclaDial(t), "subir", t);
+  for (const t of ["minus", "KP_Subtract", "Page_Down"]) assert.equal(L.teclaDial(t), "bajar", t);
+  assert.equal(L.teclaDial("Left"), "anterior");
+  assert.equal(L.teclaDial("Right"), "siguiente");
+  assert.equal(L.teclaDial("space"), "alternar");
+});
+
+test("musicaSonando: compara también la cadena", () => {
+  const e = { encendida: true, estacion: "Rock", usuario: "juan", pista: "x" };
+  assert.equal(L.musicaSonando(e, "yo", "juan", "Rock", null), true);
+  assert.equal(L.musicaSonando(e, "yo", "yo", "Rock", null), false);
+  assert.equal(L.musicaSonando(e, "yo", "juan", "Rock", "x"), false);
+});
+
+test("planRemoto: cadenas y sintonizar de otra cadena", () => {
+  assert.deepEqual(L.planRemoto("/api/cadenas", undefined, status.datos, receptor),
+                   { destino: "servidor", metodo: "GET", ruta: "/api/cadenas" });
+  const cuerpo = { usuario: "juan", estacion: "Rock" };
+  assert.deepEqual(L.planRemoto("/api/sintonizar", cuerpo, { ...status.datos, oyentes: 1 }, receptor),
+                   { destino: "servidor", metodo: "POST", ruta: "/api/sintonizar", cuerpo });
+  const nadie = { escuchando: false, volumen: 5, error: null };
+  const plan = L.planRemoto("/api/sintonizar", cuerpo, { ...status.datos, oyentes: 0 }, nadie);
+  assert.deepEqual(plan.despues, ["on"]);
+  assert.deepEqual(L.planRemoto("/api/sintonizar", { estacion: "Rock" }, status.datos, receptor).cuerpo,
+                   { usuario: "", estacion: "Rock" });
+  assert.deepEqual(L.planRemoto("/api/sintonizar", { usuario: 3, estacion: "Rock" }, status.datos, receptor),
+                   { destino: "ninguno" });
+  assert.deepEqual(L.planRemoto("/api/sintonizar", { usuario: "j" }, status.datos, receptor), { destino: "ninguno" });
+});
+
+test("estadoRemoto: lleva usuario (null si no viene)", () => {
+  assert.equal(L.estadoRemoto(status, receptor, "h").usuario, null);
+  const ajena = { codigo: 200, datos: { ...status.datos, usuario: "juan" } };
+  assert.equal(L.estadoRemoto(ajena, receptor, "h").usuario, "juan");
+});
+
+test("firmaLogos y rutaLogo", () => {
+  const firma = L.firmaLogos(CADENAS);
+  assert.ok(firma.includes("Cumbia"));
+  assert.ok(!firma.includes("/api/icono/yo/Rock?v=1"));
+  assert.equal(L.rutaLogo(CADENAS, 1, "Cumbia", {}, { "juan/Cumbia": "/c/x.png" }, "g"), "/c/x.png");
+  assert.equal(L.rutaLogo(CADENAS, 0, "Rock", { Rock: "/p/r.png" }, {}, "g"), "/p/r.png");
+  assert.equal(L.rutaLogo(CADENAS, 1, "Rock", {}, {}, "g"), "g");
 });

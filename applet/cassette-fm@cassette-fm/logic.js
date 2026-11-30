@@ -40,6 +40,14 @@ function _bytesUtf8(texto) {
     return unescape(encodeURIComponent(texto)).length;
 }
 
+const TIMEOUT_MS = 3000;
+// Sintonizar una emisora ajena va al sitio y vuelve con el catálogo: tarda más que los demás pedidos.
+const TIMEOUT_SINTONIZAR_MS = 20000;
+
+function timeoutDe(ruta) {
+    return ruta === "/api/sintonizar" ? TIMEOUT_SINTONIZAR_MS : TIMEOUT_MS;
+}
+
 function pedidoHttp(metodo, ruta, cuerpo, host, token) {
     let cabeceras = metodo + " " + ruta + " HTTP/1.0\r\nHost: " + (host || "127.0.0.1") + "\r\n";
     if (token) cabeceras += "Authorization: Bearer " + token + "\r\n";
@@ -184,8 +192,11 @@ function filaDial(estaciones, actual, lado = 3) {
     return fila;
 }
 
-const _TECLAS_DIAL = { Left: "anterior", Right: "siguiente", Up: "subir", Down: "bajar", Escape: "cerrar",
-                      Return: "cerrar", space: "alternar" };
+// ▲ ▼ cambian de cadena; el volumen es + − y RePág/AvPág.
+const _TECLAS_DIAL = { Left: "anterior", Right: "siguiente", Up: "cadenaAnterior", Down: "cadenaSiguiente",
+                      plus: "subir", KP_Add: "subir", Page_Up: "subir",
+                      minus: "bajar", KP_Subtract: "bajar", Page_Down: "bajar",
+                      Escape: "cerrar", Return: "cerrar", space: "alternar" };
 
 function teclaDial(nombreTecla) {
     return _TECLAS_DIAL[nombreTecla] || null;
@@ -272,6 +283,17 @@ function planRemoto(ruta, cuerpo, estado, receptor) {
     switch (ruta) {
     case "/estado":
         return { destino: "servidor", metodo: "GET", ruta: "/status" };
+    case "/api/cadenas":
+        return { destino: "servidor", metodo: "GET", ruta: "/api/cadenas" };
+    case "/api/sintonizar": {
+        if (!cuerpo || typeof cuerpo.estacion !== "string") return { destino: "ninguno" };
+        const usuario = cuerpo.usuario === undefined || cuerpo.usuario === null ? "" : cuerpo.usuario;
+        if (typeof usuario !== "string") return { destino: "ninguno" };
+        const plan = { destino: "servidor", metodo: "POST", ruta: "/api/sintonizar",
+                       cuerpo: { usuario: usuario, estacion: cuerpo.estacion } };
+        if (nadieEscucha) plan.despues = ["on"];
+        return plan;
+    }
     case "/sintonizar":
         if (!cuerpo || typeof cuerpo.estacion !== "string") return { destino: "ninguno" };
         return pedirEmisora(cuerpo.estacion);
@@ -308,7 +330,8 @@ function estadoRemoto(status, receptor, host, iconosLocales) {
     if (status.codigo !== 200) return Object.assign(base, { aviso: "la radio en " + host + " respondió " + status.codigo });
     const d = status.datos;
     const estado = Object.assign(base, { estacion: d.estacion, pista: d.pista, estaciones: d.estaciones || [],
-                                         fuente: d.fuente, segundo: d.segundo, iconos: {} });
+                                         fuente: d.fuente, segundo: d.segundo, iconos: {},
+                                         usuario: d.usuario || null });
     // los logos ya bajados a esta PC (lan_receiver.py icons), solo los que el servidor sigue publicando
     for (const nombre of Object.keys(d.iconos || {})) {
         if (iconosLocales && iconosLocales[nombre]) estado.iconos[nombre] = iconosLocales[nombre];
@@ -349,11 +372,108 @@ function parsearReceptor(texto) {
     }
 }
 
-// ¿Ya suena música de la emisora pedida? (el cierre del dial cuenta desde ahí). `pistaAntes` es el tema que había al
-// pedirla: mientras siga ese, todavía no cambió (null: se abrió con la radio apagada, alcanza con que haya tema).
-function musicaSonando(estado, estacion, pistaAntes) {
-    if (!estado || !estado.encendida || estado.estacion !== estacion || !estado.pista) return false;
+// ¿Ya suena música de la emisora pedida (de la cadena `usuario`)? (el cierre del dial cuenta desde ahí). `pistaAntes` es
+// el tema que había al pedirla: mientras siga ese, todavía no cambió (null: se abrió con la radio apagada, alcanza con
+// que haya tema).
+function musicaSonando(estado, propio, usuario, estacion, pistaAntes) {
+    if (!esLaQueSuena(estado, propio, usuario, estacion) || !estado.pista) return false;
     return pistaAntes === null || pistaAntes === undefined || estado.pista !== pistaAntes;
+}
+
+// --- Cadenas: el menú y el dial ---
+
+// La clave con la que lan_receiver.py logos nombra el logo de una emisora ajena.
+function claveEmisora(usuario, emisora) {
+    return usuario + "/" + emisora;
+}
+
+// Las cadenas que se muestran: las de /api/cadenas, o una sola (la propia, sin cuenta) armada con el estado cuando no
+// hay cadenas (servicio viejo sin la ruta, sin sitio, o caído).
+function cadenasODeEstado(respuesta, estado) {
+    if (respuesta && respuesta.codigo === 200 && respuesta.datos && Array.isArray(respuesta.datos.cadenas)
+        && respuesta.datos.cadenas.length > 0) return respuesta.datos.cadenas;
+    const nombres = estado && Array.isArray(estado.estaciones) ? estado.estaciones : [];
+    return [{ usuario: "", nombre: "", emisoras: nombres.map((n) => ({ nombre: n, icono: null, oyentes: [] })) }];
+}
+
+// ¿Es esta (usuario, emisora) la que suena? `propio` es el usuario de la cadena propia (cadenas[0].usuario).
+function esLaQueSuena(estado, propio, usuario, emisora) {
+    return !!estado && !!estado.encendida && estado.estacion === emisora && (estado.usuario || propio) === usuario;
+}
+
+function rotuloCadena(cadena, i) {
+    return i === 0 ? "Tu cadena" : "Cadena de " + (cadena.nombre || cadena.usuario);
+}
+
+// Quién más escucha: "Juan", "Juan, Ana" o "Juan, Ana +1".
+function rotuloOyentes(oyentes) {
+    const nombres = (oyentes || []).map((o) => o.nombre);
+    if (nombres.length <= 2) return nombres.join(", ");
+    return nombres.slice(0, 2).join(", ") + " +" + (nombres.length - 2);
+}
+
+function menuCadenas(cadenas, estado) {
+    const propio = cadenas.length ? cadenas[0].usuario : "";
+    const marca = (suena) => (suena ? "▶ " : "    ");
+    return {
+        plano: cadenas.length <= 1,
+        cadenas: cadenas.map((cadena, i) => {
+            const suena = (e) => esLaQueSuena(estado, propio, cadena.usuario, e.nombre);
+            const emisoras = cadena.emisoras.map((e) => {
+                const oyentes = rotuloOyentes(e.oyentes);
+                return { texto: marca(suena(e)) + e.nombre + (oyentes ? "  · " + oyentes : ""),
+                         usuario: cadena.usuario, estacion: e.nombre };
+            });
+            return {
+                titulo: marca(cadena.emisoras.some(suena)) + rotuloCadena(cadena, i),
+                emisoras: emisoras.length ? emisoras
+                                          : [{ texto: "    (sin emisoras)", usuario: null, estacion: null }],
+            };
+        }),
+    };
+}
+
+// Las cadenas por las que se cicla en el dial: la propia siempre, y de las demás solo las que tienen emisoras.
+function cadenasDelDial(cadenas) {
+    return cadenas.filter((c, i) => i === 0 || c.emisoras.length > 0);
+}
+
+function pasoCiclico(n, i, paso) {
+    return ((i + paso) % n + n) % n;
+}
+
+// La emisora en la que cae el dial al entrar a una cadena: la recordada, si no la primera con oyentes, si no la primera.
+function emisoraAlEntrar(cadena, recordada) {
+    const nombres = cadena.emisoras.map((e) => e.nombre);
+    if (recordada !== null && recordada !== undefined && nombres.includes(recordada)) return recordada;
+    const conOyentes = cadena.emisoras.find((e) => e.oyentes && e.oyentes.length > 0);
+    if (conOyentes) return conOyentes.nombre;
+    return nombres.length ? nombres[0] : null;
+}
+
+// {i, emisora}: la cadena de lo que suena (o la propia) y la emisora sintonizada en ella.
+function dialInicial(cadenas, estado) {
+    const usuario = (estado && estado.usuario) || cadenas[0].usuario;
+    const encontrada = cadenas.findIndex((c) => c.usuario === usuario);
+    const i = encontrada < 0 ? 0 : encontrada;
+    const suena = estado && estado.estacion;
+    const esta = suena && cadenas[i].emisoras.some((e) => e.nombre === suena);
+    return { i: i, emisora: esta ? suena : emisoraAlEntrar(cadenas[i], null) };
+}
+
+// Cambia solo si cambia algún logo ajeno: entonces el applet vuelve a correr `lan_receiver.py logos`.
+function firmaLogos(cadenas) {
+    const logos = [];
+    cadenas.slice(1).forEach((c) => c.emisoras.forEach((e) => {
+        if (e.icono) logos.push([c.usuario, e.nombre, e.icono]);
+    }));
+    return JSON.stringify(logos);
+}
+
+// El logo de una emisora del dial: los propios salen de `iconosPropios`, los ajenos de los ya `bajados`.
+function rutaLogo(cadenas, i, emisora, iconosPropios, bajados, generico) {
+    const ruta = i === 0 ? (iconosPropios || {})[emisora] : (bajados || {})[claveEmisora(cadenas[i].usuario, emisora)];
+    return ruta || generico;
 }
 
 function iconoDe(nombre, iconos, generico) {
@@ -373,5 +493,7 @@ if (typeof module !== "undefined") {
         mensajeDeError, argumentosMuestra, botonMuestra, rutaDeMuestra, argumentosExaminar, rutaElegida,
         filaDial, teclaDial, muteada, crearCola, barraVolumen, iconoDe, volumenTrasRespuesta, receptorTrasVolumen,
         parsearUrlServidor, idEstacion, planRemoto, estadoRemoto, parsearReceptor, parsearIconos, musicaSonando,
+        TIMEOUT_MS, TIMEOUT_SINTONIZAR_MS, timeoutDe, claveEmisora, cadenasODeEstado, esLaQueSuena, rotuloCadena,
+        rotuloOyentes, menuCadenas, cadenasDelDial, pasoCiclico, emisoraAlEntrar, dialInicial, firmaLogos, rutaLogo,
     };
 }
