@@ -7,6 +7,7 @@ import os
 import re
 import time
 import tomllib
+import urllib.parse
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -40,6 +41,7 @@ class Entorno:
     estado: Callable[[], dict | None]                       # GET /estado de la radio, o None si no responde
     nueva: Callable[[str, str], int]                        # (nombre, link): el código de `cassette nueva`
     registrar: Callable[[str | None, str | None], int]      # (sitio, link): el código de `cassette registrar`
+    despertar: Callable[[str], bool]                        # un GET al sitio (hasta ~90 s): ¿respondió algo?
     decir: Callable[[str], None] = print
     dormir: Callable[[float], None] = time.sleep
 
@@ -214,9 +216,30 @@ def _spotify_hacer(e: Entorno) -> bool:
             return False
 
 
-def _emisora_hecho(e: Entorno) -> bool:
+def _tiene_emisora(e: Entorno) -> bool:
     from cassette_fm import cli
     return cli._tiene_emisoras_de_spotify(e.rutas)
+
+
+def _hay_cuenta(e: Entorno) -> bool:
+    """Si la cuenta local existe y se lee; si está rota, lo dice y la da por no hecha."""
+    from cassette_fm import cuenta
+    try:
+        return cuenta.leer(e.rutas) is not None
+    except cuenta.ErrorCuenta as error:
+        e.decir(str(error))
+        return False
+
+
+def _emisora_hecho(e: Entorno) -> bool:
+    # una PC con cuenta que no tiene emisoras propias es un receptor: la emisora se saltea y no se repregunta
+    if _tiene_emisora(e):
+        return True
+    from cassette_fm import cuenta
+    try:
+        return cuenta.leer(e.rutas) is not None
+    except cuenta.ErrorCuenta:
+        return False
 
 
 def _emisora_hacer(e: Entorno) -> bool:
@@ -230,14 +253,13 @@ def _emisora_hacer(e: Entorno) -> bool:
         nombre = ""
         while not nombre:
             nombre = e.preguntar("Nombre de la emisora: ").strip()
-        if e.nueva(nombre, link) == 0:
+        if e.nueva(nombre, link) == 0 or _tiene_emisora(e):      # a veces la emisora queda guardada aunque algo falle
             return True
-        e.decir("No se pudo crear la emisora. Probá con otro link.")
+        e.decir("No se pudo crear: probá de nuevo (otro link u otro nombre).")
 
 
 def _cuenta_hecho(e: Entorno) -> bool:
-    from cassette_fm import cuenta
-    return cuenta.leer(e.rutas) is not None
+    return _hay_cuenta(e)
 
 
 _ESPERA_PUENTE = 30         # intentos, de a 3 s (90 s)
@@ -247,20 +269,41 @@ def _puente_conectado(e: Entorno) -> bool:
     return bool(((e.estado() or {}).get("sitio") or {}).get("conectado"))
 
 
+def _origen(link: str) -> str | None:
+    """`https://host[:puerto]` de un link, o None si no parece uno."""
+    partes = urllib.parse.urlsplit(link)
+    return f"{partes.scheme}://{partes.netloc}" if partes.scheme in ("http", "https") and partes.netloc else None
+
+
+def _reintentar(e: Entorno) -> bool:
+    if e.preguntar("¿Probás de nuevo? (S/n) ").strip().casefold() in ("n", "no"):
+        e.decir("Cuando quieras, volvé a correr `cassette setup`")
+        return False
+    return True
+
+
 def _cuenta_hacer(e: Entorno) -> bool:
     while True:
         if e.preguntar("¿Ya tenés cuenta y te pasaron un link para sumar esta PC? (s/N) ").strip().casefold() in _SI:
             link = ""
             while not link:
                 link = e.preguntar("Link para sumar esta PC (https://…/asociar/…): ").strip()
-            codigo = e.registrar(None, link)
+            sitio, destino = None, _origen(link)
         else:
             e.decir("Se crea tu cuenta en el sitio. El código del grupo te lo pasa quien te invitó.")
-            codigo = e.registrar(SITIO_POR_DEFECTO, None)
-        if codigo == 0:
+            link, sitio = None, SITIO_POR_DEFECTO
+            destino = sitio
+        # un sitio dormido haría vencer el pedido de registro (y la cuenta podría quedar creada sin cuenta.json)
+        if destino:
+            e.decir("Despertando el sitio (puede tardar hasta un minuto)…")
+            if not e.despertar(destino):
+                e.decir("El sitio no respondió.")
+                if _reintentar(e):
+                    continue
+                return False
+        if e.registrar(sitio, link) == 0:
             break
-        if e.preguntar("¿Probás de nuevo? (S/n) ").strip().casefold() in ("n", "no"):
-            e.decir("Cuando quieras, volvé a correr `cassette setup`")
+        if not _reintentar(e):
             return False
     e.decir("Reinicio la radio para que se conecte al sitio…")
     e.correr(["systemctl", "--user", "restart", config.unidad("cassette-fm")])

@@ -29,6 +29,9 @@ class Dobles:
         self.codigos_nueva = [0]
         self.registros = []
         self.codigos_registrar = [0]
+        self.eventos = []           # el orden de los despertares y los registros
+        self.despiertos = [True]    # lo que contesta `despertar`, uno por vez (el último se repite)
+        self.despertados = []
 
     def preguntar(self, texto):
         self.preguntas.append(texto)
@@ -49,7 +52,13 @@ class Dobles:
         self.nuevas.append((nombre, link))
         return self.codigos_nueva.pop(0) if len(self.codigos_nueva) > 1 else self.codigos_nueva[0]
 
+    def despertar(self, sitio):
+        self.despertados.append(sitio)
+        self.eventos.append(("despertar", sitio))
+        return self.despiertos.pop(0) if len(self.despiertos) > 1 else self.despiertos[0]
+
     def registrar(self, sitio, link):
+        self.eventos.append(("registrar", sitio, link))
         self.registros.append((sitio, link))
         return self.codigos_registrar.pop(0) if len(self.codigos_registrar) > 1 else self.codigos_registrar[0]
 
@@ -66,7 +75,7 @@ def ent(tmp_path, dobles):
     e = Entorno(rutas=rutas, puerto=8000, repo=tmp_path / "repo", unidades=tmp_path / "unidades",
                 preguntar=dobles.preguntar, preguntar_secreto=dobles.preguntar_secreto,
                 abrir=dobles.abiertas.append, correr=dobles.correr, estado=dobles.estado, nueva=dobles.nueva,
-                registrar=dobles.registrar, decir=dobles.dicho.append, dormir=dobles.dormidas.append)
+                registrar=dobles.registrar, despertar=dobles.despertar, decir=dobles.dicho.append, dormir=dobles.dormidas.append)
     e.dobles = dobles
     return e
 
@@ -447,3 +456,76 @@ def test_los_textos_del_dashboard_dicen_que_tocar(ent):
     ent.dobles.secretos[:] = ["x"]
     paso_soloist.hacer(ent)
     assert "API key" in "\n".join(ent.dobles.dicho)
+
+
+# --- la ola final: sitio dormido, cuenta rota, emisora a medias, receptor --------------------------------------------
+
+def test_despierta_el_sitio_antes_de_registrar(ent):
+    ent.dobles.respuestas[:] = ["n"]
+    ent.dobles.estados[:] = [{"sitio": {"conectado": True}}]
+    assert paso_cuenta.hacer(ent) is True
+    assert ent.dobles.eventos == [("despertar", SITIO_POR_DEFECTO), ("registrar", SITIO_POR_DEFECTO, None)]
+    assert any("Despertando el sitio (puede tardar hasta un minuto)" in l for l in ent.dobles.dicho)
+
+
+def test_con_link_despierta_el_host_del_link(ent):
+    ent.dobles.respuestas[:] = ["s", "https://otro.ejemplo.com:8443/asociar/abc"]
+    ent.dobles.estados[:] = [{"sitio": {"conectado": True}}]
+    assert paso_cuenta.hacer(ent) is True
+    assert ent.dobles.despertados == ["https://otro.ejemplo.com:8443"]
+
+
+def test_sitio_que_no_despierta_no_registra_y_ofrece_reintentar(ent):
+    ent.dobles.despiertos[:] = [False]
+    ent.dobles.respuestas[:] = ["n", "n"]           # sin link; no probar de nuevo
+    assert paso_cuenta.hacer(ent) is False
+    assert ent.dobles.registros == []
+    assert any("cassette setup" in l for l in ent.dobles.dicho)
+    assert any("¿Probás de nuevo? (S/n)" in p for p in ent.dobles.preguntas)
+
+    ent.dobles.despiertos[:] = [False, True]
+    ent.dobles.respuestas[:] = ["n", "s", "n"]      # sin link; probar de nuevo; sin link
+    ent.dobles.estados[:] = [{"sitio": {"conectado": True}}]
+    assert paso_cuenta.hacer(ent) is True
+    assert ent.dobles.registros == [(SITIO_POR_DEFECTO, None)]
+
+
+def test_cuenta_rota_no_da_traceback_y_cuenta_como_no_hecha(ent):
+    _hacer_cuenta(ent)
+    ent.rutas.cuenta_token.write_text("")           # token vacío: cuenta.leer lanza ErrorCuenta
+    assert paso_cuenta.hecho(ent) is False
+    assert any("están rotos" in l for l in ent.dobles.dicho)
+    assert paso_emisora.hecho(ent) is False         # una cuenta rota no cuenta para saltear la emisora
+
+
+def test_emisora_fallida_pero_guardada_da_el_paso_por_hecho(ent):
+    ent.dobles.respuestas[:] = [LINK, "Sing"]
+    ent.dobles.codigos_nueva[:] = [1]               # p. ej. se guardó pero la radio no pudo sintonizarla
+    _hacer_emisora(ent)
+    ent.dobles.nuevas.clear()
+    assert paso_emisora.hecho(ent) is True
+    ent.rutas.emisoras.unlink()
+
+    def nueva_que_guarda(nombre, link):
+        _hacer_emisora(ent)
+        return 1
+    ent.nueva = nueva_que_guarda
+    assert paso_emisora.hacer(ent) is True
+    assert ent.dobles.respuestas == []
+
+
+def test_emisora_fallida_no_culpa_al_link(ent):
+    ent.dobles.respuestas[:] = [LINK, "Sing", ""]
+    ent.dobles.codigos_nueva[:] = [1]
+    assert paso_emisora.hacer(ent) is True
+    dicho = "\n".join(ent.dobles.dicho)
+    assert "otro link u otro nombre" in dicho and "Probá con otro link" not in dicho
+
+
+def test_con_cuenta_la_emisora_salteada_cuenta_como_resuelta(todo_hecho):
+    e = todo_hecho
+    e.rutas.emisoras.unlink()
+    assert paso_emisora.hecho(e) is True
+    assert correr_asistente(e) == 0
+    assert e.dobles.preguntas == []
+    assert any("Ya está todo instalado" in l for l in e.dobles.dicho)
