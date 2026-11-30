@@ -48,7 +48,9 @@ enlazar_comando() {
     ln -sfn "$repo/.venv/bin/$1" "$bin_dir/$1"
 }
 
+# CASSETTE_SIN_AVISO_PATH=1 lo silencia (instalar.sh da el suyo, una sola vez, al final).
 avisar_si_falta_en_el_path() {
+    [ -z "${CASSETTE_SIN_AVISO_PATH:-}" ] || return 0
     case ":$PATH:" in
         *":$bin_dir:"*) ;;
         *) echo "Ojo: $bin_dir no está en tu PATH, y ahí vive el comando. En bash cerrá y abrí la sesión; en fish: fish_add_path $bin_dir" ;;

@@ -7,7 +7,15 @@ repo="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$repo/scripts/lib/comun.sh"
 source "$repo/scripts/lib/instalador.sh"
 
+# 0. Python: si ya hay uno viejo no sirve instalar nada (el entorno de la radio pide 3.12 o más nuevo); si no hay, lo traen los paquetes
+if command -v python3 >/dev/null 2>&1 &&
+    ! python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 12) else 1)' >/dev/null 2>&1; then
+    version="$(python3 --version 2>&1)"
+    fallar "Hace falta Python 3.12 o más nuevo (tenés ${version#Python }): Linux Mint 22, Ubuntu 24.04, Debian 13 o más nuevos lo traen."
+fi
+
 # 1. Paquetes del sistema
+sincronizado=no
 # CASSETTE_OS_RELEASE: solo para las pruebas (otro archivo en lugar de /etc/os-release)
 familia="$(familia_distro "${CASSETTE_OS_RELEASE:-}")"
 if [ "$familia" = otra ]; then
@@ -19,10 +27,11 @@ else
         echo "Faltan paquetes del sistema, que sirven para la radio, el audio y el stream a la web:"
         echo "  $faltantes"
         echo "Te voy a pedir la contraseña (sudo) para instalarlos."
+        sincronizado=si
         # shellcheck disable=SC2086
         case "$familia" in
             apt) sudo apt update && sudo apt install -y $faltantes ;;
-            pacman) sudo pacman -S --needed --noconfirm $faltantes ;;
+            pacman) sudo pacman -Syu --needed --noconfirm $faltantes ;;     # -Syu y nunca -Sy: con la base vieja da 404
         esac || fallar "no se pudieron instalar los paquetes (¿cancelaste el sudo?). Instalalos a mano y volvé a correr ./instalar.sh."
     fi
 fi
@@ -36,7 +45,14 @@ if [ -n "$(elementos_gst_faltantes)" ] && [ "$familia" != otra ]; then
     # shellcheck disable=SC2046
     case "$familia" in
         apt) sudo apt install --reinstall -y $(plugins_gst_de apt) ;;
-        pacman) sudo pacman -S --noconfirm $(plugins_gst_de pacman) ;;
+        pacman)
+            # -S solo si el paso 1 ya sincronizó la base; si no, -Syu
+            if [ "$sincronizado" = si ]; then
+                sudo pacman -S --noconfirm $(plugins_gst_de pacman)
+            else
+                sudo pacman -Syu --noconfirm $(plugins_gst_de pacman)
+            fi
+            ;;
     esac || fallar "no se pudieron reinstalar los plugins de GStreamer. Reinstalalos a mano y volvé a correr ./instalar.sh."
 fi
 for elemento in $(elementos_gst_faltantes); do
@@ -49,7 +65,7 @@ if [ "$(uname -m)" != x86_64 ]; then
 fi
 
 # 4. La radio (ya comprueba Python 3.12) y, en Cinnamon, la integración con el escritorio
-"$repo/scripts/instalar-radio.sh"
+CASSETTE_SIN_AVISO_PATH=1 "$repo/scripts/instalar-radio.sh"      # el aviso del PATH lo da este script, una sola vez
 case "${XDG_CURRENT_DESKTOP:-}" in
     *Cinnamon*)
         if command -v gsettings >/dev/null 2>&1; then

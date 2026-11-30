@@ -95,7 +95,8 @@ class Instalacion:
     """El proyecto mínimo (instalar.sh y sus bibliotecas reales; instalar-radio.sh y `cassette` falsos) con PATH, HOME y XDG propios."""
 
     def __init__(self, raiz: Path, instalados: str = "", elementos_que_faltan: str = "", con_gst_inspect: bool = True,
-                 sudo_falla: bool = False):
+                 sudo_falla: bool = False, python: str = "", distro: str = "ubuntu"):
+        raiz.mkdir(parents=True, exist_ok=True)
         self.repo = raiz / "proyecto"
         self.log = raiz / "log"
         self.log.touch()
@@ -103,9 +104,9 @@ class Instalacion:
         shutil.copy(INSTALAR, self.repo / "instalar.sh")
         for biblioteca in ("comun.sh", "instalador.sh"):
             shutil.copy(REPO / "scripts" / "lib" / biblioteca, self.repo / "scripts" / "lib" / biblioteca)
-        _falso(self.repo / "scripts", "instalar-radio.sh", 'echo "instalar-radio" >> "$LOG"')
+        _falso(self.repo / "scripts", "instalar-radio.sh", 'echo "instalar-radio silenciada=${CASSETTE_SIN_AVISO_PATH:-no}" >> "$LOG"')
         _falso(self.repo / ".venv" / "bin", "cassette", 'echo "cassette $*" >> "$LOG"')
-        (raiz / "os-release").write_text("ID=ubuntu\n")
+        (raiz / "os-release").write_text(f"ID={distro}\n")
 
         falsos = raiz / "falsos"
         for herramienta in HERRAMIENTAS:
@@ -114,6 +115,9 @@ class Instalacion:
         _falso(falsos, "sudo", 'echo "sudo $*" >> "$LOG"' + ("; exit 1" if sudo_falla else ""))
         _falso(falsos, "uname", "echo x86_64")
         _falso(falsos, "dpkg-query", f'case " {instalados} " in *" $3 "*) echo "install ok installed";; esac; exit 0')
+        _falso(falsos, "pacman", f'case " {instalados} " in *" $2 "*|*" $3 "*) exit 0;; esac; exit 1')
+        if python:
+            _falso(falsos, "python3", f'[ "$1" = --version ] && echo "Python {python}" && exit 0; exit 1')
         if con_gst_inspect:
             _falso(falsos, "gst-inspect-1.0", f'case " {elementos_que_faltan} " in *" $2 "*) exit 1;; esac')
 
@@ -136,7 +140,8 @@ def test_instalar_sh_con_todo_hecho_no_usa_sudo_y_sigue_con_el_asistente(tmp_pat
     instalacion = Instalacion(tmp_path, instalados=todos)
     resultado = instalacion.correr()
     assert resultado.returncode == 0, resultado.stderr
-    assert instalacion.lineas() == ["instalar-radio", "cassette setup"]
+    assert instalacion.lineas() == ["instalar-radio silenciada=1", "cassette setup"]
+    assert resultado.stdout.count("no está en tu PATH") == 1       # el aviso es solo el de instalar.sh
 
 
 def test_instalar_sh_actualiza_apt_antes_de_instalar_y_lo_dice(tmp_path):
@@ -181,3 +186,48 @@ def test_instalar_sh_sin_gst_inspect_lo_dice_en_vez_de_listar_los_elementos(tmp_
     assert "falta gst-inspect-1.0" in resultado.stderr
     assert "pulsesrc" not in resultado.stderr
     assert instalacion.lineas() == []
+
+
+def test_instalar_sh_con_un_python_viejo_corta_antes_de_los_paquetes(tmp_path):
+    instalacion = Instalacion(tmp_path, python="3.10.12")
+    resultado = instalacion.correr()
+    assert resultado.returncode == 1
+    assert "Hace falta Python 3.12 o más nuevo (tenés 3.10.12)" in resultado.stderr
+    assert "Ubuntu 24.04" in resultado.stderr
+    assert instalacion.lineas() == []       # sin sudo ni nada
+
+
+def _todos(familia: str) -> str:
+    return subprocess.run(
+        ["bash", "-c", f"source {BIBLIOTECA}; paquetes_de {familia}"], capture_output=True, text=True).stdout.replace("\n", " ")
+
+
+def test_instalar_sh_en_arch_sincroniza_con_syu_nunca_sy(tmp_path):
+    instalacion = Instalacion(tmp_path, distro="arch", instalados="git")
+    resultado = instalacion.correr()
+    assert resultado.returncode == 0, resultado.stderr
+    primera = instalacion.lineas()[0]
+    assert primera.startswith("sudo pacman -Syu --needed --noconfirm ") and "mpv" in primera
+    assert not any(" -Sy " in linea for linea in instalacion.lineas())
+
+
+def test_instalar_sh_en_arch_reinstala_plugins_con_s_si_ya_sincronizo_y_con_syu_si_no(tmp_path):
+    # ya sincronizó en el paso 1: los plugins se reinstalan con -S
+    sincronizado = Instalacion(tmp_path / "a", instalados="git", distro="arch", elementos_que_faltan="lamemp3enc")
+    assert sincronizado.correr().returncode == 1
+    assert sincronizado.lineas()[-1] == "sudo pacman -S --noconfirm gst-plugins-base gst-plugins-good"
+    # nada faltaba: no sincronizó, así que la reinstalación lo hace
+    sin_sincronizar = Instalacion(tmp_path / "b", instalados=_todos("pacman"), distro="arch", elementos_que_faltan="lamemp3enc")
+    assert sin_sincronizar.correr().returncode == 1
+    assert sin_sincronizar.lineas() == ["sudo pacman -Syu --noconfirm gst-plugins-base gst-plugins-good"]
+
+
+def test_aviso_de_path_se_puede_silenciar(tmp_path):
+    comun = REPO / "scripts" / "lib" / "comun.sh"
+    base = f'repo={REPO}; source {comun}; PATH=/usr/bin:/bin; '
+    entorno = {"HOME": str(tmp_path), "PATH": os.environ["PATH"]}
+    con = subprocess.run(["bash", "-c", base + "avisar_si_falta_en_el_path"], capture_output=True, text=True, env=entorno)
+    assert "no está en tu PATH" in con.stdout
+    sin = subprocess.run(["bash", "-c", base + "avisar_si_falta_en_el_path"], capture_output=True, text=True,
+                         env={**entorno, "CASSETTE_SIN_AVISO_PATH": "1"})
+    assert sin.stdout == ""
