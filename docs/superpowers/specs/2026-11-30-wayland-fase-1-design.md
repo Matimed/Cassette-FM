@@ -58,11 +58,16 @@ El usuario lo pidió **en dos fases**:
 - Es un proceso que no termina: Waybar lo corre con `exec` y `"return-type": "json"`, sin `interval`.
 - Cada 1 s pide `GET /estado` a la API local (127.0.0.1:7710) y escribe una línea JSON solo cuando el contenido cambia.
   El formato es `{"text", "tooltip", "class"}` y lleva `flush` después de cada línea.
-- `text`:
-  - el nombre de la emisora que suena;
-  - si es ajena, `Emisora · @usuario`;
-  - con la radio apagada o dormida, un texto corto (`apagada`) para que el módulo no desaparezca y se pueda seguir
-    haciendo clic.
+- `text` (el ícono va en el texto, como en el applet; el `format` del módulo es `{}`):
+  - **Suena y se oye:** las barritas de puntos del applet, que suben y bajan, seguidas del nombre de la emisora (si es
+    ajena, `Emisora · @usuario`). Son la misma grilla de 4×4 puntos con el mismo movimiento (`alturas` de `puntos.js`
+    pasado a Python), dibujada con dos caracteres Braille (cada uno es una grilla de 2×4 puntos). Mientras suena, el
+    proceso escribe un cuadro cada 90 ms, el mismo ritmo que el applet. La consulta a `/estado` sigue siendo cada 1 s.
+  - **Suena pero no se oye en esta PC:** solo el nombre, sin barritas, como el applet.
+  - **Apagada o dormida:** solo el casete, el glifo `md-cassette` (U+F09D4) de Nerd Fonts, que Omarchy trae. No es el
+    PNG del applet, pero es la misma idea. Mostrar el PNG exacto pediría un segundo módulo de Waybar de tipo `image`;
+    no vale la pena.
+  - **El servicio no responde:** el casete, atenuado por la clase `caida`.
 - `class`:
   - `sonando`;
   - `muda`: encendida, pero no se oye en esta PC (`monitor_local` en `false`);
@@ -102,7 +107,7 @@ El usuario lo pidió **en dos fases**:
   - Si `~/.config/waybar/config.jsonc` (o `config`) es un único objeto con `"modules-right": [`, agrega
     `"custom/cassette-fm"` al principio de esa lista y la definición del módulo al principio del objeto.
   - La definición del módulo lleva:
-    - `exec`, `return-type`, `max-length` y un `format` con un ícono;
+    - `exec`, `return-type`, `max-length` y `"format": "{}"` (el ícono ya viene en el texto);
     - `on-click` (`dial --ventana`) y `on-click-right` (`toggle`);
     - `on-scroll-up` y `on-scroll-down` (`next` y `prev`);
     - `smooth-scrolling-threshold`, para que un giro no salte varias emisoras.
@@ -140,8 +145,5 @@ Waybar y `cassette hyprland` se mantienen; solo cambia el comando que se lanza.
 
 ## Lo que queda al implementador
 
-- El ícono del `format`: algo que tenga la fuente de Omarchy (JetBrainsMono Nerd Font) y no quede como un cuadrado en
-  otras.
-- El texto exacto cuando la radio está apagada.
-- Cuánto se recorta el nombre (`max-length`).
+- Cuánto se recorta el nombre (`max-length`, que cuenta también las barritas).
 - Verificar contra la wiki de Hyprland la sintaxis de `bindd` y de las reglas de ventana en las dos versiones.

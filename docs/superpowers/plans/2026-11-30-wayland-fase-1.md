@@ -56,49 +56,71 @@ El dial de la ventana es `cassette dial` con `--cerrar`, que hace que Enter sint
 
 **Interfaces:**
 - Produce:
-  - `modulo(estado: dict | None) -> dict`, con las claves `text`, `tooltip` y `class`;
-  - `correr(leer: Callable[[], dict | None], escribir: Callable[[str], None], dormir: Callable[[float], None] = time.sleep, intervalo: float = 1.0, vueltas: int | None = None) -> int`.
+  - `CASETE = "\U000F09D4"` (el glifo `md-cassette` de Nerd Fonts);
+  - `alturas(ms: float, columnas: int = 4, filas: int = 4) -> list[int]`;
+  - `barritas(ms: float) -> str`, dos caracteres Braille;
+  - `modulo(estado: dict | None, ms: float = 0) -> dict`, con las claves `text`, `tooltip` y `class`;
+  - `correr(leer: Callable[[], dict | None], escribir: Callable[[str], None], dormir: Callable[[float], None] = time.sleep, ahora: Callable[[], float] = time.monotonic, vueltas: int | None = None) -> int`;
+  - las constantes `CUADRO = 0.09` y `CONSULTA = 1.0`.
 - Las clases posibles son `sonando`, `muda`, `apagada` y `caida`. La tarea 3 las usa en el CSS.
 
 - [ ] **Paso 1: escribir las pruebas que fallan**
 
 ```python
 from cassette_fm import waybar as w
+SONANDO = {"encendida": True, "estacion": "Rock", "usuario": None, "pista": "Tema", "volumen": 70,
+           "monitor_local": True, "oyentes": 2, "aviso": None}
+
+def test_alturas_como_el_applet():          # los valores de puntos.js (Math.round de JS, no el round de Python)
+    assert [w.alturas(ms) for ms in (0, 90, 50000)] == [[3, 4, 1, 3], [3, 3, 2, 3], [3, 2, 3, 3]]
+
+def test_barritas_en_braille():
+    assert w.barritas(0) == "⣾⣰"             # columnas 3,4 | 1,3 desde abajo
+    assert len({w.barritas(ms) for ms in range(0, 2000, 90)}) > 3   # se mueven
 
 def test_modulo_sonando_propia():
-    m = w.modulo({"encendida": True, "estacion": "Rock", "usuario": None, "pista": "Tema", "volumen": 70,
-                  "monitor_local": True, "oyentes": 2, "aviso": None})
-    assert m == {"text": "Rock", "tooltip": "Rock\nTema\nVolumen 70\n2 oyentes", "class": "sonando"}
+    m = w.modulo(SONANDO, 0)
+    assert m == {"text": "⣾⣰ Rock", "tooltip": "Rock\nTema\nVolumen 70\n2 oyentes", "class": "sonando"}
 
 def test_modulo_ajena_y_un_oyente():
     m = w.modulo({"encendida": True, "estacion": "Cumbia", "usuario": "juan", "pista": None, "volumen": 50, "oyentes": 1})
-    assert m["text"] == "Cumbia · @juan" and m["tooltip"] == "Cumbia · @juan\nVolumen 50\n1 oyente"
+    assert m["text"].endswith(" Cumbia · @juan") and m["tooltip"] == "Cumbia · @juan\nVolumen 50\n1 oyente"
 
-def test_modulo_muda_si_no_se_oye_aca():
-    m = w.modulo({"encendida": True, "estacion": "Rock", "volumen": 70, "monitor_local": False, "oyentes": 1})
-    assert m["class"] == "muda" and m["tooltip"].endswith("No se oye en esta PC")
+def test_modulo_muda_solo_el_nombre():
+    m = w.modulo({**SONANDO, "monitor_local": False, "oyentes": 1})
+    assert m["text"] == "Rock" and m["class"] == "muda" and m["tooltip"].endswith("No se oye en esta PC")
 
 def test_modulo_sin_bus_no_inventa_oyentes():
     m = w.modulo({"encendida": True, "estacion": "Rock", "volumen": 70})
-    assert m == {"text": "Rock", "tooltip": "Rock\nVolumen 70", "class": "sonando"}
+    assert m["tooltip"] == "Rock\nVolumen 70" and m["class"] == "sonando"
 
-def test_modulo_apagada_con_aviso():
+def test_modulo_apagada_es_el_casete():
     m = w.modulo({"encendida": False, "estacion": "Rock", "volumen": 40, "aviso": "sin red"})
-    assert m == {"text": "apagada", "tooltip": "Apagada · volumen 40\nsin red", "class": "apagada"}
+    assert m == {"text": w.CASETE, "tooltip": "Apagada · volumen 40\nsin red", "class": "apagada"}
 
 def test_modulo_caida():
-    assert w.modulo(None) == {"text": "no responde", "tooltip": "cassette-fm no responde", "class": "caida"}
+    assert w.modulo(None) == {"text": w.CASETE, "tooltip": "cassette-fm no responde", "class": "caida"}
 
-def test_correr_escribe_solo_cuando_cambia():
-    estados = iter([{"encendida": False, "volumen": 1}] * 2 + [{"encendida": True, "estacion": "X", "volumen": 1}])
-    escritas = []
-    assert w.correr(lambda: next(estados), escritas.append, lambda s: None, vueltas=3) == 0
-    assert len(escritas) == 2 and json.loads(escritas[1])["text"] == "X"
+class Reloj:
+    def __init__(self): self.t = 0.0; self.esperas = []
+    def ahora(self): return self.t
+    def dormir(self, s): self.esperas.append(s); self.t += s
+
+def test_apagada_consulta_cada_segundo_y_escribe_una_vez():
+    reloj, leidas, escritas = Reloj(), [], []
+    w.correr(lambda: leidas.append(1) or {"encendida": False, "volumen": 1}, escritas.append,
+             reloj.dormir, reloj.ahora, vueltas=3)
+    assert len(leidas) == 3 and len(escritas) == 1 and reloj.esperas == [1.0, 1.0, 1.0]
+
+def test_sonando_anima_cada_cuadro_y_consulta_cada_segundo():
+    reloj, leidas, escritas = Reloj(), [], []
+    w.correr(lambda: leidas.append(1) or SONANDO, escritas.append, reloj.dormir, reloj.ahora, vueltas=13)
+    assert set(reloj.esperas) == {w.CUADRO} and len(leidas) == 2     # t=0 y t≈1,08 (cuadro 13)
+    assert len(escritas) > 3                                          # las barritas cambian entre cuadros
 
 def test_correr_sobrevive_a_la_radio_caida():
-    estados = iter([None, {"encendida": False, "volumen": 1}])
-    escritas = []
-    w.correr(lambda: next(estados), escritas.append, lambda s: None, vueltas=2)
+    reloj, estados, escritas = Reloj(), iter([None, {"encendida": False, "volumen": 1}]), []
+    w.correr(lambda: next(estados), escritas.append, reloj.dormir, reloj.ahora, vueltas=2)
     assert [json.loads(l)["class"] for l in escritas] == ["caida", "apagada"]
 
 def test_correr_sale_si_waybar_cierra():
@@ -118,16 +140,31 @@ Comando: `.venv/bin/pytest -q tests/test_waybar.py`. Se espera un FAIL por `Modu
 
 - [ ] **Paso 3: implementar `modulo` y `correr` en `src/cassette_fm/waybar.py`**
 
+- **`alturas`:** es `alturas` de `applet/cassette-fm@cassette-fm/puntos.js` pasado a Python, con los mismos `RITMOS`
+  y fases. Para redondear como el `Math.round` de JS se usa `math.floor(x + 0.5)`.
+- **`barritas`:** toma las cuatro columnas de `alturas(ms)` de a pares y arma un carácter Braille por par:
+  `chr(0x2800 + bits)`. Los bits de cada columna, desde abajo, son `[0x40, 0x04, 0x02, 0x01]` para la izquierda y
+  `[0x80, 0x20, 0x10, 0x08]` para la derecha.
 - **`modulo`:**
-  - El título es `estacion`; si `usuario` no es null, `f"{estacion} · @{usuario}"`. Si `estacion` viene vacía, el texto
-    es `"cassette-fm"`, para que el módulo no desaparezca.
+  - El título es `estacion`; si `usuario` no es null, `f"{estacion} · @{usuario}"`. Si `estacion` viene vacía, el
+    título es `"cassette-fm"`.
+  - El texto según la clase:
+
+    | Clase | Texto |
+    |---|---|
+    | `sonando` | `f"{barritas(ms)} {título}"` |
+    | `muda` | el título |
+    | `apagada` | `CASETE` |
+    | `caida` | `CASETE` |
+
   - Encendida, las líneas del tooltip son, en este orden: el título, la pista si hay, `Volumen N`, los oyentes (solo si
     está la clave `oyentes`), `No se oye en esta PC` si `monitor_local is False`, y el aviso si hay.
   - Apagada, el tooltip es `Apagada · volumen N` más el aviso.
-  - **`correr`:**
-    - Cada vuelta hace `json.dumps(modulo(leer()), ensure_ascii=False)` y llama a `escribir` solo si la línea cambió.
-    - Entre vueltas, `dormir(intervalo)`.
-    - `vueltas=None` repite para siempre; un `BrokenPipeError` devuelve 0.
+- **`correr`:**
+  - En cada vuelta, si `ahora() >=` la próxima consulta, llama a `leer()` y programa la siguiente para `ahora() + CONSULTA`.
+  - Arma `json.dumps(modulo(estado, ahora() * 1000), ensure_ascii=False)` y llama a `escribir` solo si la línea cambió.
+  - Después duerme `CUADRO` si la clase es `sonando`, o lo que falta para la próxima consulta en los demás casos.
+  - `vueltas=None` repite para siempre; un `BrokenPipeError` devuelve 0.
 - **CLI:**
   - `sub.add_parser("waybar", parents=[comun], help="el módulo de Waybar: una línea JSON por cambio (lo corre Waybar)")`.
   - En `_ejecutar`, `waybar.correr(leer, escribir)`:
@@ -372,8 +409,8 @@ Comando: `.venv/bin/pytest -q tests/test_hyprland.py`. Se espera un FAIL por `Mo
 
 - **`modulo_waybar`:**
   - `exec`: `"<c> waybar"`;
-  - `"return-type": "json"`, `"format": " {}"` (fa-music, que está en Nerd Fonts y en Font Awesome),
-    `"max-length": 28`, `"escape": true`, `"tooltip": true`;
+  - `"return-type": "json"`, `"format": "{}"` (las barritas y el casete vienen en el texto), `"max-length": 30`,
+    `"escape": true`, `"tooltip": true`;
   - `on-click`: `"<c> dial --ventana"`, `on-click-right`: `"<c> toggle"`, `on-scroll-up`: `"<c> next"`,
     `on-scroll-down`: `"<c> prev"`;
   - `"smooth-scrolling-threshold": 2`.
@@ -484,8 +521,8 @@ El mismo comando del paso 2, más `.venv/bin/pytest -q` completo. Se espera PASS
 
 - [ ] **Paso 2: prueba a mano en esta PC (Cinnamon, X11)**
 
-- `~/.local/bin/cassette waybar` con la radio andando: aparece una línea JSON. Al cambiar de emisora
-  (`cassette next`) sale otra en ≤1 s. Con `systemctl --user stop cassette-fm` sale la línea de `caida`, y al
+- `~/.local/bin/cassette waybar` con la radio andando: salen líneas cada ~90 ms con las barritas moviéndose. Al cambiar
+  de emisora (`cassette next`), el nombre cambia en ≤1 s; con `cassette mute`, queda solo el nombre y deja de escribir. Con `systemctl --user stop cassette-fm` sale la línea de `caida`, y al
   levantarla, vuelve. Se corta con Ctrl+C.
 - `cassette dial --ventana`: se abre kitty con el dial; Enter sintoniza y se cierra.
 - `XDG_CONFIG_HOME=$(mktemp -d)` con una copia del `config.jsonc` de Omarchy (sacada de GitHub) y un `hyprland.conf`
