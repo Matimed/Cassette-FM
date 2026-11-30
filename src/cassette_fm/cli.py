@@ -332,10 +332,12 @@ def _modulo_waybar(puerto: int) -> None:
     from cassette_fm import waybar
 
     def leer() -> dict | None:
+        # cualquier respuesta rara (otra cosa en el puerto) cuenta como "no responde": el módulo no se muere
         try:
-            return _llamar(puerto, "GET", "/estado", timeout=2)
-        except _ErrorCli:
+            estado = _llamar(puerto, "GET", "/estado", timeout=2)
+        except (_ErrorCli, ValueError, OSError):
             return None
+        return estado if isinstance(estado, dict) else None
 
     try:
         waybar.correr(leer, lambda linea: print(linea, flush=True), glifos=waybar.elegir_glifos(waybar.familias_fc))

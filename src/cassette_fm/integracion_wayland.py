@@ -113,6 +113,7 @@ def modulo_waybar(cassette: str) -> dict:
         "on-scroll-up": _comando(cassette, "next"),
         "on-scroll-down": _comando(cassette, "prev"),
         "smooth-scrolling-threshold": 2,
+        "restart-interval": 5,           # si el proceso se muere igual (config.toml roto, por ejemplo), Waybar lo relanza
     }
 
 

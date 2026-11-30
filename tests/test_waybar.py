@@ -165,3 +165,23 @@ def test_waybar_en_la_cli_lee_el_estado_y_escribe(monkeypatch, capsys):
     assert cli.main(["waybar", "--puerto", "1"]) == 0
     assert pedidos == [("GET", "/estado", 2)]
     assert json.loads(capsys.readouterr().out)["class"] == "caida"
+
+
+@pytest.mark.parametrize("respuesta", [ValueError("no es JSON"), ["una", "lista"]])
+def test_waybar_en_la_cli_sobrevive_a_una_respuesta_rara(monkeypatch, capsys, respuesta):
+    # otra cosa escuchando en el puerto: el módulo lo muestra como "no responde" en vez de morirse
+    from cassette_fm import cli
+
+    def llamar(*a, **k):
+        if isinstance(respuesta, Exception):
+            raise respuesta
+        return respuesta
+
+    def correr(leer, escribir, **k):
+        escribir(json.dumps(w.modulo(leer())))
+        return 0
+    monkeypatch.setattr(cli, "_llamar", llamar)
+    monkeypatch.setattr(w, "correr", correr)
+    monkeypatch.setattr(w, "familias_fc", lambda codigo: [])
+    assert cli.main(["waybar", "--puerto", "1"]) == 0
+    assert json.loads(capsys.readouterr().out)["class"] == "caida"

@@ -118,6 +118,7 @@ def test_modulo_waybar_escapa_y_cita_rutas():
     assert m["on-click-right"] == "'/home/a b/cassette' toggle"
     assert m["on-scroll-up"] == "'/home/a b/cassette' next" and m["on-scroll-down"] == "'/home/a b/cassette' prev"
     assert m["smooth-scrolling-threshold"] > 0
+    assert m["restart-interval"] == 5          # si el proceso se muere igual, Waybar lo vuelve a lanzar
 
 
 def test_agregar_css_una_sola_vez():
