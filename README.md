@@ -39,7 +39,8 @@ Las decisiones de fondo (por qué un reloj virtual, por qué Soloist, por qué u
 
 Lo más simple es clonar el repo y correr `instalar.sh`: detecta tu distro (Debian, Ubuntu, Mint o Arch y derivadas),
 instala lo que falte, deja la radio andando y después te guía por lo que sigue (Spotify, la primera emisora y la cadena
-en el sitio). El escritorio (applet y atajos) se instala solo en Cinnamon. Las carpetas de música van en `~/Música`, una
+en el sitio). El escritorio (applet y atajos) es de Cinnamon; en otro escritorio Wayland, `instalar.sh` ofrece un
+módulo para Waybar y, en Hyprland, un atajo para el dial. Las carpetas de música van en `~/Música`, una
 subcarpeta por emisora.
 
 Hace falta `git` para clonar (`sudo apt install git` o `sudo pacman -S git`) y Python 3.12 o más nuevo: lo traen Linux

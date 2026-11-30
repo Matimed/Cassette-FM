@@ -65,7 +65,7 @@ flotante. La instalación es `cassette wayland`, y `instalar.sh` la ofrece.
   `CASETE_TEXTO = "casete"`;
 - las clases `sonando`, `muda`, `apagada` y `caida`.
 
-- [ ] **Paso 1: las pruebas.** Cubren:
+- [x] **Paso 1: las pruebas.** Cubren:
   - `alturas` igual a `puntos.js`: `[3,4,1,3]`, `[3,3,2,3]` y `[3,2,3,3]` en 0, 90 y 50000 ms;
   - `barritas(0) == "⣾⣰"`;
   - el texto, el tooltip y la clase en cada estado;
@@ -74,16 +74,16 @@ flotante. La instalación es `cassette wayland`, y `instalar.sh` la ofrece.
   - el bucle con un reloj falso: consulta cada segundo, anima cada cuadro, sobrevive a la caída y sale con
     `BrokenPipe`;
   - `waybar --help`.
-- [ ] **Paso 2:** ver que fallan.
-- [ ] **Paso 3: la implementación.**
+- [x] **Paso 2:** ver que fallan.
+- [x] **Paso 3: la implementación.**
   - `alturas` es el de `puntos.js`, redondeando con `math.floor(x + 0.5)`.
   - Braille: los bits de cada columna, desde abajo, son `[0x40, 0x04, 0x02, 0x01]` para la izquierda y
     `[0x80, 0x20, 0x10, 0x08]` para la derecha.
   - Glifos: casete Nerd si alguna familia con "Nerd" tiene U+F09D4; si no, emoji si alguna fuente tiene U+1F4FC; si no,
     texto. Braille si alguna fuente tiene U+28FF.
   - CLI: `cassette waybar` calcula los glifos una vez y entra en el bucle. `leer` atrapa `_ErrorCli` y devuelve `None`.
-- [ ] **Paso 4:** ver que pasan.
-- [ ] **Paso 5:** commit.
+- [x] **Paso 4:** ver que pasan.
+- [x] **Paso 5:** commit.
 
 ### Task 2 (tarea 2): `cassette dial --ventana` y `--en-ventana`
 
@@ -98,15 +98,15 @@ flotante. La instalación es `cassette wayland`, y `instalar.sh` la ofrece.
   cerrar;
 - `dial_terminal.correr(…, cerrar_al_elegir: bool = False)`.
 
-- [ ] **Paso 1: las pruebas.**
+- [x] **Paso 1: las pruebas.**
   - El orden de las terminales: `$TERMINAL` (conocida o no), después `xdg-terminal-exec`, después la lista.
   - Las plantillas de cada terminal; sin ninguna, `None`.
   - `dial_abierto`: un PID vivo y nuestro, un PID ajeno, un PID muerto, basura y sin archivo.
   - El dial con curses falso: con `cerrar_al_elegir`, Enter sintoniza y sale.
   - La CLI: abre sin atarse; cierra el abierto con SIGTERM; con la radio caída avisa por `notify-send` y no abre; sin
     terminal lo dice.
-- [ ] **Paso 2:** ver que fallan.
-- [ ] **Paso 3: la implementación.**
+- [x] **Paso 2:** ver que fallan.
+- [x] **Paso 3: la implementación.**
   - Plantillas:
 
     | Terminal | Comando |
@@ -122,8 +122,8 @@ flotante. La instalación es `cassette wayland`, y `instalar.sh` la ofrece.
     | otra (por `$TERMINAL`) | `-e` |
 
   - Con `--en-ventana`, el dial escribe su PID, atiende SIGTERM con `sys.exit(0)` y borra el archivo al salir.
-- [ ] **Paso 4:** ver que pasan.
-- [ ] **Paso 5:** commit.
+- [x] **Paso 4:** ver que pasan.
+- [x] **Paso 5:** commit.
 
 ### Task 3 (tarea 3): `cassette wayland`
 
@@ -141,7 +141,7 @@ flotante. La instalación es `cassette wayland`, y `instalar.sh` la ofrece.
 - `agregar_css(texto) -> str`;
 - `instalar(cassette, config_dir, entorno, correr) -> list[str]`.
 
-- [ ] **Paso 1: las pruebas.**
+- [x] **Paso 1: las pruebas.**
   - Las tres sintaxis, el atajo ocupado y las comillas de Lua.
   - Las líneas de inclusión.
   - El JSONC: inserción, comentarios, una URL con `//`, una lista vacía, un archivo que no se reconoce e idempotencia.
@@ -151,28 +151,28 @@ flotante. La instalación es `cassette wayland`, y `instalar.sh` la ofrece.
     - sin Hyprland (sin la variable, no toca `hypr/`);
     - sin Waybar;
     - con un error de Hyprland: se deshace.
-- [ ] **Paso 2:** ver que fallan.
-- [ ] **Paso 3: la implementación.** La verificación es `hyprctl reload` seguido de `hyprctl configerrors -j`. Si
+- [x] **Paso 2:** ver que fallan.
+- [x] **Paso 3: la implementación.** La verificación es `hyprctl reload` seguido de `hyprctl configerrors -j`. Si
   algún error contiene `cassette-fm`, se restauran los textos originales, se borra nuestro archivo y se recarga.
-- [ ] **Paso 4:** ver que pasan.
-- [ ] **Paso 5:** commit.
+- [x] **Paso 4:** ver que pasan.
+- [x] **Paso 5:** commit.
 
 ### Task 4 (tarea 4): el instalador y el asistente
 
 **Archivos:** crear `scripts/instalar-wayland.sh`; modificar `instalar.sh` y `src/cassette_fm/asistente.py`; pruebas en
 `tests/test_scripts_instalacion.py`, `tests/test_instalador_sh.py` y `tests/test_asistente.py`.
 
-- [ ] **Paso 1: las pruebas.**
+- [x] **Paso 1: las pruebas.**
   - El script pide la radio y corre `cassette wayland`.
   - `instalar.sh` pregunta solo en Wayland y no en Cinnamon: con Enter corre el script y con "n" no.
   - El cierre del asistente en Wayland con Hyprland integrado, y sin integrar.
-- [ ] **Paso 2:** ver que fallan. **Paso 3:** implementar. **Paso 4:** ver que pasan. **Paso 5:** commit.
+- [x] **Paso 2:** ver que fallan. **Paso 3:** implementar. **Paso 4:** ver que pasan. **Paso 5:** commit.
 
 ### Task 5 (tarea 5): documentación y prueba a mano
 
-- [ ] **Documentación:** `docs/setup.md`, `docs/uso.md`, `docs/project-context.md` y el bean.
-- [ ] **Prueba a mano en esta PC:**
+- [x] **Documentación:** `docs/setup.md`, `docs/uso.md`, `docs/project-context.md` y el bean.
+- [x] **Prueba a mano en esta PC:**
   - `cassette waybar` contra un servicio de prueba;
   - `cassette dial --ventana` (abre y la segunda vez cierra);
   - `cassette wayland` con un `XDG_CONFIG_HOME` temporal y la configuración de Waybar de Omarchy como caso real.
-- [ ] **Commit.**
+- [x] **Commit.**

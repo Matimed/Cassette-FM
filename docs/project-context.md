@@ -90,6 +90,11 @@ la duerme; abrir un stream o elegir emisora con cero oyentes la despierta (y te 
 `/apagar` ni `cassette off`: dejar de escuchar en todos lados es apagarla, y `cassette stop`/`start` apagan y levantan todo
 (radio, Soloist, DJ, Ollama): [`superpowers/specs/2026-11-20-radio-por-oyentes-design.md`](superpowers/specs/2026-11-20-radio-por-oyentes-design.md),
 plan en [`superpowers/plans/2026-11-20-radio-por-oyentes.md`](superpowers/plans/2026-11-20-radio-por-oyentes.md).
+Wayland fase 1 (CASSETTE-FM-cm0m, 30/11, rama `escritorio-wayland`): fuera de Cinnamon, `cassette dial --ventana` (el dial de la
+terminal en su ventana; el atajo lo abre y lo cierra), el módulo `cassette waybar` (las barritas del applet en Braille, el casete
+apagado) y `cassette wayland`, que suma el módulo a Waybar y en Hyprland (Lua o hyprlang) el atajo Super+Alt+R, verificando con
+`hyprctl configerrors` y deshaciendo si hay error. Solo asume Wayland: lo demás se usa si está. Fase 2: la tira de logos en
+GTK4 + layer-shell. [`superpowers/specs/2026-11-30-wayland-fase-1-design.md`](superpowers/specs/2026-11-30-wayland-fase-1-design.md).
 Prender desde volumen 0 sube a 50. Ojo al tocar el applet: `ReloadXlet` recarga `applet.js` pero no `logic.js` (queda en caché hasta reiniciar Cinnamon).
 
 ## Documentación del proyecto
