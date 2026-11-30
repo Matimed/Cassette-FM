@@ -1404,3 +1404,38 @@ def test_cadenas_lista_y_presencia(con_cadenas, capsys):
     assert any("Rock" in l and "🎧 Caro, Luis" in l for l in salida.splitlines())
     assert any("Regueton 2000" in l and "🎧 Caro" in l for l in salida.splitlines())
     assert not any("Lentos" in l and "🎧" in l for l in salida.splitlines())
+
+
+def test_setup_esta_en_la_cli():
+    with pytest.raises(SystemExit) as e:
+        main(["setup", "--help"])
+    assert e.value.code == 0
+
+
+def test_setup_ctrl_c(tmp_path, monkeypatch, capsys):
+    from cassette_fm import asistente
+    _rutas_tmp(monkeypatch, tmp_path)
+
+    def corta(entorno):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(asistente, "correr_asistente", corta)
+    assert main(["setup"]) == 130
+    assert "cassette setup" in capsys.readouterr().out
+
+
+def test_setup_anda_con_config_rota_y_arma_el_entorno_real(tmp_path, monkeypatch):
+    from cassette_fm import asistente, config
+    r = _rutas_tmp(monkeypatch, tmp_path)
+    r.config.write_text("esto no es toml [")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    visto = {}
+
+    def mira(entorno):
+        visto["e"] = entorno
+        return 0
+    monkeypatch.setattr(asistente, "correr_asistente", mira)
+    assert main(["setup"]) == 0
+    e = visto["e"]
+    assert e.rutas == r and e.unidades == tmp_path / "xdg" / "systemd" / "user"
+    assert (e.repo / "scripts" / "instalar-spotify.sh").exists()
+    assert e.puerto == config.Config().puerto

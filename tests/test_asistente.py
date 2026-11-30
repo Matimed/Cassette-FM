@@ -2,10 +2,12 @@ import tomllib
 
 import pytest
 
-from cassette_fm import asistente, config
-from cassette_fm.asistente import (Entorno, SITIO_POR_DEFECTO, URL_DASHBOARD, URL_SOLOIST, client_id_valido,
-                                   escribir_client_id, falta_client_id, paso_client_id, paso_radio, paso_soloist,
-                                   redirect_uri)
+import json
+
+from cassette_fm import asistente, config, cuenta
+from cassette_fm.asistente import (Entorno, PASOS, SITIO_POR_DEFECTO, URL_DASHBOARD, URL_SOLOIST, client_id_valido,
+                                   correr_asistente, escribir_client_id, falta_client_id, paso_client_id,
+                                   paso_cuenta, paso_emisora, paso_radio, paso_soloist, paso_spotify, redirect_uri)
 from cassette_fm.config import Rutas, ConfigSpotify, ErrorConfig
 
 
@@ -193,3 +195,165 @@ def test_paso_radio_si_systemctl_falla_no_espera(ent):
     ent.dobles.codigo_correr = 1
     assert paso_radio.hacer(ent) is False
     assert ent.dobles.dormidas == []
+
+
+# --- segunda parte: Spotify, la primera emisora, la cuenta y el asistente entero -------------------------------------
+
+LINK = "https://open.spotify.com/playlist/4iHcTVQbU4QvIJV5Xao0fs"
+
+
+def _hacer_spotify(ent):
+    ent.rutas.spotify_token.parent.mkdir(parents=True, exist_ok=True)
+    ent.rutas.spotify_token.write_text("{}")
+    ent.unidades.mkdir(parents=True, exist_ok=True)
+    (ent.unidades / "cassette-soloist.service").write_text("[Service]\n")
+
+
+def _hacer_emisora(ent):
+    ent.rutas.config.parent.mkdir(parents=True, exist_ok=True)
+    ent.rutas.emisoras.write_text(json.dumps([{"nombre": "Sing", "fuente": {"spotify": LINK}}]))
+
+
+def _hacer_cuenta(ent):
+    cuenta._guardar(ent.rutas, cuenta.CuentaLocal(sitio=SITIO_POR_DEFECTO, usuario="mati", pc=1, publica=True), "tok")
+
+
+@pytest.fixture
+def todo_hecho(ent):
+    escribir_client_id(ent.rutas.config, "a" * 32)
+    ent.rutas.config.with_name("soloist.key").write_text("clave\n")
+    _hacer_spotify(ent)
+    _hacer_emisora(ent)
+    _hacer_cuenta(ent)
+    ent.dobles.estados[:] = [{}]
+    return ent
+
+
+def test_pasos_en_orden():
+    assert PASOS == [paso_radio, paso_client_id, paso_soloist, paso_spotify, paso_emisora, paso_cuenta]
+
+
+def test_todo_hecho_no_pregunta_nada(todo_hecho):
+    e = todo_hecho
+    assert correr_asistente(e) == 0
+    assert e.dobles.preguntas == [] and e.dobles.abiertas == [] and e.dobles.corridas == []
+    assert e.dobles.nuevas == [] and e.dobles.registros == []
+    assert any("Ya está todo instalado" in l for l in e.dobles.dicho)
+    assert any("cassette cadenas" in l for l in e.dobles.dicho) and any("cassette web" in l for l in e.dobles.dicho)
+    assert any("docs/setup.md" in l for l in e.dobles.dicho)
+
+
+def test_el_cierre_nombra_el_atajo_del_dial_solo_con_cinnamon(todo_hecho, monkeypatch):
+    monkeypatch.setenv("XDG_CURRENT_DESKTOP", "X-Cinnamon")
+    correr_asistente(todo_hecho)
+    assert any("Super+Alt+Espacio" in l for l in todo_hecho.dobles.dicho)
+    todo_hecho.dobles.dicho.clear()
+    monkeypatch.setenv("XDG_CURRENT_DESKTOP", "GNOME")
+    correr_asistente(todo_hecho)
+    assert not any("Super+Alt" in l for l in todo_hecho.dobles.dicho)
+
+
+def test_recorre_los_pasos_pendientes_en_orden(todo_hecho):
+    e = todo_hecho
+    e.rutas.emisoras.unlink()
+    e.rutas.cuenta.unlink()
+    e.dobles.estados[:] = [{"sitio": {"conectado": True}}]
+    e.dobles.respuestas[:] = ["", "", "n"]          # seguir, saltear la emisora, "no tengo link"
+    assert correr_asistente(e) == 0
+    assert e.dobles.registros == [(SITIO_POR_DEFECTO, None)]
+    assert ["systemctl", "--user", "restart", config.unidad("cassette-fm")] in e.dobles.corridas
+    vistas = [l for l in e.dobles.dicho if l.startswith("Paso ")]
+    assert [v.split(" · ")[0] for v in vistas] == ["Paso 5 de 6", "Paso 6 de 6"]
+    assert any("cassette nueva" in l for l in e.dobles.dicho)
+    assert e.dobles.nuevas == []
+
+
+def test_seguir_con_n_corta_sin_hacer_nada(ent):
+    ent.dobles.respuestas[:] = ["n"]
+    assert correr_asistente(ent) == 1
+    assert ent.dobles.corridas == [] and ent.dobles.abiertas == []
+    assert any("Spotify Premium" in l for l in ent.dobles.dicho)
+
+
+def test_un_paso_que_no_se_pudo_corta_con_1(todo_hecho):
+    e = todo_hecho
+    e.dobles.estados[:] = [None]
+    e.dobles.codigo_correr = 1                      # systemctl start falla
+    e.dobles.respuestas[:] = [""]
+    assert correr_asistente(e) == 1
+    assert e.dobles.abiertas == []                  # no siguió con los demás
+
+
+def test_emisora_fallida_vuelve_a_pedir(ent):
+    ent.dobles.respuestas[:] = [LINK, "Sing", LINK + "?otro", "Sing 2"]
+    ent.dobles.codigos_nueva[:] = [1, 0]
+    assert paso_emisora.hecho(ent) is False
+    assert paso_emisora.hacer(ent) is True
+    assert ent.dobles.nuevas == [("Sing", LINK), ("Sing 2", LINK + "?otro")]
+
+
+def test_emisora_pide_el_nombre_hasta_que_no_este_vacio(ent):
+    ent.dobles.respuestas[:] = [LINK, "", "Sing"]
+    assert paso_emisora.hacer(ent) is True
+    assert ent.dobles.nuevas == [("Sing", LINK)]
+
+
+def test_emisora_hecha_si_hay_una_de_spotify(ent):
+    _hacer_emisora(ent)
+    assert paso_emisora.hecho(ent) is True
+
+
+def test_registro_fallido_reintenta_o_deja(ent):
+    ent.dobles.codigos_registrar[:] = [1]
+    ent.dobles.respuestas[:] = ["n", "n"]           # sin link; "¿Probás de nuevo?" no
+    assert paso_cuenta.hacer(ent) is False
+    assert any("cassette setup" in l for l in ent.dobles.dicho)
+    assert any("¿Probás de nuevo? (S/n)" in p for p in ent.dobles.preguntas)
+    assert ent.dobles.corridas == []                # sin cuenta no se reinicia nada
+
+    ent.dobles.codigos_registrar[:] = [1, 0]
+    ent.dobles.respuestas[:] = ["n", "s", "n"]      # sin link, reintento, sin link
+    ent.dobles.estados[:] = [{"sitio": {"conectado": True}}]
+    assert paso_cuenta.hacer(ent) is True
+    assert len(ent.dobles.registros) == 3
+
+
+def test_registro_con_link(ent):
+    ent.dobles.respuestas[:] = ["s", "https://sitio.ejemplo/asociar/abc"]
+    ent.dobles.estados[:] = [{"sitio": {"conectado": True}}]
+    assert paso_cuenta.hacer(ent) is True
+    assert ent.dobles.registros == [(None, "https://sitio.ejemplo/asociar/abc")]
+    assert any("¿Ya tenés cuenta y te pasaron un link para sumar esta PC? (s/N)" in p for p in ent.dobles.preguntas)
+
+
+def test_puente_que_no_conecta_no_traba(ent):
+    ent.dobles.respuestas[:] = ["n"]
+    ent.dobles.estados[:] = [{"sitio": {"conectado": False}}]
+    assert paso_cuenta.hacer(ent) is True
+    assert any("cassette cuenta" in l for l in ent.dobles.dicho)
+    assert 0 < len(ent.dobles.dormidas) <= 31 and set(ent.dobles.dormidas) == {3}
+
+
+def test_puente_sin_sitio_en_el_estado_no_rompe(ent):
+    ent.dobles.respuestas[:] = ["n"]
+    ent.dobles.estados[:] = [{"sitio": None}]
+    assert paso_cuenta.hacer(ent) is True
+
+
+def test_spotify_corre_el_script(ent):
+    assert paso_spotify.hecho(ent) is False
+    ent.dobles.codigo_correr = 1
+    assert paso_spotify.hacer(ent) is False
+    assert ent.dobles.corridas == [[str(ent.repo / "scripts" / "instalar-spotify.sh")]]
+    assert any("Abrí Spotify en el celular, en la misma Wi-Fi, y elegí «cassette-fm» en dispositivos" in l
+               for l in ent.dobles.dicho)
+    ent.dobles.codigo_correr = 0
+    assert paso_spotify.hacer(ent) is True
+
+
+def test_spotify_hecho_pide_el_token_y_la_unidad(ent):
+    ent.rutas.spotify_token.parent.mkdir(parents=True, exist_ok=True)
+    ent.rutas.spotify_token.write_text("{}")
+    assert paso_spotify.hecho(ent) is False         # falta la unidad
+    _hacer_spotify(ent)
+    assert paso_spotify.hecho(ent) is True

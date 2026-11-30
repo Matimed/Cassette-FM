@@ -183,3 +183,116 @@ def _soloist_hacer(e: Entorno) -> bool:
 paso_radio = Paso("Levantar la radio", _radio_hecho, _radio_hacer)
 paso_client_id = Paso("La app de Spotify (Client ID)", _client_id_hecho, _client_id_hacer)
 paso_soloist = Paso("La clave de Soloist", _soloist_hecho, _soloist_hacer)
+
+
+def _spotify_hecho(e: Entorno) -> bool:
+    return e.rutas.spotify_token.exists() and (e.unidades / f"{config.unidad('cassette-soloist')}.service").exists()
+
+
+def _spotify_hacer(e: Entorno) -> bool:
+    e.decir("Abrí Spotify en el celular, en la misma Wi-Fi, y elegí «cassette-fm» en dispositivos")
+    if e.correr([str(e.repo / "scripts" / "instalar-spotify.sh")]) != 0:
+        e.decir("La conexión con Spotify no terminó. Cuando quieras, volvé a correr `cassette setup`.")
+        return False
+    return True
+
+
+def _emisora_hecho(e: Entorno) -> bool:
+    from cassette_fm import cli
+    return cli._tiene_emisoras_de_spotify(e.rutas)
+
+
+def _emisora_hacer(e: Entorno) -> bool:
+    e.decir("La playlist tiene que estar creada por vos: Spotify no deja leer las que armó Spotify (las «Mix», "
+            "«Descubrimiento semanal», etc.). Podés usar una tuya o armar una nueva con unos temas.")
+    while True:
+        link = e.preguntar("Link de la playlist (Enter para hacerlo después): ").strip()
+        if not link:
+            e.decir("Listo: la creás después con `cassette nueva`.")
+            return True
+        nombre = ""
+        while not nombre:
+            nombre = e.preguntar("Nombre de la emisora: ").strip()
+        if e.nueva(nombre, link) == 0:
+            return True
+        e.decir("No se pudo crear la emisora. Probá con otro link.")
+
+
+def _cuenta_hecho(e: Entorno) -> bool:
+    from cassette_fm import cuenta
+    return cuenta.leer(e.rutas) is not None
+
+
+_SI = ("s", "si", "sí", "y", "yes")
+_ESPERA_PUENTE = 30         # intentos, de a 3 s (90 s)
+
+
+def _puente_conectado(e: Entorno) -> bool:
+    return bool(((e.estado() or {}).get("sitio") or {}).get("conectado"))
+
+
+def _cuenta_hacer(e: Entorno) -> bool:
+    while True:
+        if e.preguntar("¿Ya tenés cuenta y te pasaron un link para sumar esta PC? (s/N) ").strip().casefold() in _SI:
+            link = ""
+            while not link:
+                link = e.preguntar("Link para sumar esta PC (https://…/asociar/…): ").strip()
+            codigo = e.registrar(None, link)
+        else:
+            e.decir("Se crea tu cuenta en el sitio. El código del grupo te lo pasa quien te invitó.")
+            codigo = e.registrar(SITIO_POR_DEFECTO, None)
+        if codigo == 0:
+            break
+        if e.preguntar("¿Probás de nuevo? (S/n) ").strip().casefold() in ("n", "no"):
+            e.decir("Cuando quieras, volvé a correr `cassette setup`")
+            return False
+    e.decir("Reinicio la radio para que se conecte al sitio…")
+    e.correr(["systemctl", "--user", "restart", config.unidad("cassette-fm")])
+    for _ in range(_ESPERA_PUENTE):
+        if _puente_conectado(e):
+            e.decir("✓ La radio está conectada al sitio.")
+            return True
+        e.dormir(3)
+    e.decir("La radio todavía no se conectó al sitio. Mirá `cassette cuenta` en un rato.")
+    return True
+
+
+paso_spotify = Paso("Conectar Spotify (Soloist)", _spotify_hecho, _spotify_hacer)
+paso_emisora = Paso("Tu primera emisora", _emisora_hecho, _emisora_hacer)
+paso_cuenta = Paso("Tu cadena en el sitio", _cuenta_hecho, _cuenta_hacer)
+
+PASOS = [paso_radio, paso_client_id, paso_soloist, paso_spotify, paso_emisora, paso_cuenta]
+
+
+def _cierre(e: Entorno) -> None:
+    e.decir("")
+    e.decir("Para seguir:")
+    e.decir("  · `cassette cadenas` muestra tu cadena y las de otros.")
+    e.decir("  · `cassette web` te da el link para entrar a la web.")
+    if "cinnamon" in os.environ.get("XDG_CURRENT_DESKTOP", "").casefold():
+        e.decir("  · El dial se abre con Super+Alt+Espacio.")
+    e.decir("  · Las voces del DJ se instalan aparte: están en docs/setup.md.")
+
+
+def correr_asistente(e: Entorno) -> int:
+    if all(p.hecho(e) for p in PASOS):
+        e.decir("Ya está todo instalado.")
+        _cierre(e)
+        return 0
+    e.decir("Antes de empezar, vas a necesitar:")
+    e.decir("  · Spotify Premium.")
+    e.decir("  · Una playlist creada por vos.")
+    e.decir("  · El código del grupo, que te pasa quien te invitó.")
+    if e.preguntar("¿Seguimos? (S/n) ").strip().casefold() in ("n", "no"):
+        return 1
+    for i, paso in enumerate(PASOS, 1):
+        if paso.hecho(e):
+            continue
+        e.decir("")
+        e.decir(f"Paso {i} de {len(PASOS)} · {paso.titulo}")
+        if not paso.hacer(e):
+            return 1
+    e.decir("")
+    e.decir("✓ Listo.")
+    _cierre(e)
+    return 0

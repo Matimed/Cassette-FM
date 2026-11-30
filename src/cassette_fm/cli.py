@@ -14,6 +14,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+import cassette_fm
 from cassette_fm import __version__, applet, atajos, config
 
 # `on` es "escuchar acá" y `mute` "dejar de escuchar acá": la radio se duerme sola sin oyentes; el apagado de verdad es `stop`
@@ -188,6 +189,7 @@ def _armar_parser() -> argparse.ArgumentParser:
                                              "números o guiones)")
     registrar.add_argument("--nombre", help="tu nombre, el que se ve en la web")
     registrar.add_argument("--pc", help="cómo se llama esta PC en el sitio (por defecto, el hostname)")
+    sub.add_parser("setup", help="te guía para dejar todo andando: Spotify, tu primera emisora y tu cadena en el sitio")
     sub.add_parser("web", help="te da el link para entrar a la web del sitio (y su QR si está qrencode)")
     cuenta = sub.add_parser("cuenta", parents=[comun], help="la cuenta de esta PC: sitio, usuario, PCs y el puente")
     cuenta.add_argument("--cerrar-sesiones", action="store_true", help="cierra todas las sesiones de la web")
@@ -456,6 +458,44 @@ def _registrar(args, rutas) -> int:
     print(f"Reiniciá el servicio para que se conecte al sitio: `systemctl --user restart {config.unidad('cassette-fm')}`.")
     print("Para entrar a la web: `cassette web`.")
     return 0
+
+
+def _setup(cfg, rutas, puerto: int) -> int:
+    from cassette_fm import asistente
+
+    def leer(texto: str, secreto: bool = False) -> str:
+        try:
+            return (getpass.getpass(texto) if secreto else input(texto)).strip()
+        except EOFError:        # sin terminal no hay cómo seguir: se corta como con Ctrl+C, en vez de repreguntar
+            raise KeyboardInterrupt from None
+
+    def abrir(url: str) -> None:
+        try:
+            subprocess.Popen(["xdg-open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            print(f"Abrí este link en el navegador: {url}")
+
+    def estado() -> dict | None:
+        try:
+            return _llamar(puerto, "GET", "/estado")
+        except _ErrorCli:
+            return None
+
+    config_home = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    entorno = asistente.Entorno(
+        rutas=rutas, puerto=puerto, repo=Path(cassette_fm.__file__).resolve().parents[2],
+        unidades=config_home / "systemd" / "user",
+        preguntar=leer, preguntar_secreto=lambda texto: leer(texto, secreto=True), abrir=abrir,
+        correr=subprocess.call, estado=estado,
+        nueva=lambda nombre, link: _nueva(argparse.Namespace(nombre=nombre, playlist=link, voz=None, idioma=None,
+                                                             icono=None), cfg, rutas, puerto),
+        registrar=lambda sitio, link: _registrar(argparse.Namespace(sitio=sitio, link=link, usuario=None,
+                                                                    nombre=None, pc=None), rutas))
+    try:
+        return asistente.correr_asistente(entorno)
+    except KeyboardInterrupt:
+        print("\nCortado: volvé a correr `cassette setup` para seguir desde acá")
+        return 130
 
 
 def _web(rutas) -> int:
@@ -860,10 +900,12 @@ def main(argv: list[str] | None = None) -> int:
     try:
         cfg = config.cargar_config(rutas.config)
     except config.ErrorConfig as e:
-        if args.comando != "cuenta":
+        if args.comando not in ("cuenta", "setup"):
             print(e, file=sys.stderr)
             return 1
         cfg = config.Config()
+    if args.comando == "setup":
+        return _setup(cfg, rutas, getattr(args, "puerto", cfg.puerto))
     if args.comando == "cuenta":
         return _cuenta(args, rutas, getattr(args, "puerto", cfg.puerto))
     if args.comando == "spotify":
