@@ -15,6 +15,7 @@ local en 127.0.0.1 no la usa) y guarda en CASSETTE_LOGOS_CACHE."""
 import argparse
 import fcntl
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -355,7 +356,10 @@ def _bajar_logo(url: str, token: str, relativa: str, cache: Path, base: str, ver
             with _pedir(url, token, relativa) as r:
                 extension = _EXTENSIONES.get(r.headers.get_content_type())
                 datos = r.read(5 * 1024 * 1024)
-        except (OSError, ValueError):
+                esperado = r.headers.get("Content-Length")
+            if esperado is not None and esperado.isdigit() and len(datos) < int(esperado) <= 5 * 1024 * 1024:
+                raise OSError("logo cortado")                    # no se guarda una imagen a medias
+        except (OSError, ValueError, http.client.HTTPException):
             print("no pude bajar el logo de una emisora", file=sys.stderr)
             return None
         if extension is None:
@@ -370,10 +374,24 @@ def _bajar_logo(url: str, token: str, relativa: str, cache: Path, base: str, ver
     return existente
 
 
+_ARCHIVO_DE_LOGO = re.compile(r"[0-9a-f]{16}-")
+
+
 def _limpiar_cache(cache: Path, vigentes: set[str]) -> None:
-    for archivo in cache.iterdir():                                      # logos que ya no se publican
-        if archivo.name.split("-", 1)[0] not in vigentes:
+    """Borra los logos (y sus `.tmp`) que ya no se publican; lo que no tenga la forma de un logo nuestro no se toca."""
+    for archivo in cache.iterdir():
+        if _ARCHIVO_DE_LOGO.match(archivo.name) and not archivo.is_dir() \
+                and archivo.name.split("-", 1)[0] not in vigentes:
             archivo.unlink(missing_ok=True)
+
+
+_ICONO_DE_CADENA = re.compile(r"/api/icono/([A-Za-z0-9._~%-]+)/([A-Za-z0-9._~%-]+)(\?[A-Za-z0-9=&._~%-]*)?")
+
+
+def _icono_valido(ruta: object) -> bool:
+    """Una ruta `/api/icono/<usuario>/<emisora>?...` sin nada raro (ni otro host, ni segmentos `.` o `..`)."""
+    coincide = _ICONO_DE_CADENA.fullmatch(ruta) if isinstance(ruta, str) else None
+    return coincide is not None and not {".", ".."} & set(coincide.group(1, 2))
 
 
 def _icons(env: Mapping[str, str]) -> int:
@@ -421,8 +439,8 @@ def _logos(env: Mapping[str, str]) -> int:
             cadenas = json.load(r)
         if not isinstance(cadenas, list):
             raise ValueError("la respuesta no es una lista de cadenas")
-    except (OSError, ValueError) as e:
-        return _error(f"no pude consultar /api/cadenas: {type(e).__name__}: {e}")
+    except (OSError, ValueError, http.client.HTTPException) as e:
+        return _error(f"no pude consultar /api/cadenas: {type(e).__name__}")        # sin el mensaje: puede traer la clave
     cache = _cache_de_logos(env)
     cache.mkdir(parents=True, exist_ok=True)
     mapa, vigentes = {}, set()
@@ -430,10 +448,11 @@ def _logos(env: Mapping[str, str]) -> int:
         if not isinstance(cadena, dict) or not isinstance(cadena.get("usuario"), str):
             continue
         usuario = cadena["usuario"]
-        for emisora in cadena.get("emisoras") or []:
+        emisoras = cadena.get("emisoras")
+        for emisora in emisoras if isinstance(emisoras, list) else []:
             nombre = emisora.get("nombre") if isinstance(emisora, dict) else None
             relativa = emisora.get("icono") if isinstance(emisora, dict) else None
-            if not isinstance(nombre, str) or not isinstance(relativa, str) or not relativa.startswith("/api/icono/"):
+            if not isinstance(nombre, str) or not _icono_valido(relativa):
                 continue                                                # sin logo (`icono: null`) o algo inesperado
             clave = f"{usuario}/{nombre}"
             base = hashlib.sha1(clave.encode()).hexdigest()[:16]        # los nombres reales nunca llegan al disco

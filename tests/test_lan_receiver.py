@@ -494,6 +494,7 @@ class ServidorDeCadenas:
         self.pedidos = []                 # (ruta, Authorization)
         self.version_juan = "ab"
         self.con_juan = True
+        self.extra = []                   # cadenas ajenas más, después de la de juan
         servidor = self
 
         class Manejador(BaseHTTPRequestHandler):
@@ -510,6 +511,7 @@ class ServidorDeCadenas:
                         cadenas.append({"usuario": "juan", "emisoras": [
                             {"nombre": "Rock/Pop", "icono": f"/api/icono/juan/Rock%2FPop?v={servidor.version_juan}"},
                             {"nombre": "Sin", "icono": None}]})
+                    cadenas += servidor.extra
                     cuerpo, tipo = json.dumps(cadenas).encode(), "application/json"
                 elif self.path.startswith("/api/icono/juan/"):
                     cuerpo, tipo = b"\x89PNG-juan", "image/png"
@@ -608,3 +610,82 @@ def test_logos_sin_url_sale_con_1(tmp_path, capsys):
     env = {"PATH": os.environ["PATH"], "HOME": os.environ.get("HOME", "/"), "CASSETTE_LOGOS_CACHE": str(tmp_path / "c")}
     codigo, salida, err = logos(env, capsys)
     assert codigo == 1 and "CASSETTE_LAN_URL" in err
+
+
+# --- ronda 1: entradas raras y el token que no se filtra ---
+
+def test_logos_con_token_con_caracteres_de_control_no_lo_filtra_por_stderr(cadenas, tmp_path, capsys):
+    env = entorno_logos(cadenas, tmp_path, CASSETTE_LAN_TOKEN="abc\ndef")
+    codigo, salida, err = logos(env, capsys)
+    assert codigo == 1 and salida == "" and err.strip()
+    assert "abc" not in err and "def" not in err and "Bearer" not in err
+
+
+def test_logos_con_emisoras_que_no_son_una_lista_saltea_esa_cadena(cadenas, tmp_path, capsys):
+    for raro in (5, True, "x", {"a": 1}):
+        cadenas.extra = [{"usuario": "raro", "emisoras": raro}]
+        codigo, salida, _ = logos(entorno_logos(cadenas, tmp_path), capsys)
+        assert codigo == 0 and set(json.loads(salida)) == {"juan/Rock/Pop"}
+
+
+@pytest.mark.parametrize("icono", ["/api/icono/juan/a b", "http://otro/x", "//otro/x", "/api/icono/juan/..",
+                                    "/api/icono/../x", "/api/icono/./x", "/api/icono/juan/x\r\nHost: otro"])
+def test_logos_con_un_icono_de_ruta_rara_no_lo_pide_y_no_entra_al_mapa(cadenas, tmp_path, capsys, icono):
+    cadenas.extra = [{"usuario": "ana", "emisoras": [{"nombre": "Rara", "icono": icono}]}]
+    codigo, salida, _ = logos(entorno_logos(cadenas, tmp_path), capsys)
+    assert codigo == 0 and set(json.loads(salida)) == {"juan/Rock/Pop"}
+    assert [ruta for ruta, _ in cadenas.pedidos if ruta not in ("/api/cadenas", "/api/icono/juan/Rock%2FPop?v=ab")] == []
+
+
+def test_logos_tolera_una_respuesta_cortada_o_mal_formada_del_servidor(tmp_path, capsys):
+    class Corto(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            if self.path == "/api/cadenas":
+                cuerpo = json.dumps([{"usuario": "yo", "emisoras": []}, {"usuario": "juan", "emisoras": [
+                    {"nombre": "R", "icono": "/api/icono/juan/R?v=1"},
+                    {"nombre": "M", "icono": "/api/icono/juan/M?v=1"}]}]).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(cuerpo)))
+                self.end_headers()
+                self.wfile.write(cuerpo)
+            elif self.path.startswith("/api/icono/juan/M"):
+                self.wfile.write(b"basura que no es HTTP\r\n\r\n")         # BadStatusLine
+                self.close_connection = True
+            else:
+                self.send_response(200)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", "1000")          # promete más de lo que manda
+                self.end_headers()
+                self.wfile.write(b"\x89PNG")
+                self.close_connection = True
+
+    http = ThreadingHTTPServer(("127.0.0.1", 0), Corto)
+    http.daemon_threads = True
+    threading.Thread(target=http.serve_forever, daemon=True).start()
+    try:
+        env = {"PATH": os.environ["PATH"], "HOME": os.environ.get("HOME", "/"),
+               "CASSETTE_LAN_URL": f"http://127.0.0.1:{http.server_address[1]}", "CASSETTE_LOGOS_CACHE": str(tmp_path / "c")}
+        codigo, salida, _ = logos(env, capsys)
+        assert codigo == 0 and json.loads(salida) == {} and list((tmp_path / "c").iterdir()) == []
+    finally:
+        http.shutdown()
+        http.server_close()
+
+
+def test_logos_no_borra_directorios_ni_archivos_ajenos_de_la_cache(cadenas, tmp_path, capsys):
+    cache = tmp_path / "c"
+    (cache / "subdir").mkdir(parents=True)
+    (cache / "notas.txt").write_text("mías")
+    viejo = cache / ("0123456789abcdef-1.png")
+    viejo.write_bytes(b"x")
+    tmp_viejo = cache / ("fedcba9876543210-1.png.tmp")
+    tmp_viejo.write_bytes(b"x")
+    codigo, _, _ = logos(entorno_logos(cadenas, tmp_path), capsys)
+    assert codigo == 0
+    assert (cache / "subdir").is_dir() and (cache / "notas.txt").read_text() == "mías"
+    assert not viejo.exists() and not tmp_viejo.exists()
