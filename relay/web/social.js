@@ -1,0 +1,79 @@
+// La lógica del dial social, sin DOM: qué se muestra y cuándo. `index.html` la importa como módulo y los
+// tests de `web/tests/` la prueban con `node --test`.
+
+const RESERVADOS = new Set(["api", "casa", "admin", "web", "entrar", "asociar", "salud"]);
+const USUARIO = /^[a-z0-9](?:[a-z0-9-]{1,30}[a-z0-9])$/;
+const GB = 1_000_000_000;
+const AVISO_VIEJO = 30;     // segundos: la primera consulta de la página no muestra lo que pasó antes de abrirla
+
+/** `/juan` o `/juan/` → "juan"; lo que no es una cadena (`/`, rutas del sitio, nombres inválidos) → null. */
+export function cadenaDeRuta(pathname) {
+  const m = /^\/([^/]+)\/?$/.exec(pathname || "");
+  return m && USUARIO.test(m[1]) && !RESERVADOS.has(m[1]) ? m[1] : null;
+}
+
+/** Quién escucha qué ahora, ordenado por nombre; sin la propia cuenta (la API ya no la manda, por si acaso). */
+export function filasAhora(presencia, cadenas, propio) {
+  const nombres = new Map(((cadenas && cadenas.cadenas) || []).map((c) => [c.usuario, c.nombre]));
+  return ((presencia && presencia.escuchando) || [])
+    .filter((e) => e.usuario !== propio)
+    .map((e) => ({
+      usuario: e.usuario, nombre: e.nombre, emisora: e.sintonia.emisora,
+      cadena: nombres.get(e.sintonia.usuario) || e.sintonia.usuario, deMiCadena: e.sintonia.usuario === propio,
+    }))
+    .sort((a, b) => a.nombre.localeCompare(b.nombre, "es"));
+}
+
+export const rotuloCadena = (fila) => (fila.deMiCadena ? "(tu cadena)" : "(cadena de " + fila.cadena + ")");
+
+const cadenaDe = (cadenas, usuario) => ((cadenas && cadenas.cadenas) || []).find((c) => c.usuario === usuario) || null;
+
+/** Las emisoras del dial: las de la cadena de lo que suena. La propia viene de la PC (con las de carpetas), la ajena del sitio. */
+export function emisorasDelDial(estado, cadenas, propio) {
+  const radio = (estado && estado.receptor && estado.receptor.radio) || null;
+  const usuario = (radio && radio.usuario) || propio;
+  if (usuario !== propio) {
+    const c = cadenaDe(cadenas, usuario);
+    return { usuario, emisoras: c ? c.emisoras.map((e) => ({ nombre: e.nombre, icono: e.icono || null })) : [] };
+  }
+  const mia = cadenaDe(cadenas, propio);
+  const iconos = new Map((mia ? mia.emisoras : []).map((e) => [e.nombre, e.icono || null]));
+  return { usuario, emisoras: ((radio && radio.estaciones) || []).map((n) => ({ nombre: n, icono: iconos.get(n) || null })) };
+}
+
+/** La emisora es la que suena si coincide la cadena y el nombre (el "Rock" tuyo y el de Juan son distintos). */
+export const esLaQueSuena = (radio, usuario, emisora, propio) =>
+  !!radio && (radio.usuario || propio) === usuario && radio.estacion === emisora;
+
+export function puedeSintonizar(estado) {
+  return estado && estado.receptor && estado.receptor.en_linea
+    ? { ok: true, motivo: null }
+    : { ok: false, motivo: "tu PC no está conectada" };
+}
+
+export const textoOyentes = (oyentes) => (oyentes && oyentes.length ? "🎧 " + oyentes.map((o) => o.nombre).join(", ") : "—");
+
+const coma = (n, decimales) => n.toFixed(decimales).replace(".", ",");
+
+export function textoTrafico(trafico) {
+  if (!trafico) return { texto: "", nivel: "ok" };
+  if (trafico.cortado) return { texto: "Se terminó el audio de este mes: la radio sigue sonando en tu PC", nivel: "cortado" };
+  const limite = trafico.limite / GB;
+  const pct = trafico.limite > 0 ? Math.round((trafico.usado / trafico.limite) * 100) : 0;
+  return {
+    texto: `Audio del mes: ${coma(trafico.usado / GB, 1)} de ${coma(limite, Number.isInteger(limite) ? 0 : 1)} GB (${pct} %)`,
+    nivel: trafico.aviso ? "aviso" : "ok",
+  };
+}
+
+/** El aviso de por qué no suena una emisora se muestra una sola vez (por PC e id); lo viejo no, en la primera consulta. */
+export function avisoNuevo(aviso, ultimoMostrado, pc) {
+  if (!aviso) return { texto: null, clave: null };
+  const clave = pc + ":" + aviso.id;
+  const viejo = !ultimoMostrado && aviso.hace > AVISO_VIEJO;
+  return { texto: clave !== ultimoMostrado && !viejo ? aviso.emisora + ": " + aviso.texto : null, clave };
+}
+
+export function conPc(ruta, pc) {
+  return pc === null || pc === undefined ? ruta : ruta + (ruta.includes("?") ? "&" : "?") + "pc=" + encodeURIComponent(pc);
+}

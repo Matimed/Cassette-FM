@@ -1,0 +1,134 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  cadenaDeRuta, filasAhora, rotuloCadena, emisorasDelDial, esLaQueSuena, puedeSintonizar,
+  textoOyentes, textoTrafico, avisoNuevo, conPc,
+} from "../social.js";
+
+const CADENAS = {
+  cadenas: [
+    { usuario: "ana", nombre: "Ana", emisoras: [
+      { nombre: "Rock", icono: "/api/icono/ana/Rock?v=1", oyentes: [] },
+      { nombre: "Jazz", icono: null, oyentes: [{ usuario: "juan", nombre: "Juan" }] }] },
+    { usuario: "juan", nombre: "Juan", emisoras: [
+      { nombre: "Rock", icono: "/api/icono/juan/Rock?v=2", oyentes: [] },
+      { nombre: "Cumbia", icono: null, oyentes: [] }] },
+  ],
+};
+
+test("test_cadena_de_ruta", () => {
+  assert.equal(cadenaDeRuta("/juan"), "juan");
+  assert.equal(cadenaDeRuta("/juan/"), "juan");
+  assert.equal(cadenaDeRuta("/ana-maria"), "ana-maria");
+  assert.equal(cadenaDeRuta("/"), null);
+  assert.equal(cadenaDeRuta(""), null);
+  assert.equal(cadenaDeRuta("/a"), null);                 // muy corto
+  assert.equal(cadenaDeRuta("/Juan"), null);              // mayúsculas
+  assert.equal(cadenaDeRuta("/-juan"), null);
+  assert.equal(cadenaDeRuta("/juan-"), null);
+  assert.equal(cadenaDeRuta("/juan/otra"), null);
+  assert.equal(cadenaDeRuta("/ab"), null);                // el mínimo son 3
+  assert.equal(cadenaDeRuta("/" + "b".repeat(33)), null);   // demasiado largo
+  assert.equal(cadenaDeRuta("/" + "b".repeat(32)), "b".repeat(32));
+  for (const r of ["api", "casa", "admin", "web", "entrar", "asociar", "salud"]) assert.equal(cadenaDeRuta("/" + r), null, r);
+});
+
+test("test_filas_ahora", () => {
+  const presencia = { escuchando: [
+    { usuario: "juan", nombre: "Juan", sintonia: { usuario: "ana", emisora: "Jazz" } },
+    { usuario: "caro", nombre: "Caro", sintonia: { usuario: "caro", emisora: "Tango" } },
+    { usuario: "ana", nombre: "Ana", sintonia: { usuario: "ana", emisora: "Rock" } },       // la propia: no va
+  ] };
+  const cadenas = { cadenas: [...CADENAS.cadenas, { usuario: "caro", nombre: "Carolina", emisoras: [] }] };
+  assert.deepEqual(filasAhora(presencia, cadenas, "ana"), [
+    { usuario: "caro", nombre: "Caro", emisora: "Tango", cadena: "Carolina", deMiCadena: false },
+    { usuario: "juan", nombre: "Juan", emisora: "Jazz", cadena: "Ana", deMiCadena: true },
+  ]);
+  assert.deepEqual(filasAhora({ escuchando: [] }, cadenas, "ana"), []);
+  assert.deepEqual(filasAhora(null, null, "ana"), []);
+  // una cadena que no está en la lista: se muestra el usuario
+  const raro = { escuchando: [{ usuario: "juan", nombre: "Juan", sintonia: { usuario: "zeta", emisora: "X" } }] };
+  assert.equal(filasAhora(raro, cadenas, "ana")[0].cadena, "zeta");
+});
+
+test("test_rotulo_cadena", () => {
+  assert.equal(rotuloCadena({ deMiCadena: true, cadena: "Ana" }), "(tu cadena)");
+  assert.equal(rotuloCadena({ deMiCadena: false, cadena: "Juan" }), "(cadena de Juan)");
+});
+
+test("test_emisoras_del_dial_de_la_cadena_que_suena", () => {
+  const propia = { receptor: { radio: { usuario: "ana", estacion: "Rock", estaciones: ["Rock", "Jazz", "Carpeta"] } } };
+  assert.deepEqual(emisorasDelDial(propia, CADENAS, "ana"), {
+    usuario: "ana",
+    emisoras: [{ nombre: "Rock", icono: "/api/icono/ana/Rock?v=1" }, { nombre: "Jazz", icono: null }, { nombre: "Carpeta", icono: null }],
+  });
+  const sinUsuario = { receptor: { radio: { estacion: "Rock", estaciones: ["Jazz", "Rock"] } } };   // `usuario` vacío: la propia
+  assert.equal(emisorasDelDial(sinUsuario, CADENAS, "ana").usuario, "ana");
+  const ajena = { receptor: { radio: { usuario: "juan", estacion: "Cumbia", estaciones: ["Rock", "Jazz"] } } };
+  assert.deepEqual(emisorasDelDial(ajena, CADENAS, "ana"), {
+    usuario: "juan",
+    emisoras: [{ nombre: "Rock", icono: "/api/icono/juan/Rock?v=2" }, { nombre: "Cumbia", icono: null }],
+  });
+  const perdida = { receptor: { radio: { usuario: "zeta", estacion: "X", estaciones: [] } } };
+  assert.deepEqual(emisorasDelDial(perdida, CADENAS, "ana"), { usuario: "zeta", emisoras: [] });
+  assert.deepEqual(emisorasDelDial({ receptor: null }, CADENAS, "ana"), { usuario: "ana", emisoras: [] });
+  assert.deepEqual(emisorasDelDial(propia, null, "ana").emisoras.map((e) => e.nombre), ["Rock", "Jazz", "Carpeta"]);
+});
+
+test("test_misma_emisora_en_dos_cadenas", () => {
+  const radio = { usuario: "juan", estacion: "Rock" };
+  assert.equal(esLaQueSuena(radio, "juan", "Rock", "ana"), true);
+  assert.equal(esLaQueSuena(radio, "ana", "Rock", "ana"), false);
+  assert.equal(esLaQueSuena({ usuario: "", estacion: "Rock" }, "ana", "Rock", "ana"), true);
+  assert.equal(esLaQueSuena({ estacion: "Rock" }, "juan", "Rock", "ana"), false);
+  assert.equal(esLaQueSuena(null, "ana", "Rock", "ana"), false);
+});
+
+test("test_receptor_desconectado_no_deja_sintonizar", () => {
+  assert.deepEqual(puedeSintonizar({ receptor: { en_linea: true } }), { ok: true, motivo: null });
+  assert.deepEqual(puedeSintonizar({ receptor: { en_linea: false } }), { ok: false, motivo: "tu PC no está conectada" });
+  assert.deepEqual(puedeSintonizar({ receptor: null }), { ok: false, motivo: "tu PC no está conectada" });
+  assert.deepEqual(puedeSintonizar(null), { ok: false, motivo: "tu PC no está conectada" });
+});
+
+test("test_texto_oyentes", () => {
+  assert.equal(textoOyentes([{ usuario: "j", nombre: "Juan" }, { usuario: "c", nombre: "Caro" }]), "🎧 Juan, Caro");
+  assert.equal(textoOyentes([]), "—");
+  assert.equal(textoOyentes(undefined), "—");
+});
+
+test("test_texto_trafico", () => {
+  const G = 1_000_000_000;
+  assert.deepEqual(textoTrafico({ usado: 1_234_000_000, limite: 5 * G, aviso: false, cortado: false }),
+    { texto: "Audio del mes: 1,2 de 5 GB (25 %)", nivel: "ok" });
+  assert.deepEqual(textoTrafico({ usado: 4.1 * G, limite: 5 * G, aviso: true, cortado: false }),
+    { texto: "Audio del mes: 4,1 de 5 GB (82 %)", nivel: "aviso" });
+  assert.deepEqual(textoTrafico({ usado: 4.9 * G, limite: 5 * G, aviso: true, cortado: true }),
+    { texto: "Se terminó el audio de este mes: la radio sigue sonando en tu PC", nivel: "cortado" });
+  assert.equal(textoTrafico({ usado: 0, limite: 2.5 * G, aviso: false, cortado: false }).texto, "Audio del mes: 0,0 de 2,5 GB (0 %)");
+  assert.deepEqual(textoTrafico(null), { texto: "", nivel: "ok" });
+});
+
+test("test_aviso_nuevo_solo_una_vez", () => {
+  const a = { id: 7, emisora: "Rock", texto: "no hay audio", hace: 2 };
+  const primera = avisoNuevo(a, null, "pc1");
+  assert.deepEqual(primera, { texto: "Rock: no hay audio", clave: "pc1:7" });
+  assert.deepEqual(avisoNuevo(a, primera.clave, "pc1"), { texto: null, clave: "pc1:7" });          // el mismo id: no otra vez
+  assert.deepEqual(avisoNuevo({ ...a, id: 8 }, primera.clave, "pc1"), { texto: "Rock: no hay audio", clave: "pc1:8" });
+  assert.equal(avisoNuevo(a, primera.clave, "pc2").texto, "Rock: no hay audio");                  // otra PC
+  assert.deepEqual(avisoNuevo(a, "", "pc1"), { texto: "Rock: no hay audio", clave: "pc1:7" });
+  assert.deepEqual(avisoNuevo(null, "pc1:7", "pc1"), { texto: null, clave: null });
+  assert.deepEqual(avisoNuevo(undefined, null, "pc1"), { texto: null, clave: null });
+  // la primera consulta de la página no muestra lo viejo, pero recuerda la clave
+  assert.deepEqual(avisoNuevo({ ...a, hace: 31 }, null, "pc1"), { texto: null, clave: "pc1:7" });
+  assert.equal(avisoNuevo({ ...a, hace: 30 }, null, "pc1").texto, "Rock: no hay audio");
+  assert.equal(avisoNuevo({ ...a, hace: 90, id: 9 }, "pc1:7", "pc1").texto, "Rock: no hay audio");   // ya hubo una consulta: se muestra
+});
+
+test("test_con_pc", () => {
+  assert.equal(conPc("/api/estado", "3"), "/api/estado?pc=3");
+  assert.equal(conPc("/api/escuchar?calidad=96", "3"), "/api/escuchar?calidad=96&pc=3");
+  assert.equal(conPc("/api/estado", null), "/api/estado");
+  assert.equal(conPc("/api/estado", undefined), "/api/estado");
+  assert.equal(conPc("/api/estado", "a b"), "/api/estado?pc=a%20b");
+});
