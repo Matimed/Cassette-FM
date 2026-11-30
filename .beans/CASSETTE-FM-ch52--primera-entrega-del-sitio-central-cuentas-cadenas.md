@@ -5,7 +5,7 @@ status: in-progress
 type: feature
 priority: normal
 created_at: 2026-11-27T03:48:26Z
-updated_at: 2026-11-29T18:18:38Z
+updated_at: 2026-11-30T03:14:19Z
 parent: CASSETTE-FM-k960
 ---
 
@@ -26,3 +26,14 @@ Diferido de la revisión final:
 - Plan 4: `/status` de la LAN sin `usuario` (el applet no distingue una ajena de una propia con el mismo nombre).
 - Un test integrado puente + Ajenas + Radio real + ReproductorSpotify con control falso.
 - `siguiente`/`anterior` pedidos desde el sitio sobre una ajena esperan 10 s (no 7) al pedir la emisora.
+
+
+## Avance (30/11)
+
+Plan 3 (la web social) implementado en `cadenas-compartidas` (aab6e55..4d72556), con revisión por grupo de tareas y revisión final: Ahora, todas las cadenas con presencia, página `/<usuario>`, el dial con la cadena de lo que suena, elegir la PC receptora, uso del mes y el motivo de por qué no suena; el sitio cuenta lo que manda a las PCs, tope de 30 MB/hora por PC en catálogos y sin avisos a radios dormidas. Suite: 3229 pasan, 16 saltados; node 10/10. Falta subir `:dev` y la parte F de `docs/prueba-sitio-dev.md` (con sesión real).
+
+Diferido de la revisión final del plan 3:
+- Tope diario de bytes de `pedir_emisora` (hoy 30 MB/hora acota la velocidad, no el mes).
+- `/{usuario}` le sirve la página (45 KB) a cualquier bot que pruebe rutas.
+- Con la PC elegida desconectada, ninguna figura como "la que escuchás" (solo se aclaró en `docs/uso.md`).
+- `test_el_hilo_arranca_y_se_detiene_sin_dejar_hilos` (planificador) falló una vez bajo carga.
