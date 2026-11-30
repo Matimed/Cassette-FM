@@ -36,7 +36,7 @@ paquetes_faltantes() {
     local familia="$1" paquete
     for paquete in $(paquetes_de "$familia"); do
         case "$familia" in
-            apt) dpkg -s "$paquete" >/dev/null 2>&1 || echo "$paquete" ;;
+            apt) dpkg-query -W -f='${Status}' "$paquete" 2>/dev/null | grep -q 'install ok installed' || echo "$paquete" ;;
             pacman) pacman -Qi "$paquete" >/dev/null 2>&1 || echo "$paquete" ;;
         esac
     done

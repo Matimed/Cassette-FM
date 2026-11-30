@@ -3,6 +3,7 @@
 Cada prueba carga la biblioteca con `source` y delante del PATH real pone comandos falsos (dpkg, pacman, gst-inspect-1.0):
 no se instala ni se consulta nada del sistema."""
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -56,7 +57,7 @@ def test_familia_y_paquetes(tmp_path):
 
 
 def test_paquetes_faltantes(tmp_path):
-    _falso(tmp_path / "falsos", "dpkg", '[ "$2" = mpv ]')
+    _falso(tmp_path / "falsos", "dpkg-query", '[ "$3" = mpv ] && echo "install ok installed"; exit 0')
     faltantes = _correr(tmp_path, "paquetes_faltantes apt").stdout.split()
     assert "mpv" not in faltantes
     assert "curl" in faltantes
@@ -83,3 +84,100 @@ def test_instalar_sh_termina_en_el_asistente():
     assert exec_final
     radio = [i for i, linea in enumerate(lineas) if "instalar-radio.sh" in linea]
     assert radio and radio[0] < exec_final[0]
+
+
+# --- instalar.sh de punta a punta: una copia mínima del proyecto con los scripts hijos y el comando `cassette` falsos ---
+
+HERRAMIENTAS = ("env", "bash", "sed", "tr", "grep", "rm", "basename", "dirname", "cat", "mkdir")
+
+
+class Instalacion:
+    """El proyecto mínimo (instalar.sh y sus bibliotecas reales; instalar-radio.sh y `cassette` falsos) con PATH, HOME y XDG propios."""
+
+    def __init__(self, raiz: Path, instalados: str = "", elementos_que_faltan: str = "", con_gst_inspect: bool = True,
+                 sudo_falla: bool = False):
+        self.repo = raiz / "proyecto"
+        self.log = raiz / "log"
+        self.log.touch()
+        (self.repo / "scripts" / "lib").mkdir(parents=True)
+        shutil.copy(INSTALAR, self.repo / "instalar.sh")
+        for biblioteca in ("comun.sh", "instalador.sh"):
+            shutil.copy(REPO / "scripts" / "lib" / biblioteca, self.repo / "scripts" / "lib" / biblioteca)
+        _falso(self.repo / "scripts", "instalar-radio.sh", 'echo "instalar-radio" >> "$LOG"')
+        _falso(self.repo / ".venv" / "bin", "cassette", 'echo "cassette $*" >> "$LOG"')
+        (raiz / "os-release").write_text("ID=ubuntu\n")
+
+        falsos = raiz / "falsos"
+        for herramienta in HERRAMIENTAS:
+            (falsos).mkdir(exist_ok=True)
+            (falsos / herramienta).symlink_to(shutil.which(herramienta))
+        _falso(falsos, "sudo", 'echo "sudo $*" >> "$LOG"' + ("; exit 1" if sudo_falla else ""))
+        _falso(falsos, "uname", "echo x86_64")
+        _falso(falsos, "dpkg-query", f'case " {instalados} " in *" $3 "*) echo "install ok installed";; esac; exit 0')
+        if con_gst_inspect:
+            _falso(falsos, "gst-inspect-1.0", f'case " {elementos_que_faltan} " in *" $2 "*) exit 1;; esac')
+
+        self.entorno = {
+            "PATH": str(falsos), "HOME": str(raiz / "home"), "LOG": str(self.log), "XDG_CACHE_HOME": str(raiz / "cache"),
+            "CASSETTE_OS_RELEASE": str(raiz / "os-release"),
+        }
+        (raiz / "home").mkdir()
+
+    def correr(self) -> subprocess.CompletedProcess:
+        return subprocess.run([str(self.repo / "instalar.sh")], capture_output=True, text=True, env=self.entorno)
+
+    def lineas(self) -> list[str]:
+        return self.log.read_text().splitlines()
+
+
+def test_instalar_sh_con_todo_hecho_no_usa_sudo_y_sigue_con_el_asistente(tmp_path):
+    todos = " ".join(subprocess.run(
+        ["bash", "-c", f"source {BIBLIOTECA}; paquetes_de apt"], capture_output=True, text=True).stdout.split())
+    instalacion = Instalacion(tmp_path, instalados=todos)
+    resultado = instalacion.correr()
+    assert resultado.returncode == 0, resultado.stderr
+    assert instalacion.lineas() == ["instalar-radio", "cassette setup"]
+
+
+def test_instalar_sh_actualiza_apt_antes_de_instalar_y_lo_dice(tmp_path):
+    instalacion = Instalacion(tmp_path, instalados="git")
+    resultado = instalacion.correr()
+    assert resultado.returncode == 0, resultado.stderr
+    lineas = instalacion.lineas()
+    assert lineas[0] == "sudo apt update"
+    assert lineas[1].startswith("sudo apt install -y ") and "mpv" in lineas[1] and "git" not in lineas[1].split()
+    assert lineas[-1] == "cassette setup"
+    assert "mpv" in resultado.stdout       # antes de pedir sudo dice qué instala
+
+
+def test_instalar_sh_si_sudo_falla_corta_con_un_aviso(tmp_path):
+    instalacion = Instalacion(tmp_path, sudo_falla=True)
+    resultado = instalacion.correr()
+    assert resultado.returncode == 1
+    assert "no se pudieron instalar los paquetes" in resultado.stderr
+    assert "cassette setup" not in instalacion.lineas()
+
+
+def test_instalar_sh_si_sigue_faltando_un_elemento_de_gstreamer_corta_y_lo_nombra(tmp_path):
+    todos = subprocess.run(
+        ["bash", "-c", f"source {BIBLIOTECA}; paquetes_de apt"], capture_output=True, text=True).stdout.split()
+    instalacion = Instalacion(tmp_path, instalados=" ".join(todos), elementos_que_faltan="lamemp3enc")
+    cache = tmp_path / "cache" / "gstreamer-1.0"
+    cache.mkdir(parents=True)
+    resultado = instalacion.correr()
+    assert resultado.returncode == 1
+    assert "lamemp3enc" in resultado.stderr
+    assert not cache.exists()
+    assert instalacion.lineas() == ["sudo apt install --reinstall -y gstreamer1.0-plugins-base gstreamer1.0-plugins-good"]
+    assert "gstreamer1.0-plugins-good" in resultado.stdout       # dice qué reinstala antes de pedir sudo
+
+
+def test_instalar_sh_sin_gst_inspect_lo_dice_en_vez_de_listar_los_elementos(tmp_path):
+    todos = subprocess.run(
+        ["bash", "-c", f"source {BIBLIOTECA}; paquetes_de apt"], capture_output=True, text=True).stdout.split()
+    instalacion = Instalacion(tmp_path, instalados=" ".join(todos), con_gst_inspect=False)
+    resultado = instalacion.correr()
+    assert resultado.returncode == 1
+    assert "falta gst-inspect-1.0" in resultado.stderr
+    assert "pulsesrc" not in resultado.stderr
+    assert instalacion.lineas() == []

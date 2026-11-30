@@ -8,7 +8,8 @@ source "$repo/scripts/lib/comun.sh"
 source "$repo/scripts/lib/instalador.sh"
 
 # 1. Paquetes del sistema
-familia="$(familia_distro)"
+# CASSETTE_OS_RELEASE: solo para las pruebas (otro archivo en lugar de /etc/os-release)
+familia="$(familia_distro "${CASSETTE_OS_RELEASE:-}")"
 if [ "$familia" = otra ]; then
     echo "No conozco esta distro, así que no instalo paquetes. Asegurate de tener esto (nombres de apt, como referencia):"
     echo "  $paquetes_apt"
@@ -18,27 +19,28 @@ else
         echo "Faltan paquetes del sistema, que sirven para la radio, el audio y el stream a la web:"
         echo "  $faltantes"
         echo "Te voy a pedir la contraseña (sudo) para instalarlos."
+        # shellcheck disable=SC2086
         case "$familia" in
-            # shellcheck disable=SC2086
-            apt) sudo apt install -y $faltantes ;;
-            # shellcheck disable=SC2086
+            apt) sudo apt update && sudo apt install -y $faltantes ;;
             pacman) sudo pacman -S --needed --noconfirm $faltantes ;;
-        esac
+        esac || fallar "no se pudieron instalar los paquetes (¿cancelaste el sudo?). Instalalos a mano y volvé a correr ./instalar.sh."
     fi
 fi
 
 # 2. GStreamer: sin sus elementos el stream a la web no anda (a veces la caché vieja los esconde después de instalar)
+command -v gst-inspect-1.0 >/dev/null 2>&1 ||
+    fallar "falta gst-inspect-1.0 (GStreamer): instalá las herramientas de GStreamer de tu distro y volvé a correr ./instalar.sh."
 if [ -n "$(elementos_gst_faltantes)" ] && [ "$familia" != otra ]; then
-    echo "Faltan elementos de GStreamer: limpio su caché y reinstalo los plugins (sudo)."
+    echo "Faltan elementos de GStreamer: limpio su caché y reinstalo $(plugins_gst_de "$familia") para el stream a la web (sudo)."
     rm -rf "${XDG_CACHE_HOME:-$HOME/.cache}/gstreamer-1.0"
     # shellcheck disable=SC2046
     case "$familia" in
         apt) sudo apt install --reinstall -y $(plugins_gst_de apt) ;;
         pacman) sudo pacman -S --noconfirm $(plugins_gst_de pacman) ;;
-    esac
+    esac || fallar "no se pudieron reinstalar los plugins de GStreamer. Reinstalalos a mano y volvé a correr ./instalar.sh."
 fi
 for elemento in $(elementos_gst_faltantes); do
-    fallar "Falta el elemento de GStreamer $elemento: sin él la web no recibe el audio."
+    fallar "falta el elemento de GStreamer $elemento: sin él la web no recibe el audio."
 done
 
 # 3. Arquitectura
