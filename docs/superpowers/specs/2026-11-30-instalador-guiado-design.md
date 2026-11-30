@@ -59,11 +59,18 @@ scripts y, según la distro, instala los paquetes. **Para el usuario es transpar
    - apt: `git python3-venv mpv pulseaudio-utils curl gstreamer1.0-tools gstreamer1.0-plugins-good xdg-utils`
    - pacman: `git python mpv libpulse curl gstreamer gst-plugins-base gst-plugins-good xdg-utils`, más
      `pipewire-pulse` si PipeWire corre y no hay servidor de PulseAudio.
-3. Comprueba que la PC sea x86_64 (si no, avisa que Spotify no va a andar) y que haya Python 3.12 o más nuevo (si no,
+3. **Comprueba GStreamer por elemento, no por nombre de paquete.** Con `gst-inspect-1.0` verifica `pulsesrc`,
+   `lamemp3enc`, `audiotestsrc`, `audioconvert` y `audioresample`, que son los que usa el stream hacia la web.
+   - Si falta alguno, reinstala los plugins de la distro (`gstreamer1.0-plugins-good` / `gst-plugins-good`), borra
+     `~/.cache/gstreamer-1.0` y vuelve a comprobar.
+   - Si sigue faltando, corta con el nombre del elemento.
+   - Lo que pasó el 30/11 en Arch (Omarchy): la PC sonaba, pero a la web solo le llegaba estática, porque faltaban
+     `pulsesrc` y `lamemp3enc`.
+4. Comprueba que la PC sea x86_64 (si no, avisa que Spotify no va a andar) y que haya Python 3.12 o más nuevo (si no,
    dice cómo conseguirlo y corta).
-4. Corre `scripts/instalar-radio.sh`. Si encuentra `gsettings` y una sesión de Cinnamon, corre también
+5. Corre `scripts/instalar-radio.sh`. Si encuentra `gsettings` y una sesión de Cinnamon, corre también
    `scripts/instalar-escritorio.sh`.
-5. Termina con `exec ~/.local/bin/cassette setup`, o con la ruta del venv si `~/.local/bin` no está en el PATH.
+6. Termina con `exec ~/.local/bin/cassette setup`, o con la ruta del venv si `~/.local/bin` no está en el PATH.
    Después de instalar, muestra cómo agregar `~/.local/bin` al PATH según la shell.
 
 Es idempotente, igual que los scripts que llama.
