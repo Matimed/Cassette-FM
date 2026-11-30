@@ -658,17 +658,23 @@ def _nueva(args, cfg, rutas, puerto: int) -> int:
     from cassette_fm.dj.config import cargar_config_dj, rutas_dj
     from cassette_fm.spotify.api import ErrorSpotify
     try:
-        definidas = emisora_nueva.leer_crudo(rutas.emisoras)
-        emisoras.leer_emisoras(rutas.emisoras, cfg.dj)     # si ya está roto, la radio no la vería: no se toca
+        # sin carpetas en ~/Música la radio no crea `estaciones.json`: la primera emisora de Spotify lo crea
+        definidas = emisora_nueva.leer_crudo(rutas.emisoras) if rutas.emisoras.exists() else []
+        if definidas:
+            emisoras.leer_emisoras(rutas.emisoras, cfg.dj)     # si ya está roto, la radio no la vería: no se toca
         nombre = emisora_nueva.chequear_nombre(definidas, args.nombre)
         playlist = emisoras.playlist_de(args.playlist)
         if playlist is None:
             raise config.ErrorConfig(f"«{args.playlist}» no es el link de una playlist de Spotify")
         archivo_dj = rutas_dj().config
         alias = cargar_config_dj(archivo_dj).voces if archivo_dj.exists() else {}
-        eleccion = emisora_nueva.elegir_voz(alias, emisora_nueva.voces_en_uso(definidas), args.idioma, args.voz)
-        dj = {"idioma": eleccion.idioma, "voz": eleccion.voz}
-        config.campos_dj(rutas.emisoras, dj, f'"{nombre}".dj.', cfg.dj)   # lo que la radio aceptará al leerla
+        sin_voces = args.voz is None and not emisora_nueva.voces_disponibles(alias, definidas)
+        if sin_voces:           # sin cassette-dj instalado: la emisora va sin DJ
+            eleccion, dj = None, {}
+        else:
+            eleccion = emisora_nueva.elegir_voz(alias, emisora_nueva.voces_en_uso(definidas), args.idioma, args.voz)
+            dj = {"idioma": eleccion.idioma, "voz": eleccion.voz}
+            config.campos_dj(rutas.emisoras, dj, f'"{nombre}".dj.', cfg.dj)   # lo que la radio aceptará al leerla
         pistas = servicio.catalogo_spotify(cfg, rutas).pistas(playlist)
         if not pistas:
             raise config.ErrorConfig("la playlist está vacía (o no tiene temas que se puedan reproducir)")
@@ -678,9 +684,12 @@ def _nueva(args, cfg, rutas, puerto: int) -> int:
         return 1
     emisora_nueva.guardar(rutas.emisoras, definidas, {
         "nombre": nombre, "fuente": {"spotify": args.playlist.strip()},
-        "dj": dj, **({"icono": icono} if icono else {})})
-    repetida = " (otra emisora ya usa esta voz: no quedaban libres)" if eleccion.repetida else ""
-    print(f"✓ {nombre} ({len(pistas)} temas) · DJ: {eleccion.voz} ({eleccion.idioma}){repetida}")
+        **({"dj": dj} if dj else {}), **({"icono": icono} if icono else {})})
+    if eleccion is None:
+        print(f"✓ {nombre} ({len(pistas)} temas) · sin DJ (no hay voces instaladas)")
+    else:
+        repetida = " (otra emisora ya usa esta voz: no quedaban libres)" if eleccion.repetida else ""
+        print(f"✓ {nombre} ({len(pistas)} temas) · DJ: {eleccion.voz} ({eleccion.idioma}){repetida}")
     try:
         _llamar(puerto, "POST", "/rescan", timeout=120)
     except _ServicioCaido as e:

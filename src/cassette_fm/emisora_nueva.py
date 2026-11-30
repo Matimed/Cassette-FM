@@ -146,6 +146,7 @@ def describir(emisora: dict) -> str:
 def escribir(archivo: Path, emisoras: list[dict]) -> None:
     """Reescribe `estaciones.json` con `emisoras` (escritura atómica: nunca queda a medias)."""
     archivo = Path(archivo)
+    archivo.parent.mkdir(parents=True, exist_ok=True)
     tmp = archivo.with_name(archivo.name + ".tmp")
     tmp.write_text(json.dumps(emisoras, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     os.replace(tmp, archivo)

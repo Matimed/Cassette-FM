@@ -516,6 +516,35 @@ def test_nueva_guarda_rescanea_y_sintoniza(tmp_path, monkeypatch, capsys, servid
     assert "✓ Synthwave F.M. (1 temas) · DJ: sarah (en)" in salida and "▶ Synthwave F.M. · Spotify" in salida
 
 
+def test_nueva_sin_estaciones_json_lo_crea(tmp_path, monkeypatch, capsys, servidor_http):
+    """Sin carpetas en ~/Música la radio no crea `estaciones.json`: la primera emisora de Spotify lo crea."""
+    import json as _json
+    r, rutas = _nueva(monkeypatch, tmp_path, servidor_http)
+    r.emisoras.unlink()
+    assert main(["nueva", "Synthwave F.M.", PLAYLIST_NUEVA]) == 0
+    guardadas = _json.loads(r.emisoras.read_text())
+    assert [e["nombre"] for e in guardadas] == ["Synthwave F.M."]
+    assert rutas[0] == ("/rescan", None)
+
+
+def test_nueva_sin_voces_instaladas_crea_la_emisora_sin_dj(tmp_path, monkeypatch, capsys, servidor_http):
+    """Sin cassette-dj (sin alias de voces) la emisora se crea igual, sin DJ."""
+    import json as _json
+    r, rutas = _nueva(monkeypatch, tmp_path, servidor_http)
+    (tmp_path / "xdg" / "cassette-dj" / "config.toml").unlink()
+    assert main(["nueva", "Synthwave F.M.", PLAYLIST_NUEVA]) == 0
+    assert _json.loads(r.emisoras.read_text())[-1] == {"nombre": "Synthwave F.M.", "fuente": {"spotify": PLAYLIST_NUEVA}}
+    assert "✓ Synthwave F.M. (1 temas) · sin DJ (no hay voces instaladas)" in capsys.readouterr().out
+
+
+def test_nueva_sin_voces_pero_pidiendo_una_es_error(tmp_path, monkeypatch, capsys, servidor_http):
+    r, rutas = _nueva(monkeypatch, tmp_path, servidor_http)
+    (tmp_path / "xdg" / "cassette-dj" / "config.toml").unlink()
+    antes = r.emisoras.read_text()
+    assert main(["nueva", "--voz", "puck", "Synthwave F.M.", PLAYLIST_NUEVA]) == 1
+    assert r.emisoras.read_text() == antes and rutas == []
+
+
 def test_nueva_con_nombre_repetido_no_baja_nada(tmp_path, monkeypatch, capsys, servidor_http):
     r, rutas = _nueva(monkeypatch, tmp_path, servidor_http)
     antes = r.emisoras.read_text()
