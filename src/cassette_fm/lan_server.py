@@ -60,6 +60,12 @@ def estado_publico(estado: dict, iconos: dict[str, str] | None = None) -> dict:
     return publico
 
 
+def status_lan(estado: dict) -> dict:
+    """Lo que responden `/status`, `/station/` y `/api/sintonizar`: el estado público y de quién es la emisora que suena
+    (`usuario`; null si es una propia). `estado_publico` no cambia: también lo usa el puente al sitio."""
+    return estado_publico(estado, iconos_publicos(estado.get("iconos") or {})) | {"usuario": estado.get("usuario")}
+
+
 def crear_servidor_lan(radio, difusor, token, host: str, puerto: int, ajenas=None,
                        propio: str | Callable[[], str | None] | None = None,
                        iconos_ajenos=None) -> ThreadingHTTPServer:
@@ -216,11 +222,11 @@ def crear_servidor_lan(radio, difusor, token, host: str, puerto: int, ajenas=Non
                 _log.exception("error al sintonizar una emisora de las cadenas desde la red")
                 return self._error(500, "error interno")
             estado = radio.estado()
-            self._responder(200, estado_publico(estado, iconos_publicos(estado.get("iconos") or {})))
+            self._responder(200, status_lan(estado))
 
         def _status(self) -> None:
             estado = radio.estado()
-            self._responder(200, estado_publico(estado, iconos_publicos(estado.get("iconos") or {})))
+            self._responder(200, status_lan(estado))
 
         def _estacion(self) -> None:
             largo = self._largo_del_cuerpo()
@@ -239,7 +245,7 @@ def crear_servidor_lan(radio, difusor, token, host: str, puerto: int, ajenas=Non
                 _log.exception("error al sintonizar %r desde la red", nombre)
                 return self._error(500, "error interno")
             estado = radio.estado()
-            self._responder(200, estado_publico(estado, iconos_publicos(estado.get("iconos") or {})))
+            self._responder(200, status_lan(estado))
 
         def _icono(self) -> None:
             # el logo sale del mapa que tiene la propia radio, por nombre: el cliente nunca elige una ruta

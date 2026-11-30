@@ -485,3 +485,126 @@ def test_volume_con_mpv_vivo_se_aplica_en_caliente_sin_reabrirlo(entorno):
     lan_receiver.main(["volume", "40"], entorno)
     assert lan_receiver.ipc(_ruta_ipc(entorno), ["get_property", "volume"])["data"] == 40
     assert [p for p, _ in procesos_mpv(entorno)] == [pid]
+
+
+# --- logos de las cadenas ajenas (`logos`): /api/cadenas, sin clave si no hay (la API local) ---
+
+class ServidorDeCadenas:
+    def __init__(self):
+        self.pedidos = []                 # (ruta, Authorization)
+        self.version_juan = "ab"
+        self.con_juan = True
+        servidor = self
+
+        class Manejador(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.0"
+
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                servidor.pedidos.append((self.path, self.headers.get("Authorization")))
+                if self.path == "/api/cadenas":
+                    cadenas = [{"usuario": "yo", "emisoras": [{"nombre": "Mia", "icono": "/api/icono/yo/Mia?v=1"}]}]
+                    if servidor.con_juan:
+                        cadenas.append({"usuario": "juan", "emisoras": [
+                            {"nombre": "Rock/Pop", "icono": f"/api/icono/juan/Rock%2FPop?v={servidor.version_juan}"},
+                            {"nombre": "Sin", "icono": None}]})
+                    cuerpo, tipo = json.dumps(cadenas).encode(), "application/json"
+                elif self.path.startswith("/api/icono/juan/"):
+                    cuerpo, tipo = b"\x89PNG-juan", "image/png"
+                else:
+                    self.send_response(404)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", tipo)
+                self.send_header("Content-Length", str(len(cuerpo)))
+                self.end_headers()
+                self.wfile.write(cuerpo)
+
+        self.http = ThreadingHTTPServer(("127.0.0.1", 0), Manejador)
+        self.http.daemon_threads = True
+        threading.Thread(target=self.http.serve_forever, daemon=True).start()
+
+    @property
+    def url(self):
+        return f"http://127.0.0.1:{self.http.server_address[1]}"
+
+    def cerrar(self):
+        self.http.shutdown()
+        self.http.server_close()
+
+
+@pytest.fixture
+def cadenas():
+    s = ServidorDeCadenas()
+    yield s
+    s.cerrar()
+
+
+def entorno_logos(cadenas, tmp_path, **extra):
+    return {"PATH": os.environ["PATH"], "HOME": os.environ.get("HOME", "/"), "CASSETTE_LAN_URL": cadenas.url,
+            "CASSETTE_LOGOS_CACHE": str(tmp_path / "c"), **extra}
+
+
+def logos(env, capsys):
+    capsys.readouterr()
+    codigo = lan_receiver.main(["logos"], env)
+    salida = capsys.readouterr()
+    return codigo, salida.out, salida.err
+
+
+def test_logos_baja_los_de_las_otras_cadenas_sin_token(cadenas, tmp_path, capsys):
+    env = entorno_logos(cadenas, tmp_path)
+    codigo, salida, _ = logos(env, capsys)
+    mapa = json.loads(salida)
+    assert codigo == 0 and set(mapa) == {"juan/Rock/Pop"}
+    assert Path(mapa["juan/Rock/Pop"]).is_file() and mapa["juan/Rock/Pop"].endswith("-ab.png")
+    assert Path(mapa["juan/Rock/Pop"]).read_bytes() == b"\x89PNG-juan"
+    assert all(auth is None for _, auth in cadenas.pedidos)
+    assert not any(ruta.startswith("/api/icono/yo/") for ruta, _ in cadenas.pedidos)
+
+
+def test_logos_con_token_lo_manda(cadenas, tmp_path, capsys):
+    env = entorno_logos(cadenas, tmp_path, CASSETTE_LAN_TOKEN="t")
+    assert logos(env, capsys)[0] == 0
+    assert len(cadenas.pedidos) == 2 and all(auth == "Bearer t" for _, auth in cadenas.pedidos)
+
+
+def test_logos_borra_versiones_y_emisoras_viejas(cadenas, tmp_path, capsys):
+    env = entorno_logos(cadenas, tmp_path)
+    cache = tmp_path / "c"
+    logos(env, capsys)
+    cadenas.version_juan = "cd"
+    codigo, salida, _ = logos(env, capsys)
+    archivos = list(cache.iterdir())
+    assert codigo == 0 and len(archivos) == 1 and archivos[0].name.endswith("-cd.png")
+    assert json.loads(salida)["juan/Rock/Pop"] == str(archivos[0])
+    cadenas.con_juan = False
+    codigo, salida, _ = logos(env, capsys)
+    assert codigo == 0 and json.loads(salida) == {} and list(cache.iterdir()) == []
+
+
+def test_logos_no_vuelve_a_bajar_lo_que_no_cambio(cadenas, tmp_path, capsys):
+    env = entorno_logos(cadenas, tmp_path)
+    logos(env, capsys)
+    logos(env, capsys)
+    assert sum(1 for ruta, _ in cadenas.pedidos if ruta.startswith("/api/icono/")) == 1
+
+
+def test_logos_sin_servidor_sale_con_1(tmp_path, capsys):
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        puerto = s.getsockname()[1]                  # un puerto que nadie atiende
+    env = {"PATH": os.environ["PATH"], "HOME": os.environ.get("HOME", "/"),
+           "CASSETTE_LAN_URL": f"http://127.0.0.1:{puerto}", "CASSETTE_LOGOS_CACHE": str(tmp_path / "c")}
+    codigo, salida, err = logos(env, capsys)
+    assert codigo == 1 and salida == "" and err.strip()
+
+
+def test_logos_sin_url_sale_con_1(tmp_path, capsys):
+    env = {"PATH": os.environ["PATH"], "HOME": os.environ.get("HOME", "/"), "CASSETTE_LOGOS_CACHE": str(tmp_path / "c")}
+    codigo, salida, err = logos(env, capsys)
+    assert codigo == 1 and "CASSETTE_LAN_URL" in err

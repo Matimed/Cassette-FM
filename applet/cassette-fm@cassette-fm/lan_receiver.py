@@ -4,11 +4,14 @@
 Sin demonio y sin depender de cassette_fm: el proceso que suena es un `mpv` con socket IPC; cada subcomando es un
 programa corto que lo prende, lo apaga, le mueve el volumen o cuenta cómo está.
 
-    lan_receiver.py on | off | resync | volume N|+N|-N | status [--json] | icons
+    lan_receiver.py on | off | resync | volume N|+N|-N | status [--json] | icons | logos
 
 Entorno: CASSETTE_LAN_URL (por ejemplo http://100.104.222.41:8765) y CASSETTE_LAN_TOKEN (la clave de oyente; llega a
 mpv por IPC, nunca por su línea de comandos). Para pruebas: CASSETTE_LAN_RUNTIME (dónde guardar socket y estado) y
-CASSETTE_LAN_MPV_ARGS (argumentos extra para mpv) y CASSETTE_LAN_CACHE (dónde guardar los logos)."""
+CASSETTE_LAN_MPV_ARGS (argumentos extra para mpv) y CASSETTE_LAN_CACHE (dónde guardar los logos).
+
+`logos` baja los de las cadenas ajenas desde `/api/cadenas`: pide solo CASSETTE_LAN_URL (la clave es opcional, la API
+local en 127.0.0.1 no la usa) y guarda en CASSETTE_LOGOS_CACHE."""
 import argparse
 import fcntl
 import hashlib
@@ -333,8 +336,44 @@ def _cache(env: Mapping[str, str]) -> Path:
 
 
 def _pedir(url: str, token: str, ruta: str, timeout: float = 5.0):
-    pedido = urllib.request.Request(url + ruta, headers={"Authorization": f"Bearer {token}"})
-    return urllib.request.urlopen(pedido, timeout=timeout)
+    """GET a `url + ruta`; con `Authorization` solo si hay clave (la API local en 127.0.0.1 no la pide)."""
+    cabeceras = {"Authorization": f"Bearer {token}"} if token else {}
+    return urllib.request.urlopen(urllib.request.Request(url + ruta, headers=cabeceras), timeout=timeout)
+
+
+def _version_de(relativa: str) -> str:
+    version = urllib.parse.parse_qs(urllib.parse.urlsplit(relativa).query).get("v", [""])[0]
+    return re.sub(r"[^A-Za-z0-9]", "", version)[:32] or "0"
+
+
+def _bajar_logo(url: str, token: str, relativa: str, cache: Path, base: str, version: str) -> Path | None:
+    """El logo de `base`-`version` en la caché: el que ya está o, si no, el que baja de `url + relativa`. Al quedar uno
+    vigente borra las versiones anteriores del mismo logo. None si no se pudo bajar o no es una imagen conocida."""
+    existente = next(iter(sorted(cache.glob(f"{base}-{version}.*"))), None)
+    if existente is None:
+        try:
+            with _pedir(url, token, relativa) as r:
+                extension = _EXTENSIONES.get(r.headers.get_content_type())
+                datos = r.read(5 * 1024 * 1024)
+        except (OSError, ValueError):
+            print("no pude bajar el logo de una emisora", file=sys.stderr)
+            return None
+        if extension is None:
+            return None
+        existente = cache / f"{base}-{version}{extension}"
+        tmp = existente.with_name(existente.name + ".tmp")
+        tmp.write_bytes(datos)
+        os.replace(tmp, existente)
+    for viejo in cache.glob(f"{base}-*"):                               # versiones anteriores del mismo logo
+        if viejo != existente:
+            viejo.unlink(missing_ok=True)
+    return existente
+
+
+def _limpiar_cache(cache: Path, vigentes: set[str]) -> None:
+    for archivo in cache.iterdir():                                      # logos que ya no se publican
+        if archivo.name.split("-", 1)[0] not in vigentes:
+            archivo.unlink(missing_ok=True)
 
 
 def _icons(env: Mapping[str, str]) -> int:
@@ -355,31 +394,54 @@ def _icons(env: Mapping[str, str]) -> int:
         if not isinstance(nombre, str) or not isinstance(relativa, str) or not relativa.startswith("/icon/"):
             continue
         base = hashlib.sha1(nombre.encode()).hexdigest()[:16]          # el nombre real nunca llega al disco
-        version = urllib.parse.parse_qs(urllib.parse.urlsplit(relativa).query).get("v", [""])[0]
-        version = re.sub(r"[^A-Za-z0-9]", "", version)[:32] or "0"
         vigentes.add(base)
-        existente = next(iter(sorted(cache.glob(f"{base}-{version}.*"))), None)
-        if existente is None:
-            try:
-                with _pedir(url, token, relativa) as r:
-                    extension = _EXTENSIONES.get(r.headers.get_content_type())
-                    datos = r.read(5 * 1024 * 1024)
-            except (OSError, ValueError):
-                print(f"no pude bajar el logo de una emisora", file=sys.stderr)
-                continue
-            if extension is None:
-                continue
-            existente = cache / f"{base}-{version}{extension}"
-            tmp = existente.with_name(existente.name + ".tmp")
-            tmp.write_bytes(datos)
-            os.replace(tmp, existente)
-        for viejo in cache.glob(f"{base}-*"):                           # versiones anteriores del mismo logo
-            if viejo != existente:
-                viejo.unlink(missing_ok=True)
-        mapa[nombre] = str(existente)
-    for archivo in cache.iterdir():                                      # logos que la radio ya no publica
-        if archivo.name.split("-", 1)[0] not in vigentes:
-            archivo.unlink(missing_ok=True)
+        ruta = _bajar_logo(url, token, relativa, cache, base, _version_de(relativa))
+        if ruta is not None:
+            mapa[nombre] = str(ruta)
+    _limpiar_cache(cache, vigentes)
+    print(json.dumps(mapa, ensure_ascii=False))
+    return 0
+
+
+def _cache_de_logos(env: Mapping[str, str]) -> Path:
+    if env.get("CASSETTE_LOGOS_CACHE"):
+        return Path(env["CASSETTE_LOGOS_CACHE"])
+    base = env.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
+    return Path(base) / "cassette-fm" / "logos-cadenas"
+
+
+def _logos(env: Mapping[str, str]) -> int:
+    """Baja los logos de las cadenas ajenas (todas menos la primera, la propia, que el applet ya tiene por
+    `estado.iconos`) y devuelve {"usuario/emisora": ruta local} (JSON). La clave es opcional: la API local no la pide."""
+    url, token = env.get("CASSETTE_LAN_URL", "").strip().rstrip("/"), env.get("CASSETTE_LAN_TOKEN", "").strip()
+    if not url:
+        return _error("falta CASSETTE_LAN_URL (la dirección de la radio)")
+    try:
+        with _pedir(url, token, "/api/cadenas") as r:
+            cadenas = json.load(r)
+        if not isinstance(cadenas, list):
+            raise ValueError("la respuesta no es una lista de cadenas")
+    except (OSError, ValueError) as e:
+        return _error(f"no pude consultar /api/cadenas: {type(e).__name__}: {e}")
+    cache = _cache_de_logos(env)
+    cache.mkdir(parents=True, exist_ok=True)
+    mapa, vigentes = {}, set()
+    for cadena in cadenas[1:]:
+        if not isinstance(cadena, dict) or not isinstance(cadena.get("usuario"), str):
+            continue
+        usuario = cadena["usuario"]
+        for emisora in cadena.get("emisoras") or []:
+            nombre = emisora.get("nombre") if isinstance(emisora, dict) else None
+            relativa = emisora.get("icono") if isinstance(emisora, dict) else None
+            if not isinstance(nombre, str) or not isinstance(relativa, str) or not relativa.startswith("/api/icono/"):
+                continue                                                # sin logo (`icono: null`) o algo inesperado
+            clave = f"{usuario}/{nombre}"
+            base = hashlib.sha1(clave.encode()).hexdigest()[:16]        # los nombres reales nunca llegan al disco
+            vigentes.add(base)
+            ruta = _bajar_logo(url, token, relativa, cache, base, _version_de(relativa))
+            if ruta is not None:
+                mapa[clave] = str(ruta)
+    _limpiar_cache(cache, vigentes)
     print(json.dumps(mapa, ensure_ascii=False))
     return 0
 
@@ -394,6 +456,7 @@ def main(argv: list[str] | None = None, env: Mapping[str, str] | None = None) ->
     vol = sub.add_parser("volume", help="volumen local: N, +N o -N")
     vol.add_argument("pedido")
     sub.add_parser("icons", help="baja los logos de las emisoras y devuelve sus rutas locales (JSON)")
+    sub.add_parser("logos", help="baja los logos de las cadenas ajenas y devuelve sus rutas locales (JSON)")
     estado = sub.add_parser("status", help="cómo está")
     estado.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
@@ -407,6 +470,8 @@ def main(argv: list[str] | None = None, env: Mapping[str, str] | None = None) ->
         return _volume(env, args.pedido)
     if args.comando == "icons":
         return _icons(env)
+    if args.comando == "logos":
+        return _logos(env)
     return _status(env, args.json)
 
 

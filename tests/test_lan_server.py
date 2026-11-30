@@ -20,11 +20,13 @@ class RadioFalsa:
         self.llamadas = []
         self.error = None
         self.aviso = None
+        self.usuario = None
 
     def estado(self):
         return {"encendida": True, "estacion": "Pop Hits F.M.", "pista": "Artista - Tema", "volumen": 70,
                 "monitor_local": True, "estaciones": list(NOMBRES), "fuente": "spotify", "segundo": 12.3,
-                "oyentes": 2, "oyentes_red": 1, "iconos": self.iconos(), "aviso": self.aviso}
+                "oyentes": 2, "oyentes_red": 1, "iconos": self.iconos(), "aviso": self.aviso,
+                "usuario": self.usuario}
 
     def iconos(self):
         return {"Pop Hits F.M.": str(self.logo), "Más Gasolina F.M.": str(self.sin_logo)}
@@ -117,11 +119,34 @@ def test_status_trae_solo_los_campos_publicos(servidor):
     cuerpo = json.loads(datos)
     assert codigo == 200 and r.getheader("Content-Type").startswith("application/json")
     assert set(cuerpo) == {"encendida", "estacion", "pista", "estaciones", "fuente", "segundo", "oyentes", "iconos",
-                            "aviso"}
+                            "aviso", "usuario"}
     assert cuerpo["oyentes"] == 2
     assert list(cuerpo["iconos"]) == ["Pop Hits F.M."] and cuerpo["estaciones"] == NOMBRES
     assert b"volumen" not in datos and b"monitor_local" not in datos and b"/home/usuario" not in datos
     assert b"oyentes_red" not in datos
+
+
+def test_status_lleva_el_usuario_de_la_emisora_ajena(servidor):
+    servidor.radio.usuario = "juan"
+    assert json.loads(pedir(servidor, "GET", "/status")[2])["usuario"] == "juan"
+    servidor.radio.usuario = None
+    assert json.loads(pedir(servidor, "GET", "/status")[2])["usuario"] is None
+
+
+def test_station_responde_con_usuario(servidor):
+    servidor.radio.usuario = "juan"
+    cuerpo = json.loads(pedir(servidor, "POST", "/station/M%C3%A1s%20Gasolina%20F.M.")[2])
+    assert cuerpo["usuario"] == "juan"
+
+
+def test_api_sintonizar_responde_con_usuario(con_cadenas):
+    con_cadenas.radio.usuario = "juan"
+    cuerpo = json.dumps({"usuario": "juan", "estacion": "Rock"}).encode()
+    assert json.loads(pedir(con_cadenas, "POST", "/api/sintonizar", cuerpo=cuerpo)[2])["usuario"] == "juan"
+
+
+def test_el_estado_al_sitio_no_cambia():
+    assert "usuario" not in estado_publico({"usuario": "juan", "estacion": "X"})
 
 
 def test_estado_publico_no_inventa_campos():
