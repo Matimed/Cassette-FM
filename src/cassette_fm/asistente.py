@@ -19,6 +19,7 @@ URL_DASHBOARD = "https://developer.spotify.com/dashboard"
 URL_SOLOIST = "https://developer.spotify.com/dashboard/soloist"
 
 _CLIENT_ID = re.compile(r"[0-9a-fA-F]{32}")
+_SI = ("s", "si", "sí", "y", "yes")
 _ESPERA_RADIO = 20          # intentos, de a 1 s
 
 
@@ -140,10 +141,12 @@ def _client_id_hecho(e: Entorno) -> bool:
 
 def _client_id_hacer(e: Entorno) -> bool:
     e.abrir(URL_DASHBOARD)
-    e.decir("Spotify necesita una app tuya (gratis) para dejar a cassette-fm leer tus playlists:")
-    e.decir("  1. En el dashboard, creá una app y marcá «Web API».")
-    e.decir(f"  2. En Redirect URI poné exactamente: {redirect_uri()}")
-    e.decir("  3. Guardala y copiá el Client ID (32 letras y números).")
+    e.decir("Spotify necesita una app tuya (gratis) para dejar a cassette-fm leer tus playlists. En el dashboard:")
+    e.decir("  1. Tocá «Create app»: el nombre y la descripción pueden ser cualquiera.")
+    e.decir(f"  2. En Redirect URIs pegá {redirect_uri()} y tocá «Add»; después, abajo, «Save».")
+    e.decir("  3. En «Which API/SDKs are you planning to use?» tildá «Web API».")
+    e.decir("  4. Aceptá los términos y guardá la app.")
+    e.decir("  5. El Client ID está en la página de la app (Settings / Basic Information): copialo.")
     while True:
         cid = e.preguntar("Client ID: ").strip()
         if client_id_valido(cid):
@@ -164,15 +167,15 @@ def _clave_soloist(e: Entorno) -> Path:
 
 def _soloist_hecho(e: Entorno) -> bool:
     try:
-        return _clave_soloist(e).stat().st_size > 0
+        return bool(_clave_soloist(e).read_text().strip())
     except OSError:
         return False
 
 
 def _soloist_hacer(e: Entorno) -> bool:
     e.abrir(URL_SOLOIST)
-    e.decir("Soloist es lo que toca la música de Spotify. En esa página generá una API key y pegala acá "
-            "(no se ve mientras escribís).")
+    e.decir("Soloist es lo que toca la música de Spotify. En esa página, con tu cuenta de Spotify, generá tu "
+            "API key, copiala y pegala acá (no se ve mientras escribís).")
     while True:
         clave = e.preguntar_secreto("API key de Soloist: ").strip()
         if clave:
@@ -194,15 +197,21 @@ paso_soloist = Paso("La clave de Soloist", _soloist_hecho, _soloist_hacer)
 
 
 def _spotify_hecho(e: Entorno) -> bool:
-    return e.rutas.spotify_token.exists() and (e.unidades / f"{config.unidad('cassette-soloist')}.service").exists()
+    return e.rutas.spotify_token.exists() and (e.unidades / "cassette-soloist.service").exists()
 
 
 def _spotify_hacer(e: Entorno) -> bool:
-    e.decir("Abrí Spotify en el celular, en la misma Wi-Fi, y elegí «cassette-fm» en dispositivos")
-    if e.correr([str(e.repo / "scripts" / "instalar-spotify.sh")]) != 0:
-        e.decir("La conexión con Spotify no terminó. Cuando quieras, volvé a correr `cassette setup`.")
-        return False
-    return True
+    e.decir("Conecto Spotify. Si te pide emparejar, seguí lo que dice.")
+    while True:
+        if e.correr([str(e.repo / "scripts" / "instalar-spotify.sh")]) == 0:
+            return True
+        # lo más común: el Client ID o la clave de Soloist mal copiados (los pasos 2 y 3 los dan por hechos)
+        if e.preguntar("¿Cargamos de nuevo el Client ID y la clave de Soloist? (s/N) ").strip().casefold() not in _SI:
+            e.decir("Revisá el `client_id` de la sección [spotify] en "
+                    f"{e.rutas.config} y la clave en {_clave_soloist(e)}; después volvé a correr `cassette setup`.")
+            return False
+        if not (_client_id_hacer(e) and _soloist_hacer(e)):
+            return False
 
 
 def _emisora_hecho(e: Entorno) -> bool:
@@ -231,7 +240,6 @@ def _cuenta_hecho(e: Entorno) -> bool:
     return cuenta.leer(e.rutas) is not None
 
 
-_SI = ("s", "si", "sí", "y", "yes")
 _ESPERA_PUENTE = 30         # intentos, de a 3 s (90 s)
 
 

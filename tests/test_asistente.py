@@ -24,6 +24,7 @@ class Dobles:
         self.dormidas = []
         self.estados = [{}]         # `estado` va devolviendo estos; el último se repite
         self.codigo_correr = 0
+        self.codigos_correr = []    # si hay, `correr` los va devolviendo antes de volver a `codigo_correr`
         self.nuevas = []
         self.codigos_nueva = [0]
         self.registros = []
@@ -42,7 +43,7 @@ class Dobles:
 
     def correr(self, argv):
         self.corridas.append(argv)
-        return self.codigo_correr
+        return self.codigos_correr.pop(0) if self.codigos_correr else self.codigo_correr
 
     def nueva(self, nombre, link):
         self.nuevas.append((nombre, link))
@@ -380,10 +381,10 @@ def test_puente_sin_sitio_en_el_estado_no_rompe(ent):
 def test_spotify_corre_el_script(ent):
     assert paso_spotify.hecho(ent) is False
     ent.dobles.codigo_correr = 1
+    ent.dobles.respuestas[:] = ["n"]
     assert paso_spotify.hacer(ent) is False
     assert ent.dobles.corridas == [[str(ent.repo / "scripts" / "instalar-spotify.sh")]]
-    assert any("Abrí Spotify en el celular, en la misma Wi-Fi, y elegí «cassette-fm» en dispositivos" in l
-               for l in ent.dobles.dicho)
+    assert any("si te pide emparejar" in l.casefold() for l in ent.dobles.dicho)
     ent.dobles.codigo_correr = 0
     assert paso_spotify.hacer(ent) is True
 
@@ -394,3 +395,55 @@ def test_spotify_hecho_pide_el_token_y_la_unidad(ent):
     assert paso_spotify.hecho(ent) is False         # falta la unidad
     _hacer_spotify(ent)
     assert paso_spotify.hecho(ent) is True
+
+
+def test_spotify_fallido_ofrece_cargar_de_nuevo_el_client_id_y_la_clave(ent):
+    escribir_client_id(ent.rutas.config, "a" * 32)
+    clave = ent.rutas.config.with_name("soloist.key")
+    clave.write_text("MALA\n")
+    ent.dobles.codigos_correr[:] = [1, 0]
+    ent.dobles.respuestas[:] = ["s", "b" * 32]
+    ent.dobles.secretos[:] = ["BUENA"]
+    assert paso_spotify.hacer(ent) is True
+    assert any("¿Cargamos de nuevo el Client ID y la clave de Soloist? (s/N)" in p for p in ent.dobles.preguntas)
+    assert tomllib.loads(ent.rutas.config.read_text())["spotify"]["client_id"] == "b" * 32
+    assert clave.read_text().strip() == "BUENA" and clave.stat().st_mode & 0o777 == 0o600
+    script = [str(ent.repo / "scripts" / "instalar-spotify.sh")]
+    assert ent.dobles.corridas == [script, script]
+    assert not any("BUENA" in l or "MALA" in l for l in ent.dobles.dicho)
+
+
+def test_spotify_fallido_sin_recargar_dice_que_archivos_revisar(ent):
+    ent.dobles.codigo_correr = 1
+    ent.dobles.respuestas[:] = [""]
+    assert paso_spotify.hacer(ent) is False
+    dicho = "\n".join(ent.dobles.dicho)
+    assert str(ent.rutas.config) in dicho and "client_id" in dicho
+    assert str(ent.rutas.config.with_name("soloist.key")) in dicho
+    assert "cassette setup" in dicho
+    assert len(ent.dobles.corridas) == 1
+
+
+def test_clave_de_soloist_solo_con_espacios_no_cuenta(ent):
+    clave = ent.rutas.config.with_name("soloist.key")
+    clave.parent.mkdir(parents=True)
+    clave.write_text("  \n\n")
+    assert paso_soloist.hecho(ent) is False
+
+
+def test_clave_de_soloist_se_guarda_sin_espacios(ent):
+    ent.dobles.secretos[:] = ["   ", "  CLAVE  "]
+    assert paso_soloist.hacer(ent) is True
+    assert ent.rutas.config.with_name("soloist.key").read_text() == "CLAVE\n"
+
+
+def test_los_textos_del_dashboard_dicen_que_tocar(ent):
+    ent.dobles.respuestas[:] = ["b" * 32]
+    paso_client_id.hacer(ent)
+    dicho = "\n".join(ent.dobles.dicho)
+    for clave in ("Web API", "Add", "Save", "términos", "Settings"):
+        assert clave in dicho
+    ent.dobles.dicho.clear()
+    ent.dobles.secretos[:] = ["x"]
+    paso_soloist.hacer(ent)
+    assert "API key" in "\n".join(ent.dobles.dicho)
