@@ -27,6 +27,7 @@ else
         echo "Faltan paquetes del sistema, que sirven para la radio, el audio y el stream a la web:"
         echo "  $faltantes"
         echo "Te voy a pedir la contraseña (sudo) para instalarlos."
+        [ "$familia" = pacman ] && echo "En Arch se instalan con pacman -Syu, que también actualiza el resto del sistema (es lo recomendado: Arch no admite actualizaciones a medias)."
         sincronizado=si
         # shellcheck disable=SC2086
         case "$familia" in
