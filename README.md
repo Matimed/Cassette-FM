@@ -7,7 +7,7 @@
 empezado**, como en las radios de GTA que inspiraron la idea. Cambiás de emisora con la rueda del mouse, un atajo, un
 dial en pantalla o los botones de un parlante Bluetooth.
 
-Es un proyecto personal para Linux Mint (Cinnamon): liviano, hecho para dejarlo andando todo el día y para que sea
+Es un proyecto personal pensado para Linux Mint (Cinnamon): liviano, hecho para dejarlo andando todo el día y para que sea
 divertido de usar.
 
 ## Qué tiene
@@ -37,15 +37,20 @@ Las decisiones de fondo (por qué un reloj virtual, por qué Soloist, por qué u
 
 ## Empezar
 
-Lo más simple es clonar el repo y correr `instalar.sh`: detecta tu distro, instala lo que falte, deja la radio y el
-escritorio andando y después te guía por lo que sigue (Spotify, la primera emisora y la cadena en el sitio). Las
-carpetas de música van en `~/Música`, una subcarpeta por emisora.
+Lo más simple es clonar el repo y correr `instalar.sh`: detecta tu distro (Debian, Ubuntu, Mint o Arch y derivadas),
+instala lo que falte, deja la radio andando y después te guía por lo que sigue (Spotify, la primera emisora y la cadena
+en el sitio). El escritorio (applet y atajos) se instala solo en Cinnamon. Las carpetas de música van en `~/Música`, una
+subcarpeta por emisora.
+
+Hace falta `git` para clonar (`sudo apt install git` o `sudo pacman -S git`) y Python 3.12 o más nuevo: lo traen Linux
+Mint 22, Ubuntu 24.04, Debian 13 o más nuevos, y Arch.
 
 ```bash
 git clone -b cadenas-compartidas https://github.com/Matimed/Cassette-FM.git ~/cassette-fm && ~/cassette-fm/instalar.sh
 ```
 
-Se puede volver a correr cuando quieras: sigue desde lo que falte. El DJ, la segunda PC y el sitio central se suman
+Para seguir o reintentar, corré `~/cassette-fm/instalar.sh` o `cassette setup` (el `git clone` falla si la carpeta ya
+existe). Se puede volver a correr cuando quieras: sigue desde lo que falte. El DJ, la segunda PC y el sitio central se suman
 después, cada uno por su lado. La instalación paso a paso, a mano y lo que hace cada script están en
 [`docs/setup.md`](docs/setup.md).
 

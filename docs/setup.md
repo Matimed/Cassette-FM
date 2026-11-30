@@ -24,9 +24,14 @@ al final.
 git clone -b cadenas-compartidas https://github.com/Matimed/Cassette-FM.git ~/cassette-fm && ~/cassette-fm/instalar.sh
 ```
 
+Hace falta `git` para clonar (`sudo apt install git` o `sudo pacman -S git`) y Python 3.12 o más nuevo (Linux Mint 22,
+Ubuntu 24.04, Debian 13 o más nuevo, o Arch). Para seguir o reintentar no repitas el `git clone` (falla si la carpeta ya
+existe): corré `~/cassette-fm/instalar.sh` o, si lo que falta es el asistente, `cassette setup`.
+
 Hacen dos cosas, una detrás de la otra:
 
-- **`instalar.sh`** (en la raíz del repo) detecta la distro y dice qué paquetes faltan y para qué, antes de pedir `sudo`.
+- **`instalar.sh`** (en la raíz del repo) comprueba primero que el Python sea 3.12 o más nuevo, detecta la distro y dice
+  qué paquetes faltan y para qué, antes de pedir `sudo`.
   Comprueba los elementos de GStreamer que usa el stream a la web (si faltan, limpia la caché de GStreamer y reinstala
   los plugins), avisa si la PC no es x86_64, instala la radio (y el applet y los atajos si la sesión es Cinnamon) y
   muestra cómo poner `~/.local/bin` en el `PATH`. Después sigue solo con `cassette setup`.
@@ -478,6 +483,7 @@ completo**: instala, configura, arranca y comprueba lo suyo, y avisa si le falta
 
 | Componente | Script | Necesita | Deja funcionando |
 |---|---|---|---|
+| *Todo guiado* | `instalar.sh` (raíz del repo) | `git`, Python 3.12 | los paquetes del sistema, la radio (y el escritorio en Cinnamon) y después el asistente `cassette setup` |
 | Radio | `scripts/instalar-radio.sh` | nada más | el servicio `cassette-fm` y el comando `cassette` |
 | Escritorio | `scripts/instalar-escritorio.sh` | la radio | atajos de teclado y applet de Cinnamon |
 | *Lo básico* | `scripts/instalar-base.sh` | nada más | la radio y el escritorio, uno tras otro |
