@@ -97,6 +97,13 @@ def test_falta_client_id(tmp_path):
     assert not falta_client_id(archivo)
 
 
+@pytest.mark.parametrize("malo", ["tu-client-id", "c8f7703801e64bc890d65527fc62024", "g" * 32, "", " " + "a" * 32])
+def test_falta_client_id_si_el_que_hay_no_es_valido(tmp_path, malo):
+    archivo = tmp_path / "config.toml"
+    archivo.write_text(f'[spotify]\nclient_id = "{malo}"\n')
+    assert falta_client_id(archivo)
+
+
 def test_escribir_client_id_conserva_el_resto(tmp_path):
     archivo = tmp_path / "config.toml"
     original = ('# mío\npuerto = 7711\n\n[spotify]\n# app\nclient_id = "viejo"\n\n[spotify.extra]\nx = 1\n\n'
@@ -120,6 +127,36 @@ def test_escribir_client_id_inserta_bajo_el_encabezado(tmp_path):
     archivo.write_text('[spotify]\nactivo = true\n[dj]\nactivo = true\n')
     escribir_client_id(archivo, "d" * 32)
     assert archivo.read_text() == f'[spotify]\nclient_id = "{"d" * 32}"\nactivo = true\n[dj]\nactivo = true\n'
+
+
+@pytest.mark.parametrize("encabezado", ["[spotify]  # mi app", "[ spotify ]", "  [spotify]", "[spotify]\t"])
+def test_escribir_client_id_reconoce_encabezados_validos(tmp_path, encabezado):
+    archivo = tmp_path / "config.toml"
+    archivo.write_text(f'[dj]\nactivo = true\n\n{encabezado}\nclient_id = "viejo"\n')
+    escribir_client_id(archivo, "a" * 32)
+    assert archivo.read_text() == f'[dj]\nactivo = true\n\n{encabezado}\nclient_id = "{"a" * 32}"\n'
+    assert tomllib.loads(archivo.read_text())["spotify"]["client_id"] == "a" * 32
+
+
+def test_escribir_client_id_conserva_los_fines_de_linea_crlf(tmp_path):
+    archivo = tmp_path / "config.toml"
+    original = b'# mio\r\npuerto = 7711\r\n\r\n[spotify]\r\nclient_id = "viejo"\r\n\r\n[dj]\r\nactivo = true\r\n'
+    archivo.write_bytes(original)
+    escribir_client_id(archivo, "a" * 32)
+    assert archivo.read_bytes() == original.replace(b'"viejo"', b'"' + b"a" * 32 + b'"')
+    solo_dj = tmp_path / "dj.toml"
+    solo_dj.write_bytes(b"[dj]\r\nactivo = true\r\n")
+    escribir_client_id(solo_dj, "b" * 32)
+    assert solo_dj.read_bytes() == b'[dj]\r\nactivo = true\r\n\r\n[spotify]\r\nclient_id = "' + b"b" * 32 + b'"\r\n'
+
+
+def test_escribir_client_id_restaura_los_fines_de_linea_si_falla(tmp_path):
+    archivo = tmp_path / "config.toml"
+    roto = b"puerto = \r\n[spotify]\r\n"
+    archivo.write_bytes(roto)
+    with pytest.raises(ErrorConfig):
+        escribir_client_id(archivo, "f" * 32)
+    assert archivo.read_bytes() == roto
 
 
 def test_escribir_client_id_no_toca_el_client_id_de_otra_seccion(tmp_path):

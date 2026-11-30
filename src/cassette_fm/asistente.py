@@ -55,22 +55,25 @@ def client_id_valido(texto: str) -> bool:
 
 
 def falta_client_id(archivo: Path) -> bool:
-    """True si el archivo no existe, no se lee, no tiene `spotify.client_id` o es el de la app por defecto."""
+    """True si el archivo no existe, no se lee, no tiene un `spotify.client_id` válido (32 hexadecimales) o es el de la
+    app por defecto."""
     try:
         with archivo.open("rb") as f:
             cid = tomllib.load(f).get("spotify", {}).get("client_id")
     except (OSError, tomllib.TOMLDecodeError):
         return True
-    return not isinstance(cid, str) or cid == ConfigSpotify().client_id
+    return not isinstance(cid, str) or not client_id_valido(cid) or cid == ConfigSpotify().client_id
 
 
-def _con_client_id(lineas: list[str], client_id: str) -> list[str]:
+_ENCABEZADO_SPOTIFY = re.compile(r"\s*\[\s*spotify\s*\]\s*(#.*)?")
+
+
+def _con_client_id(lineas: list[str], client_id: str, eol: str) -> list[str]:
     """Las líneas del archivo con `client_id` puesto en `[spotify]`; todo lo demás queda igual."""
-    nueva = f'client_id = "{client_id}"\n'
-    inicio = next((i for i, l in enumerate(lineas) if l.rstrip("\r\n") == "[spotify]"), None)
+    nueva = f'client_id = "{client_id}"{eol}'
+    inicio = next((i for i, l in enumerate(lineas) if _ENCABEZADO_SPOTIFY.fullmatch(l.rstrip("\r\n"))), None)
     if inicio is None:
-        base = "".join(lineas)
-        return lineas + ([] if not base else ["\n"] if base.endswith("\n") else ["\n\n"]) + ["[spotify]\n", nueva]
+        return lineas + ([eol] if lineas else []) + [f"[spotify]{eol}", nueva]
     fin = next((i for i in range(inicio + 1, len(lineas)) if lineas[i].lstrip().startswith("[")), len(lineas))
     for i in range(inicio + 1, fin):
         if re.match(r"\s*client_id\s*=", lineas[i]):
@@ -79,26 +82,31 @@ def _con_client_id(lineas: list[str], client_id: str) -> list[str]:
 
 
 def escribir_client_id(archivo: Path, client_id: str) -> None:
-    """Pone `client_id` en la sección `[spotify]` sin tocar nada más. Si el resultado no es un TOML válido, deja el
-    archivo como estaba y lanza ErrorConfig."""
+    """Pone `client_id` en la sección `[spotify]` sin tocar nada más (ni los fines de línea). Si el resultado no es un
+    TOML válido, deja el archivo como estaba y lanza ErrorConfig."""
     existia = archivo.exists()
-    original = archivo.read_text(encoding="utf-8") if existia else ""
+    if existia:
+        with archivo.open(encoding="utf-8", newline="") as f:     # newline="": CRLF se conserva
+            original = f.read()
+    else:
+        original = ""
+    eol = "\r\n" if "\r\n" in original else "\n"
     lineas = original.splitlines(keepends=True)
-    if lineas and not lineas[-1].endswith("\n"):
-        lineas[-1] += "\n"
-    texto = "".join(_con_client_id(lineas, client_id))
-    if not existia and texto.startswith("\n"):
-        texto = texto.lstrip("\n")
+    if lineas and not lineas[-1].endswith(("\n", "\r")):
+        lineas[-1] += eol
+    texto = "".join(_con_client_id(lineas, client_id, eol))
     archivo.parent.mkdir(parents=True, exist_ok=True)
     tmp = archivo.with_name(archivo.name + ".tmp")
-    tmp.write_text(texto, encoding="utf-8")
+    with tmp.open("w", encoding="utf-8", newline="") as f:
+        f.write(texto)
     os.replace(tmp, archivo)
     try:
-        if tomllib.loads(archivo.read_text(encoding="utf-8")).get("spotify", {}).get("client_id") != client_id:
+        if tomllib.loads(texto).get("spotify", {}).get("client_id") != client_id:
             raise ValueError("el client_id no quedó")
     except (ValueError, tomllib.TOMLDecodeError):
         if existia:
-            archivo.write_text(original, encoding="utf-8")
+            with archivo.open("w", encoding="utf-8", newline="") as f:
+                f.write(original)
         else:
             archivo.unlink(missing_ok=True)
         raise ErrorConfig(f"no pude escribir el Client ID en {archivo}: revisalo a mano "
