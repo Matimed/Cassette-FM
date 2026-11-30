@@ -38,10 +38,25 @@ Un ícono en el panel con el nombre de la emisora (vacío si la radio está dorm
 |---|---|
 | Rueda del mouse | hacia arriba, emisora siguiente; hacia abajo, la anterior (sin prender el sonido de esta PC si otro la está escuchando) |
 | Clic izquierdo | escuchar o dejar de escuchar acá (con el servicio detenido, lo levanta) |
-| Clic derecho | lista de emisoras para elegir una, y **Nueva emisora…** |
+| Clic derecho | menú de cadenas y emisoras para elegir una (ver [El menú por cadenas](#el-menú-por-cadenas)), y **Nueva emisora…** |
 | Pasar el mouse | tooltip con emisora, tema y volumen; si el servicio no está, dice que no responde |
 
 En los ajustes del applet se cambia el puerto, si se muestra el nombre y el atajo del dial.
+
+### El menú por cadenas
+
+Con la PC registrada en el sitio, el clic derecho muestra **una entrada por cadena**, empezando por **Tu cadena**. Cada
+una abre un submenú con sus emisoras:
+
+- La que suena lleva ▶. Al lado de cada emisora aparece quién más la escucha, por ejemplo `Rock  · Ana, Juan +1` (nunca vos).
+- Una cadena sin emisoras dice «(sin emisoras)».
+- Elegir una emisora de tu cadena la sintoniza como siempre.
+- Elegir una de otra cadena la pide al sitio, así que puede tardar unos segundos. Si no se puede (por ejemplo, el dueño la
+  sacó o no hay conexión con el sitio central), aparece una notificación con el motivo.
+- Con una sola cadena (sin cuenta o sin sitio), el menú es como antes: las emisoras sueltas.
+
+En modo remoto (la radio de otra PC por la LAN o Tailscale, ver [Escuchar en otro lado](#escuchar-en-otro-lado)) el menú y el
+dial muestran lo mismo: cadenas, oyentes y sintonizar de otras cadenas, a través del servidor de la LAN de esa PC.
 
 **Nueva emisora…** abre un modal para crear una emisora de Spotify: nombre, link, idioma, voz (con ▶ para escucharla) y
 logo (*Examinar…*).
@@ -53,12 +68,21 @@ logo (*Examinar…*).
 | Tecla / gesto | Efecto |
 |---|---|
 | ◀ ▶ | cambia de emisora |
-| ▲ ▼ | volumen de a 5 (en 0 se apaga) |
+| ▲ ▼ | cambia de cadena (la tira rueda en vertical y da toda la vuelta) |
+| + − o RePág / AvPág | volumen de a 5 (en 0 se apaga) |
 | Barra espaciadora | mutea / desmutea (igual que el clic en el applet o la tecla de pausa) |
 | Enter, Escape o el mismo atajo | lo cierra (también se cierra solo a los 3 s sin tocar nada) |
 | Clic en un logo / rueda | sintoniza / cambia de emisora |
 
 Si la radio estaba apagada, abrir el dial la prende. Las emisoras sin logo usan uno genérico (ver [Logos](#logos)).
+
+El dial abre en la cadena de lo que suena:
+
+- Arriba del nombre de la emisora aparece el **nombre de la cadena** (no se muestra si hay una sola).
+- Sobre cada logo aparece quién más la escucha (nunca vos).
+- Al pasar a otra cadena con ▲ ▼ se sintoniza enseguida la emisora centrada: la última que elegiste en esa cadena con el
+  dial abierto; si no hay, la primera con oyentes; si no, la primera. Las cadenas de otros sin emisoras se saltean.
+- Con una sola cadena (sin cuenta o sin sitio), todo queda como antes: sin nombre de cadena y solo las emisoras.
 
 ## Atajos de teclado
 

@@ -197,6 +197,43 @@ navegador (`cassette-dev web`) y tené a mano la de la notebook en otra ventana 
 9. **Segundo plano.** Con la pestaña oculta y sin escuchar, el panel de *Bandwidth* de Render no tiene que subir (la web no
    consulta nada); escuchando, solo el estado cada 15 s.
 
+## G. El applet y el dial con cadenas
+
+Prueba en real del applet de la rama (menú por cadenas, dial con ▲ ▼ y oyentes sobre los logos). Hace falta la segunda
+cuenta de la parte E; sin ella se prueba la cadena propia.
+
+1. **Copia de seguridad** del applet instalado:
+
+   ```fish
+   cp -a ~/.local/share/cinnamon/applets/cassette-fm@cassette-fm ~/cassette-applet-estable.bak
+   ```
+
+2. **Instalar el applet de la rama** encima del instalado (desde el worktree) y recargarlo: en Configuración del sistema
+   → Applets, quitarlo y volverlo a agregar, o reiniciar Cinnamon con `Alt+F2` y `r`.
+
+   ```fish
+   cp -a applet/cassette-fm@cassette-fm/. ~/.local/share/cinnamon/applets/cassette-fm@cassette-fm/
+   ```
+
+   - Sin la segunda cuenta ya se puede probar lo de la cadena propia: las teclas, + − y el menú plano.
+   - Lo de las otras cadenas necesita la segunda cuenta.
+
+3. **Puerto** `7711` en los ajustes del applet (la instancia de desarrollo).
+
+4. **Probar:**
+   - el menú con las dos cadenas (▶ en la que suena, oyentes al lado de cada emisora);
+   - sintonizar la emisora de la otra cuenta desde el menú (puede tardar unos segundos);
+   - el dial con ▲ ▼ (tiene que dar la vuelta por las cadenas);
+   - + − (y RePág / AvPág) para el volumen, Espacio para mutear;
+   - ver a la otra cuenta sobre el logo de su emisora (nunca a vos).
+
+5. **Volver atrás:** restaurar la copia, poner el puerto `7710` otra vez y recargar el applet.
+
+   ```fish
+   rm -rf ~/.local/share/cinnamon/applets/cassette-fm@cassette-fm
+   cp -a ~/cassette-applet-estable.bak ~/.local/share/cinnamon/applets/cassette-fm@cassette-fm
+   ```
+
 ## Volver atrás
 
 - Sitio de desarrollo: borrarlo en Render y el proyecto en Neon. No afecta a nada más.

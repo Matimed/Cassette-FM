@@ -228,6 +228,14 @@ bus) y los demás dispositivos son oyentes de esa transmisión, no clientes con 
 - El audio lo codifica **un solo** GStreamer (`lamemp3enc`) repartido a todos los oyentes, y solo mientras alguien escucha.
 - `lan_receiver.py` (dentro de la carpeta del applet) es independiente: solo biblioteca estándar de Python y mpv, y no importa
   nada de `cassette_fm`. El applet tiene un modo remoto visualmente igual al local.
+- El `/status` de la LAN suma `usuario`: el dueño de la emisora ajena que suena (`null` si es propia). El mensaje de estado
+  al sitio no cambia.
+- **Logos de las cadenas.** `lan_receiver.py logos` pide `/api/cadenas` y baja a `~/.cache/cassette-fm/logos-cadenas` (o
+  `CASSETTE_LOGOS_CACHE`) los logos de todas las cadenas menos la propia; imprime un JSON `{"usuario/emisora": ruta}`. Usa
+  `CASSETTE_LAN_URL` (obligatorio) y `CASSETTE_LAN_TOKEN` (opcional): sin token consulta la API local en `127.0.0.1`. El
+  applet lo corre cuando cambian los logos publicados.
+- Para ver las cadenas y sintonizar las ajenas por la LAN, el applet espera hasta 20 s el `POST /api/sintonizar` (las otras
+  llamadas, 3 s), porque sintonizar una emisora de otra cadena pasa por el sitio.
 - Va por HTTP sin cifrar: por Tailscale ya viaja cifrado; por la LAN, para una red de confianza. Escucha en la IP de
   Tailscale si existe. Sin `[lan] activo`, no se abre ningún puerto.
 
