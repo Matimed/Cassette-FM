@@ -69,6 +69,9 @@ class CassetteApplet extends Applet.TextIconApplet {
         this._firmaLogos = null;
         this._logosReintento = 0;
         this._generacionLogos = 0;      // para descartar lo que vuelve de una bajada anterior a un cambio de modo
+        this._logosEnCurso = false;     // hay un `lan_receiver.py logos` corriendo: no se lanza otro encima
+        this._logosPendiente = null;    // {cadenas, alListo} que llegaron mientras tanto: se bajan al terminar la actual
+        this._quitado = false;          // el applet salió del panel: lo que vuelva después no toca nada
         this._firmaEstaciones = "[]";   // si cambian las emisoras propias, se piden de nuevo las cadenas
         this.settings.bind("is_remote", "is_remote", () => this._alCambiarRemoto());
         this.settings.bind("server_url", "server_url", () => this._alCambiarRemoto());
@@ -125,6 +128,7 @@ class CassetteApplet extends Applet.TextIconApplet {
     }
 
     on_applet_removed_from_panel() {
+        this._quitado = true;
         if (this._animacionBarras) {
             Mainloop.source_remove(this._animacionBarras);
             this._animacionBarras = 0;
@@ -159,8 +163,10 @@ class CassetteApplet extends Applet.TextIconApplet {
             // si sigue en modo remoto, se vuelve a prender con la nueva
             this._receptor = Object.assign({}, this._receptor, { escuchando: false });
             this._correrReceptor(["off"], () => {
+                if (this._quitado) return;
                 if (!this.is_remote || !AppletDir.logic.parsearUrlServidor(this.server_url)) return this._sondear();
                 this._correrReceptor(["on"], (r) => {
+                    if (this._quitado) return;
                     if (!r.error && r.codigo === 0) this._receptor = Object.assign({}, this._receptor, { escuchando: true });
                     this._sondear();
                 });
@@ -171,16 +177,18 @@ class CassetteApplet extends Applet.TextIconApplet {
     }
 
     _sondear() {
-        if (this._sondeando) return;
+        if (this._quitado || this._sondeando) return;
         this._sondeando = true;
         this._pedir("GET", "/estado", undefined, (r) => {
             this._sondeando = false;
+            if (this._quitado) return;
             this._aplicar(r.codigo === 200 ? r.datos : null);
         });
     }
 
     _accion(ruta, cuerpo) {
         this._pedir("POST", ruta, cuerpo, (r) => {
+            if (this._quitado) return;
             if (r.codigo === 200) {
                 this._aplicar(r.datos);
             } else if (r.codigo === 0 && !this.is_remote && ruta === "/alternar") {
@@ -194,6 +202,7 @@ class CassetteApplet extends Applet.TextIconApplet {
     }
 
     _aplicar(estado) {
+        if (this._quitado) return;
         this.estado = estado;
         this.set_applet_label(AppletDir.logic.etiqueta(estado, this.mostrar_estacion));
         this.set_applet_tooltip(AppletDir.logic.tooltip(estado));
@@ -211,6 +220,7 @@ class CassetteApplet extends Applet.TextIconApplet {
     // estado si no hay (sin cuenta, sin sitio, o un servicio viejo sin la ruta).
     _pedirCadenas(callback) {
         this._pedir("GET", "/api/cadenas", undefined, (r) => {
+            if (this._quitado) return;
             this._cadenas = AppletDir.logic.cadenasODeEstado(r, this.estado);
             this._actualizarLogos(this._cadenas);
             this._reconstruirMenu();
@@ -221,7 +231,10 @@ class CassetteApplet extends Applet.TextIconApplet {
     // Sintonizar una emisora de la cadena `usuario` ("" o el tuyo: la propia). Una ajena tarda (va al sitio y vuelve con
     // el catálogo): _pedirHttp espera hasta 20 s. Si el dial está abierto, él muestra el error; si no, se avisa acá.
     _sintonizarEn(usuario, estacion, callback) {
-        this._pedir("POST", "/api/sintonizar", { usuario: usuario, estacion: estacion }, (r) => {
+        // la propia va por /sintonizar: anda también con un servicio local anterior a las cadenas (ver pedidoSintonizar)
+        const pedido = AppletDir.logic.pedidoSintonizar(usuario, estacion);
+        this._pedir("POST", pedido.ruta, pedido.cuerpo, (r) => {
+            if (this._quitado) return;
             if (r.codigo === 200) {
                 this._aplicar(r.datos);
             } else {
@@ -239,28 +252,47 @@ class CassetteApplet extends Applet.TextIconApplet {
     // servidor de la LAN.
     _actualizarLogos(cadenas, alListo) {
         const firma = AppletDir.logic.firmaLogos(cadenas);
-        if (firma === this._firmaLogos || Date.now() < this._logosReintento) return;
-        this._firmaLogos = firma;
+        if (firma === this._firmaLogos) {
+            this._logosPendiente = null;        // se volvió a la lista que ya se está bajando (o ya está bajada)
+            return;
+        }
+        if (Date.now() < this._logosReintento) return;
         if (firma === "[]") {
+            this._firmaLogos = firma;           // lo que esté en curso se descarta al terminar (ya no es la firma vigente)
+            this._logosPendiente = null;
             this._logosBajados = {};
             if (alListo) alListo();
             return;
         }
+        // una sola bajada a la vez (todas limpian la misma caché): la última lista pedida espera a que termine la actual
+        if (this._logosEnCurso) {
+            this._logosPendiente = { cadenas: cadenas, alListo: alListo };
+            return;
+        }
+        this._firmaLogos = firma;
         const entorno = this.is_remote
             ? { CASSETTE_LAN_URL: (this.server_url || "").trim(), CASSETTE_LAN_TOKEN: (this.server_token || "").trim() }
             : { CASSETTE_LAN_URL: "http://127.0.0.1:" + this.puerto };
         const generacion = this._generacionLogos;
+        this._logosEnCurso = true;
         this._correr("python3", [this._dirApplet + "/lan_receiver.py", "logos"], LIMITE_LOGOS_SEGUNDOS, (r) => {
-            if (generacion !== this._generacionLogos) return;       // cambió el modo mientras se bajaban
-            const bajados = r.error || r.codigo !== 0 ? null : AppletDir.logic.parsearIconos(r.stdout);
-            if (bajados === null) {
-                this._firmaLogos = null;
-                this._logosReintento = Date.now() + ICONOS_REINTENTO_MS;
-                return;
+            this._logosEnCurso = false;
+            if (this._quitado) return;
+            const pendiente = this._logosPendiente;
+            this._logosPendiente = null;
+            // cambió el modo o la lista mientras se bajaban: lo que trae ya no vale
+            if (generacion === this._generacionLogos && firma === this._firmaLogos) {
+                const bajados = r.error || r.codigo !== 0 ? null : AppletDir.logic.parsearIconos(r.stdout);
+                if (bajados === null) {
+                    this._firmaLogos = null;
+                    this._logosReintento = Date.now() + ICONOS_REINTENTO_MS;
+                } else {
+                    this._logosBajados = bajados;
+                    if (this._dial) this._dial.logosListos();   // el dial abierto cambia los logos que estaban en el genérico
+                    if (alListo) alListo();
+                }
             }
-            this._logosBajados = bajados;
-            if (this._dial) this._dial.logosListos();       // el dial abierto cambia los logos que estaban en el genérico
-            if (alListo) alListo();
+            if (pendiente) this._actualizarLogos(pendiente.cadenas, pendiente.alListo);
         }, entorno);
     }
 
@@ -307,6 +339,7 @@ class CassetteApplet extends Applet.TextIconApplet {
     }
 
     _reconstruirMenu() {
+        if (this._quitado) return;
         const estado = this.estado;
         const firma = estado ? JSON.stringify([estado.estaciones, estado.estacion, estado.encendida,
                                               estado.usuario || null, this.is_remote, this._cadenas]) : "";
@@ -1156,7 +1189,7 @@ class Dial {
     }
 
     _reiniciarCierre(ms) {
-        // sintonizando, el cierre espera a que suene la música (ver _vigilarMusica); si no, 3 s sin tocar nada
+        // sintonizando, el cierre espera a que suene la música (ver _vigilarMusica); si no, DIAL_CIERRE_MS sin tocar nada
         if (ms === undefined) ms = this._sintonizando ? DIAL_ESPERA_MAX_MS : DIAL_CIERRE_MS;
         if (this._vencimiento) Mainloop.source_remove(this._vencimiento);
         this._vencimiento = Mainloop.timeout_add(ms, () => {
@@ -1234,7 +1267,7 @@ class Dial {
         }
         this._pedida = { usuario: usuario, estacion: nombre };
         this._temaAntes = this._estado.pista || null;
-        this._sintonizando = true;      // el cierre de 3 s cuenta desde que suena la música, no desde que se pide
+        this._sintonizando = true;      // el cierre de DIAL_CIERRE_MS cuenta desde que suena la música, no desde que se pide
         this._reiniciarCierre();
         this._ubicar(true);
         this._refrescarTextos();
@@ -1284,7 +1317,11 @@ class Dial {
         this._aplicarEstado(r.datos);
         this._volumen = AppletDir.logic.volumenTrasRespuesta(this._volumen, r.datos.volumen, eraSintonizar);
         this._refrescarTextos();
-        if (eraSintonizar) this._vigilarMusica(++this._vigilia);
+        if (eraSintonizar) {
+            // una ajena lenta puede haber gastado el cierre desde la elección: vuelve a contar desde que respondió
+            this._reiniciarCierre();
+            this._vigilarMusica(++this._vigilia);
+        }
     }
 
     // No se pudo sintonizar (una emisora que ya no existe, el sitio caído…): se dice por qué, sin cerrar el dial, y deja
@@ -1303,7 +1340,7 @@ class Dial {
         this._reiniciarCierre();
     }
 
-    // Mira cada tanto si ya suena la música de la emisora elegida; entonces sí empiezan los 3 s del cierre. Cada nueva
+    // Mira cada tanto si ya suena la música de la emisora elegida; entonces sí empieza la cuenta del cierre (DIAL_CIERRE_MS). Cada nueva
     // elección (o el cierre del dial) cancela la vigilia anterior.
     _vigilarMusica(vigilia) {
         if (this._vigiliaTimer) Mainloop.source_remove(this._vigiliaTimer);

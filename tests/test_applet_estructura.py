@@ -438,3 +438,34 @@ def test_el_rodillo_no_toca_actores_destruidos_y_la_falla_vieja_se_ignora():
     assert "!this._cerrado && this._i !== vieja" in cuerpo
     falla = _funcion(js, "    _avisarFalla(r) {")
     assert "_numeroRespondido !== this._numeroPedido" in falla      # hay un pedido más nuevo: se ignora el error viejo
+
+
+def test_sintonizar_usa_el_pedido_de_la_logica_para_que_ande_con_un_servicio_viejo():
+    cuerpo = _funcion(_js(), "    _sintonizarEn(usuario, estacion, callback) {")
+    assert "AppletDir.logic.pedidoSintonizar(" in cuerpo
+    assert '"/api/sintonizar"' not in cuerpo
+
+
+def test_al_responder_la_sintonia_el_dial_rearma_el_cierre():
+    cuerpo = _funcion(_js(), "    _alResponder(r, cola, eraSintonizar) {")
+    sintonia = cuerpo[cuerpo.index("if (eraSintonizar) {"):]
+    assert "this._reiniciarCierre()" in sintonia and "_vigilarMusica(" in sintonia
+
+
+def test_los_logos_no_se_bajan_superpuestos_y_lo_viejo_se_descarta():
+    cuerpo = _funcion(_js(), "    _actualizarLogos(")
+    assert "_logosEnCurso" in cuerpo and "_logosPendiente" in cuerpo
+    assert "firma === this._firmaLogos" in cuerpo         # una respuesta de otra firma no pisa _logosBajados
+
+
+def test_al_quitar_el_applet_lo_que_vuelve_despues_no_toca_nada():
+    js = _js()
+    assert "this._quitado = true" in _funcion(js, "    on_applet_removed_from_panel() {")
+    for firma in ("    _aplicar(estado) {", "    _reconstruirMenu() {", "    _sondear() {", "    _pedirCadenas(callback) {",
+                  "    _sintonizarEn(usuario, estacion, callback) {", "    _actualizarLogos(cadenas, alListo) {",
+                  "    _accion(ruta, cuerpo) {"):
+        assert "this._quitado" in _funcion(js, firma), firma
+
+
+def test_los_comentarios_del_cierre_no_dicen_3_s():
+    assert not re.search(r"\b3 s\b", _js())
