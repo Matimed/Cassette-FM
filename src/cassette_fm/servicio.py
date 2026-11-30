@@ -16,6 +16,7 @@ from cassette_fm import cuenta, lan_acceso, recuperacion
 from cassette_fm.lan_server import crear_servidor_lan
 from cassette_fm.lan_stream import FUENTE_ESTATICA, FUENTE_MONITOR, Difusor, Difusores
 from cassette_fm.locutor import Locutor
+from cassette_fm.logos_playlists import LogosPlaylists
 from cassette_fm.mpris import ServicioMpris
 from cassette_fm.mpv import ClienteMpv
 from cassette_fm.planificador import Planificador
@@ -202,7 +203,8 @@ def servir(config: Config, rutas: Rutas, avisar: Callable[[str, str], None] | No
 
     cliente = cliente_spotify(config, rutas) if config.spotify.activo else None
     catalogo = Catalogo(config, rutas, spotify=catalogo_spotify(config, rutas, cliente) if cliente else None,
-                        reproduce_spotify=config.spotify.activo)
+                        reproduce_spotify=config.spotify.activo,
+                        logos=LogosPlaylists(rutas.logos_playlists) if cliente else None)
     escanear = catalogo.escanear
 
     router = env_audio = None

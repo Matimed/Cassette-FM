@@ -153,6 +153,11 @@ class Rutas:
         return self.estado.parent / "intervenciones.json"
 
     @property
+    def logos_playlists(self) -> Path:
+        """Los logos automáticos de las emisoras de Spotify (la imagen de su playlist: ver logos_playlists.py)."""
+        return self.cache.parent / "logos-playlists"
+
+    @property
     def clips(self) -> Path:
         return self.cache.parent / "dj"
 

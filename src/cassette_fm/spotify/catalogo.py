@@ -1,4 +1,5 @@
-"""Playlist de Spotify → pistas de una emisora, con caché por `snapshot_id` (si no cambió, no se baja de nuevo)."""
+"""Playlist de Spotify → pistas de una emisora, con caché por `snapshot_id` (si no cambió, no se baja de nuevo).
+La caché guarda también la imagen de la playlist (el logo automático de la emisora: ver logos_playlists.py)."""
 import json
 import logging
 import threading
@@ -34,6 +35,16 @@ def pista_de(entrada: dict) -> Pista | None:
                  isrc=isrc if isinstance(isrc, str) else None, uri=uri)
 
 
+def imagen_de(imagenes) -> str | None:
+    """La URL (https) de la imagen más grande de una playlist según su `images`, o None si no tiene. Las que el
+    dueño subió a mano vienen sin medidas: cuentan como la más chica, pero suelen ser la única."""
+    if not isinstance(imagenes, list):
+        return None
+    candidatas = [(i.get("width") if isinstance(i.get("width"), int) else 0, i["url"]) for i in imagenes
+                  if isinstance(i, dict) and isinstance(i.get("url"), str) and i["url"].startswith("https://")]
+    return max(candidatas, key=lambda c: c[0])[1] if candidatas else None
+
+
 def _a_dict(p: Pista) -> dict:
     return {"uri": p.uri, "duracion": p.duracion, "titulo": p.titulo, "artista": p.artista, "cancion": p.cancion,
             "album": p.album, "isrc": p.isrc}
@@ -63,8 +74,12 @@ class CatalogoSpotify:
                     raise ErrorSpotify("sin conexión con Spotify y sin temas guardados de esta playlist")
                 return tuple(_de_dict(d) for d in guardada["pistas"])
             try:
-                meta = self._cliente.get(f"/playlists/{playlist}", {"fields": "snapshot_id,name"})
+                meta = self._cliente.get(f"/playlists/{playlist}", {"fields": "snapshot_id,name,images"})
+                imagen = imagen_de(meta.get("images"))
                 if guardada and guardada.get("snapshot_id") == meta.get("snapshot_id"):
+                    if guardada.get("imagen") != imagen:      # cambiar la tapa no cambia el snapshot de los temas
+                        guardada["imagen"] = imagen
+                        self._guardar_cache(cache)
                     return tuple(_de_dict(d) for d in guardada["pistas"])
                 nombre = meta.get("name") if isinstance(meta.get("name"), str) else playlist
                 pistas = self._bajar(playlist, nombre)
@@ -75,7 +90,7 @@ class CatalogoSpotify:
                                  e, guardada.get("nombre", playlist))
                     return tuple(_de_dict(d) for d in guardada["pistas"])
                 raise
-            cache[playlist] = {"snapshot_id": meta.get("snapshot_id"), "nombre": nombre,
+            cache[playlist] = {"snapshot_id": meta.get("snapshot_id"), "nombre": nombre, "imagen": imagen,
                                "pistas": [_a_dict(p) for p in pistas]}
             self._guardar_cache(cache)
             return pistas
@@ -84,6 +99,12 @@ class CatalogoSpotify:
         """El nombre de la playlist según la caché (después de `pistas`)."""
         with self._lock:
             return self._leer_cache().get(playlist, {}).get("nombre")
+
+    def imagen(self, playlist: str) -> str | None:
+        """La URL de la imagen de la playlist según la caché (la última que se vio en Spotify), o None."""
+        with self._lock:
+            imagen = self._leer_cache().get(playlist, {}).get("imagen")
+        return imagen if isinstance(imagen, str) else None
 
     def _bajar(self, playlist: str, nombre: str) -> tuple[Pista, ...]:
         pistas = []

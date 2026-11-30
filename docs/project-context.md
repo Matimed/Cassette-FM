@@ -90,6 +90,8 @@ la duerme; abrir un stream o elegir emisora con cero oyentes la despierta (y te 
 `/apagar` ni `cassette off`: dejar de escuchar en todos lados es apagarla, y `cassette stop`/`start` apagan y levantan todo
 (radio, Soloist, DJ, Ollama): [`superpowers/specs/2026-11-20-radio-por-oyentes-design.md`](superpowers/specs/2026-11-20-radio-por-oyentes-design.md),
 plan en [`superpowers/plans/2026-11-20-radio-por-oyentes.md`](superpowers/plans/2026-11-20-radio-por-oyentes.md).
+Logo automático (30/11, CASSETTE-FM-ysc0): una emisora de Spotify sin `"icono"` usa la imagen de su playlist recortada en
+círculo, en la caché (no en `estaciones.json`, así el manual siempre manda); ver [`uso.md`](uso.md#logos).
 Prender desde volumen 0 sube a 50. Ojo al tocar el applet: `ReloadXlet` recarga `applet.js` pero no `logic.js` (queda en caché hasta reiniciar Cinnamon).
 
 ## Documentación del proyecto

@@ -26,7 +26,7 @@ Se respetan `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `XDG_CACHE_HOME` y `XDG_DATA_HO
 | `~/.local/state/cassette-fm/estado.json` | última emisora, volumen, monitor y agendas de las peticiones | la radio |
 | `~/.local/state/cassette-fm/spotify-token.json` | sesión de Spotify (se renueva sola) | `cassette spotify login` |
 | `~/.local/state/cassette-fm/reinicio.json` | marcador del último reinicio automático | la radio |
-| `~/.cache/cassette-fm/` | duraciones de los temas y `spotify.json` (temas de las playlists) | la radio |
+| `~/.cache/cassette-fm/` | duraciones de los temas, `spotify.json` (temas e imagen de las playlists) y `logos-playlists/` (el logo automático de las emisoras de Spotify sin `icono`) | la radio |
 | `~/.local/share/cassette-fm/soloist/` | el binario de Soloist y su sesión | `instalar-spotify.sh` |
 | `~/.local/state/cassette-dj/guiones.jsonl` | todo lo que dijo el DJ (no se borra nunca) | el servicio DJ |
 | `~/.local/state/cassette-dj/hechos.sqlite` | caché de clima y datos de MusicBrainz | el servicio DJ |
@@ -123,7 +123,7 @@ Una lista en el orden en que se rotan:
 | `nombre` | cómo se llama la emisora (único; se busca sin importar mayúsculas) |
 | `fuente` | una carpeta (`{"carpeta": …}`: ruta absoluta o con `~`, en cualquier lugar del disco) **o** una playlist de Spotify (`{"spotify": …}`: link o URI). Una emisora es una u otra, no se mezclan |
 | `dj` | (opcional) pisa los ajustes de `[dj]` del `config.toml` solo para esta emisora: `voz`, `idioma`, `personalidad`, `velocidad`, `frecuencia`, `posicion_voz`… (ver [`dj.md`](dj.md)) |
-| `icono` | (opcional) imagen PNG, JPG o SVG; ruta absoluta o relativa a `~/.config/cassette-fm/` |
+| `icono` | (opcional) imagen PNG, JPG o SVG; ruta absoluta o relativa a `~/.config/cassette-fm/`. Sin él, una emisora de Spotify usa la imagen de su playlist (ver [Logos](uso.md#logos)) |
 
 - **La primera vez** el archivo se crea solo con las subcarpetas de `raiz_musica` y los `[dj.estaciones."X"]` que hubiera
   en el `config.toml`. Desde entonces `[dj.estaciones]` del `config.toml` se ignora (avisa una vez en el log).

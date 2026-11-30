@@ -101,6 +101,12 @@ de cada una. La primera vez el archivo se genera con lo que había, así que no 
 DJ, planificador, rescan, CLI, applet) funciona igual con las dos fuentes.
 Diseño: [`2026-11-14-etapa-4-spotify-design.md`](superpowers/specs/2026-11-14-etapa-4-spotify-design.md).
 
+El logo de una emisora de Spotify sin `"icono"` sale de la imagen de su playlist (`logos_playlists.py`, con Pillow): la
+URL viaja en el mismo pedido de metadatos del rescan (`fields=snapshot_id,name,images`) y queda en `spotify.json`; el PNG
+recortado va a `~/.cache/cassette-fm/logos-playlists/<id>.png` con un `<id>.url` al lado, y solo se vuelve a bajar si
+la URL cambió. Vive en la caché y no en `estaciones.json` a propósito: así el `"icono"` es siempre el manual y manda sin
+que haga falta marcar cuál es cuál. Sin red se usa el que ya estaba, sin intentar bajarlo.
+
 ### Spotify con Soloist (y no con Chrome)
 
 **Decisión:** las emisoras de Spotify suenan con **Spotify Soloist**, el cliente oficial sin interfaz.
@@ -331,6 +337,7 @@ emisora. Cinnamon le da esas teclas al último programa que las pidió. Diseños
 ```
 src/cassette_fm/        la radio (paquete `cassette-fm`, comando `cassette`)
 ├─ agenda.py, biblioteca.py, emisoras.py     el reloj virtual, el escaneo de carpetas y estaciones.json
+├─ logos_playlists.py                        el logo automático de las emisoras de Spotify (la tapa de la playlist)
 ├─ radio.py, servicio.py, api.py             el núcleo, el arranque y la API de control
 ├─ reproductor.py, mpv.py                    emisoras locales (mpv por IPC)
 ├─ reproductor_spotify.py, spotify/          emisoras de Spotify (Soloist y Web API)

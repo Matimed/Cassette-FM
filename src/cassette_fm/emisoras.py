@@ -154,13 +154,17 @@ def migrar_emisoras(archivo: Path, raiz: Path, toml: Path) -> bool:
 
 class Catalogo:
     """Las emisoras vigentes: relee `estaciones.json` en cada escaneo (lo migra la primera vez) y da los ajustes del
-    DJ de cada una. Si el archivo está roto, el escaneo lanza ErrorConfig y lo anterior queda como estaba."""
+    DJ de cada una. Si el archivo está roto, el escaneo lanza ErrorConfig y lo anterior queda como estaba.
 
-    def __init__(self, config: Config, rutas: Rutas, spotify=None, reproduce_spotify: bool = False):
+    Logos: el `"icono"` de la emisora, puesto a mano, siempre manda. Una emisora de Spotify sin él usa la imagen de su
+    playlist (`logos`, un LogosPlaylists), que se sincroniza en cada escaneo; sin imagen, el genérico."""
+
+    def __init__(self, config: Config, rutas: Rutas, spotify=None, reproduce_spotify: bool = False, logos=None):
         self._config = config
         self._rutas = rutas
         self._spotify = spotify                    # CatalogoSpotify (o None: las emisoras de Spotify se omiten)
         self._reproduce_spotify = reproduce_spotify   # hasta la parte 4c no hay reproductor de Spotify
+        self._logos = logos                        # LogosPlaylists (o None: sin logos automáticos)
         self._dj: dict[str, ConfigDJ] = {}
         self._iconos: dict[str, Path] = {}
         self._iconos_avisados: set[Path] = set()
@@ -180,6 +184,7 @@ class Catalogo:
         locales = {e.nombre: e for e in biblioteca.escanear_carpetas(
             [(e.nombre, Path(e.fuente.valor)) for e in emisoras if e.fuente.tipo == "carpeta"], self._rutas.cache)}
         estaciones = []
+        automaticos: dict[str, Path] = {}
         self._sin_red = False      # tras el primer timeout, las demás playlists salen de la caché sin esperar
         for e in emisoras:
             if e.fuente.tipo == "carpeta":
@@ -187,6 +192,10 @@ class Catalogo:
                     estaciones.append(locales[e.nombre])
                 continue
             estacion = self._de_spotify(e)
+            if e.icono is None:
+                logo = self._logo_automatico(e)
+                if logo is not None:
+                    automaticos[e.nombre] = logo
             if estacion is None:
                 continue
             if self._reproduce_spotify:
@@ -194,10 +203,28 @@ class Catalogo:
             else:
                 _log.info("la emisora %r tiene %d temas de Spotify listos; la reproducción llega en la parte 4c",
                           e.nombre, len(estacion.pistas))
+        if self._logos is not None:
+            try:
+                self._logos.limpiar({e.fuente.valor for e in emisoras if e.fuente.tipo == "spotify"})
+            except Exception:
+                _log.exception("no se pudieron limpiar los logos de playlists que ya no son emisoras")
         with self._lock:
             self._dj = {e.nombre: e.dj for e in emisoras}
-            self._iconos = {e.nombre: e.icono for e in emisoras if e.icono is not None}
+            self._iconos = {e.nombre: e.icono for e in emisoras if e.icono is not None} | automaticos
         return estaciones
+
+    def _logo_automatico(self, e: DefEmisora) -> Path | None:
+        """El logo de la emisora de Spotify sacado de la imagen de su playlist: al día con Spotify si hay red; si no, el
+        que ya estaba en la caché."""
+        if self._logos is None:
+            return None
+        try:
+            if self._spotify is None or self._sin_red:
+                return self._logos.ruta(e.fuente.valor)
+            return self._logos.sincronizar(e.fuente.valor, self._spotify.imagen(e.fuente.valor))
+        except Exception:          # un logo nunca tumba el escaneo
+            _log.exception("la emisora %r: error inesperado con el logo de su playlist", e.nombre)
+            return None
 
     def iconos(self) -> dict[str, str]:
         """El logo de cada emisora que tiene uno que existe (las demás usan el genérico); avisa una vez por archivo

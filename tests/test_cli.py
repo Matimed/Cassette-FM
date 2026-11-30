@@ -843,9 +843,17 @@ def test_icono_pone_y_quitar_saca_sin_borrar_el_archivo(tmp_path, monkeypatch, c
     assert "🖼 Sing · iconos/power.png" in capsys.readouterr().out
     assert main(["icono", "SING", "--quitar"]) == 0
     assert "icono" not in _json.loads(r.emisoras.read_text())[-1]
-    assert "🖼 Sing · sin logo" in capsys.readouterr().out
+    assert "🖼 Sing · el de su playlist de Spotify (si tiene imagen)" in capsys.readouterr().out
     assert (r.emisoras.parent / "iconos" / "power.png").exists()
     assert [ruta for ruta, _ in rutas] == ["/rescan", "/rescan"]
+
+
+def test_quitar_el_logo_de_una_emisora_de_carpeta_la_deja_sin_logo(tmp_path, monkeypatch, capsys, servidor_http):
+    import json as _json
+    r, _ = _borrar(monkeypatch, tmp_path, servidor_http)
+    r.emisoras.write_text(_json.dumps([{"nombre": "Local", "fuente": {"carpeta": "/m"}, "icono": "iconos/x.png"}]))
+    assert main(["icono", "local", "--quitar"]) == 0
+    assert "🖼 Local · sin logo" in capsys.readouterr().out
 
 
 def test_icono_sin_ruta_ni_quitar_es_error(tmp_path, monkeypatch, capsys, servidor_http):

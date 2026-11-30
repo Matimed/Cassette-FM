@@ -43,7 +43,7 @@ class SesionFalsa:
         return "A"
 
 
-def montar(servidor_http, tmp_path, items_por_pagina, snapshot="S1", codigo_items=200):
+def montar(servidor_http, tmp_path, items_por_pagina, snapshot="S1", codigo_items=200, imagenes=None):
     base = servidor_http.url + "/v1"
     servidor_http.reglas.clear()
     servidor_http.responder("/v1/playlists/P/items?offset=", lambda ruta: (codigo_items, {
@@ -51,7 +51,7 @@ def montar(servidor_http, tmp_path, items_por_pagina, snapshot="S1", codigo_item
     servidor_http.responder("/v1/playlists/P/items", lambda ruta: (codigo_items, {
         "items": items_por_pagina[0], "next": f"{base}/playlists/P/items?offset=1" if len(items_por_pagina) > 1 else None}
         if codigo_items == 200 else {"error": {"status": codigo_items, "message": "Forbidden"}}))
-    servidor_http.responder("/v1/playlists/P", {"snapshot_id": snapshot, "name": "Sing"})
+    servidor_http.responder("/v1/playlists/P", {"snapshot_id": snapshot, "name": "Sing", "images": imagenes})
     cliente = ClienteSpotify(SesionFalsa(), ConfigSpotify(api_url=base, timeout_segundos=1.0), dormir=lambda s: None)
     return CatalogoSpotify(cliente, tmp_path / "spotify.json")
 
@@ -155,3 +155,39 @@ def test_escrituras_simultaneas_de_la_cache_no_chocan(tmp_path):
     [h.start() for h in hilos]
     [h.join(20) for h in hilos]
     assert errores == [] and [p.name for p in tmp_path.iterdir()] == ["spotify.json"]
+
+
+# --- la imagen de la playlist (el logo automático de la emisora) ---
+
+GRANDE = "https://image-cdn-ak.spotifycdn.com/image/ab67706c0000da84grande"
+CHICA = "https://image-cdn-ak.spotifycdn.com/image/ab67706c0000da84chica"
+
+
+def test_la_imagen_mas_grande_queda_en_la_cache(servidor_http, tmp_path):
+    cat = montar(servidor_http, tmp_path, [[item(1)]], imagenes=[
+        {"url": CHICA, "width": 60, "height": 60}, {"url": GRANDE, "width": 640, "height": 640}])
+    cat.pistas("P")
+    assert cat.imagen("P") == GRANDE
+    assert "images" in [r for r, _ in servidor_http.pedidos if "/items" not in r][0]
+
+
+def test_una_imagen_subida_a_mano_viene_sin_medidas(servidor_http, tmp_path):
+    cat = montar(servidor_http, tmp_path, [[item(1)]], imagenes=[{"url": GRANDE, "width": None, "height": None}])
+    cat.pistas("P")
+    assert cat.imagen("P") == GRANDE
+
+
+@pytest.mark.parametrize("imagenes", [None, [], [{"url": "http://inseguro/x.jpg"}], [{"url": 3}], "basura"])
+def test_sin_imagen_usable_es_none(servidor_http, tmp_path, imagenes):
+    cat = montar(servidor_http, tmp_path, [[item(1)]], imagenes=imagenes)
+    cat.pistas("P")
+    assert cat.imagen("P") is None and cat.imagen("OTRA") is None
+
+
+def test_si_cambia_la_imagen_sin_cambiar_los_temas_se_actualiza_sin_pedirlos(servidor_http, tmp_path):
+    montar(servidor_http, tmp_path, [[item(1)]], imagenes=[{"url": CHICA}]).pistas("P")
+    cat = montar(servidor_http, tmp_path, [[item(1)]], imagenes=[{"url": GRANDE}])
+    servidor_http.pedidos.clear()
+    cat.pistas("P")
+    assert cat.imagen("P") == GRANDE and pedidos_de_items(servidor_http) == []
+    assert json.loads((tmp_path / "spotify.json").read_text())["P"]["imagen"] == GRANDE

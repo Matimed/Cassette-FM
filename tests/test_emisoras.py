@@ -248,9 +248,13 @@ def test_tilde_sin_barra_es_error_de_config(tmp_path):
 # --- emisoras de Spotify ---
 
 class CatalogoSpotifyFalso:
-    def __init__(self, respuestas):
+    def __init__(self, respuestas, imagenes=None):
         self.respuestas = respuestas
+        self.imagenes = imagenes or {}
         self.pedidas = []
+
+    def imagen(self, playlist):
+        return self.imagenes.get(playlist)
 
     def pistas(self, playlist, solo_cache=False):
         self.pedidas.append((playlist, solo_cache) if solo_cache else playlist)
@@ -269,15 +273,16 @@ def pistas_spotify(n):
 OTRA = "37i9dQZF1DXcBWIGoYBM5M"
 
 
-def montar_spotify(tmp_path, crear_mp3, respuestas, reproduce=False):
+def montar_spotify(tmp_path, crear_mp3, respuestas, reproduce=False, imagenes=None, logos=None, icono_sing=None):
     cat, rutas, musica = montar(tmp_path, crear_mp3)
     rutas.emisoras.parent.mkdir(parents=True, exist_ok=True)
     rutas.emisoras.write_text(json.dumps([
-        {"nombre": "Sing", "fuente": {"spotify": f"spotify:playlist:{PLAYLIST}"}, "dj": {"voz": "af_heart"}},
+        {"nombre": "Sing", "fuente": {"spotify": f"spotify:playlist:{PLAYLIST}"}, "dj": {"voz": "af_heart"},
+         **({"icono": icono_sing} if icono_sing else {})},
         {"nombre": "A", "fuente": {"carpeta": str(musica / "A")}},
         {"nombre": "Ajena", "fuente": {"spotify": f"spotify:playlist:{OTRA}"}}]))
-    falso = CatalogoSpotifyFalso(respuestas)
-    return Catalogo(cargar_config(rutas.config), rutas, spotify=falso, reproduce_spotify=reproduce), falso
+    falso = CatalogoSpotifyFalso(respuestas, imagenes)
+    return Catalogo(cargar_config(rutas.config), rutas, spotify=falso, reproduce_spotify=reproduce, logos=logos), falso
 
 
 def test_catalogo_arma_la_emisora_spotify_y_en_4b_la_omite_con_aviso(tmp_path, crear_mp3, caplog):
@@ -363,6 +368,79 @@ def test_iconos_solo_los_que_existen(tmp_path, crear_mp3, caplog):
     assert cat.iconos() == {"A": str(rutas.emisoras.parent / "iconos" / "a.png")}
     avisos = [r for r in caplog.records if "falta.png" in r.getMessage()]
     assert len(avisos) == 1
+
+
+class LogosFalsos:
+    """Como LogosPlaylists: el logo de cada playlist es `<carpeta>/<id>.png` y se crea al sincronizar."""
+
+    def __init__(self, carpeta):
+        self.carpeta = carpeta
+        self.sincronizadas, self.limpiezas = [], []
+
+    def ruta(self, playlist):
+        archivo = self.carpeta / f"{playlist}.png"
+        return archivo if archivo.is_file() else None
+
+    def sincronizar(self, playlist, url):
+        self.sincronizadas.append((playlist, url))
+        archivo = self.carpeta / f"{playlist}.png"
+        if url is None:
+            archivo.unlink(missing_ok=True)
+            return None
+        self.carpeta.mkdir(parents=True, exist_ok=True)
+        archivo.write_bytes(url.encode())
+        return archivo
+
+    def limpiar(self, en_uso):
+        self.limpiezas.append(set(en_uso))
+
+
+IMG = "https://image-cdn-ak.spotifycdn.com/image/sing"
+
+
+def test_emisora_de_spotify_sin_logo_usa_la_imagen_de_su_playlist(tmp_path, crear_mp3):
+    logos = LogosFalsos(tmp_path / "logos")
+    cat, _ = montar_spotify(tmp_path, crear_mp3, {PLAYLIST: pistas_spotify(2), OTRA: pistas_spotify(2)},
+                            reproduce=True, imagenes={PLAYLIST: IMG}, logos=logos)
+    cat.escanear()
+    assert cat.iconos() == {"Sing": str(tmp_path / "logos" / f"{PLAYLIST}.png")}       # "Ajena" no tiene imagen
+    assert logos.sincronizadas == [(PLAYLIST, IMG), (OTRA, None)]
+    assert logos.limpiezas == [{PLAYLIST, OTRA}]
+
+
+def test_el_logo_puesto_a_mano_manda_y_no_se_sincroniza(tmp_path, crear_mp3):
+    logos = LogosFalsos(tmp_path / "logos")
+    cat, _ = montar_spotify(tmp_path, crear_mp3, {PLAYLIST: pistas_spotify(2), OTRA: pistas_spotify(2)},
+                            reproduce=True, imagenes={PLAYLIST: IMG}, logos=logos, icono_sing="iconos/mio.png")
+    (tmp_path / "cfg" / "iconos").mkdir()
+    (tmp_path / "cfg" / "iconos" / "mio.png").write_bytes(b"png")
+    cat.escanear()
+    assert cat.iconos() == {"Sing": str(tmp_path / "cfg" / "iconos" / "mio.png")}
+    assert [p for p, _ in logos.sincronizadas] == [OTRA]
+    assert logos.limpiezas == [{PLAYLIST, OTRA}]        # el automático no se borra: vuelve si se saca el manual
+
+
+def test_sin_red_usa_el_logo_que_ya_estaba_sin_intentar_bajarlo(tmp_path, crear_mp3):
+    from cassette_fm.spotify.api import ErrorSpotify
+    logos = LogosFalsos(tmp_path / "logos")
+    (tmp_path / "logos").mkdir()
+    (tmp_path / "logos" / f"{PLAYLIST}.png").write_bytes(b"png")
+    cat, _ = montar_spotify(tmp_path, crear_mp3, {PLAYLIST: ErrorSpotify("Spotify no responde (timed out)"),
+                                                  (OTRA, "cache"): pistas_spotify(3)},
+                            reproduce=True, imagenes={PLAYLIST: IMG}, logos=logos)
+    cat.escanear()
+    assert cat.iconos() == {"Sing": str(tmp_path / "logos" / f"{PLAYLIST}.png")} and logos.sincronizadas == []
+
+
+def test_un_error_con_los_logos_no_tumba_el_escaneo(tmp_path, crear_mp3, caplog):
+    class LogosRotos(LogosFalsos):
+        def sincronizar(self, playlist, url):
+            raise RuntimeError("se rompió")
+    cat, _ = montar_spotify(tmp_path, crear_mp3, {PLAYLIST: pistas_spotify(2), OTRA: pistas_spotify(2)},
+                            reproduce=True, imagenes={PLAYLIST: IMG}, logos=LogosRotos(tmp_path / "logos"))
+    with caplog.at_level(logging.ERROR, logger="cassette_fm"):
+        assert [e.nombre for e in cat.escanear()] == ["Sing", "A", "Ajena"]
+    assert cat.iconos() == {} and "Sing" in caplog.text
 
 
 def test_posicion_de_la_voz_por_emisora(tmp_path):

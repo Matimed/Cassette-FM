@@ -178,7 +178,8 @@ def _armar_parser() -> argparse.ArgumentParser:
     icono = sub.add_parser("icono", parents=[comun], help="le pone o le saca el logo a una emisora")
     icono.add_argument("nombre", help="el nombre de la emisora (sin importar mayúsculas)")
     icono.add_argument("ruta", nargs="?", help="una imagen PNG, JPG o SVG (se copia a la carpeta de la config)")
-    icono.add_argument("--quitar", action="store_true", help="sacarle el logo (el archivo no se borra)")
+    icono.add_argument("--quitar", action="store_true", help="sacarle el logo puesto a mano (el archivo no se borra; "
+                       "una de Spotify vuelve a usar la imagen de su playlist)")
     voces = sub.add_parser("voces", help="las voces con alias que puede usar una emisora nueva")
     voces.add_argument("--json", action="store_true", help="en JSON (para el applet)")
     lan = sub.add_parser("lan", help="la radio por la red: dirección y clave para otra PC (o `regenerar` la clave)")
@@ -833,7 +834,9 @@ def _icono(args, rutas, puerto: int) -> int:
         emisora["icono"] = relativa
     emisoras[i] = emisora
     emisora_nueva.escribir(rutas.emisoras, emisoras)
-    print(f"🖼 {emisora['nombre'].strip()} · {relativa or 'sin logo'}")
+    de_spotify = isinstance(emisora.get("fuente"), dict) and "spotify" in emisora["fuente"]
+    sin_manual = "el de su playlist de Spotify (si tiene imagen)" if de_spotify else "sin logo"
+    print(f"🖼 {emisora['nombre'].strip()} · {relativa or sin_manual}")
     try:
         _llamar(puerto, "POST", "/rescan", timeout=120)
     except _ServicioCaido:

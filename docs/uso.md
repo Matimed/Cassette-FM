@@ -140,6 +140,12 @@ Cada emisora puede tener un `"icono"` (PNG, JPG o SVG; ruta absoluta o relativa 
 `cassette icono` copia la imagen a `~/.config/cassette-fm/iconos/` y se la asigna. Sin logo (o si el archivo no está), el
 applet y el dial usan uno genérico, que es el único que viene en el repositorio.
 
+Una emisora de **Spotify** sin `"icono"` usa sola la **imagen de su playlist**, recortada en círculo con fondo
+transparente (PNG de 512 px, como los logos propios). Se baja al crearla y se vuelve a mirar en cada rescan: si cambiás
+la tapa de la playlist, el logo la sigue. Un logo puesto a mano (`cassette icono`, `cassette nueva --icono`, *Examinar…*
+en el applet) siempre manda y nunca se pisa; `cassette icono … --quitar` vuelve a la imagen de la playlist. Si la playlist
+no tiene imagen, queda el genérico. Es el mismo logo que ven el applet, el dial y la web (se publica al sitio).
+
 ## Spotify
 
 Cómo se instala está en [`setup.md`](setup.md#2-emisoras-de-spotify-opcional). Una vez andando:
