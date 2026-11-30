@@ -5,7 +5,7 @@ status: in-progress
 type: feature
 priority: normal
 created_at: 2026-11-27T03:48:26Z
-updated_at: 2026-11-30T03:14:19Z
+updated_at: 2026-11-30T15:00:00Z
 parent: CASSETTE-FM-k960
 ---
 
@@ -37,3 +37,15 @@ Diferido de la revisión final del plan 3:
 - `/{usuario}` le sirve la página (45 KB) a cualquier bot que pruebe rutas.
 - Con la PC elegida desconectada, ninguna figura como "la que escuchás" (solo se aclaró en `docs/uso.md`).
 - `test_el_hilo_arranca_y_se_detiene_sin_dejar_hilos` (planificador) falló una vez bajo carga.
+
+
+## Avance (30/11, tarde)
+
+Plan 4 (el applet y el dial con cadenas, `docs/superpowers/plans/2026-11-30-applet-y-dial-con-cadenas.md`) implementado en `cadenas-compartidas` (29667de..b7877d7), con revisión por grupo de tareas y revisión final: menú del applet con un submenú por cadena (▶ y quién más escucha), dial con una tira por cadena que rueda en vertical con ▲ ▼ y da toda la vuelta, el nombre de la cadena y los oyentes sobre cada logo, volumen con + − y RePág/AvPág, `usuario` en el `/status` de la LAN, `lan_receiver.py logos` para los logos de las otras cadenas, y el modo remoto con cadenas. Anda también contra un servicio local o un servidor de la LAN anteriores. Suite: 3269 pasan, 16 saltados (más las flaky conocidas); node 81/81. Las cuatro partes del plan están hechas. Falta la prueba en real del applet (parte G de `docs/prueba-sitio-dev.md`; lo de otras cadenas, con la segunda cuenta), además de las partes E y F, subir `:dev`, y después el merge a `main` y la migración desde la radio estable.
+
+Diferido de las revisiones del plan 4:
+- `lan_receiver.py` sigue redirecciones con `Authorization` (también `icons`); sin respaldo con la versión vieja si falla una bajada; sin tope de tamaño de `/api/cadenas`; un logo de más de 5 MB se descarta.
+- La clave `usuario/emisora` de los logos puede chocar si una emisora lleva "/" (`a/b`+`c` contra `a`+`b/c`).
+- Dial: con dos cadenas y ▼▼ rápido la tira que vuelve entra desde donde salía (cruce de ~220 ms); no se rearma tras un 404 al sintonizar (se arregla al reabrir).
+- Menú: si cambian las cadenas con un submenú abierto, se reconstruye y lo cierra.
+- El modo remoto con cadenas no se probó en real (la instancia de desarrollo tiene la `[lan]` apagada).
