@@ -512,7 +512,7 @@ class ServidorDeCadenas:
                             {"nombre": "Rock/Pop", "icono": f"/api/icono/juan/Rock%2FPop?v={servidor.version_juan}"},
                             {"nombre": "Sin", "icono": None}]})
                     cadenas += servidor.extra
-                    cuerpo, tipo = json.dumps(cadenas).encode(), "application/json"
+                    cuerpo, tipo = json.dumps({"cadenas": cadenas}).encode(), "application/json"
                 elif self.path.startswith("/api/icono/juan/"):
                     cuerpo, tipo = b"\x89PNG-juan", "image/png"
                 else:
@@ -646,9 +646,9 @@ def test_logos_tolera_una_respuesta_cortada_o_mal_formada_del_servidor(tmp_path,
 
         def do_GET(self):
             if self.path == "/api/cadenas":
-                cuerpo = json.dumps([{"usuario": "yo", "emisoras": []}, {"usuario": "juan", "emisoras": [
+                cuerpo = json.dumps({"cadenas": [{"usuario": "yo", "emisoras": []}, {"usuario": "juan", "emisoras": [
                     {"nombre": "R", "icono": "/api/icono/juan/R?v=1"},
-                    {"nombre": "M", "icono": "/api/icono/juan/M?v=1"}]}]).encode()
+                    {"nombre": "M", "icono": "/api/icono/juan/M?v=1"}]}]}).encode()
                 self.send_response(200)
                 self.send_header("Content-Length", str(len(cuerpo)))
                 self.end_headers()
@@ -689,3 +689,46 @@ def test_logos_no_borra_directorios_ni_archivos_ajenos_de_la_cache(cadenas, tmp_
     assert codigo == 0
     assert (cache / "subdir").is_dir() and (cache / "notas.txt").read_text() == "mías"
     assert not viejo.exists() and not tmp_viejo.exists()
+
+
+# --- contrato: `logos` contra la API local real (no contra un doble que se parezca) ---
+
+def test_logos_contra_la_api_local_real_baja_el_logo_de_una_emisora_ajena(tmp_path, capsys):
+    from types import SimpleNamespace
+
+    from cassette_fm.api import crear_servidor
+
+    class RadioFalsa:
+        def estado(self):
+            return {"iconos": {}}
+
+        def estaciones(self):
+            return [SimpleNamespace(nombre="Mia", pistas=(1,))]
+
+    class AjenasFalsa:
+        def directorio(self):
+            return [{"usuario": "juan", "nombre": "Juan", "emisoras": [{"nombre": "Rock/Pop", "icono": "v1"}]}]
+
+        def presencia(self):
+            return []
+
+    logo = tmp_path / "ajeno.png"
+    logo.write_bytes(b"\x89PNG-ajeno")
+
+    class IconosFalsos:
+        def ruta(self, usuario, nombre, version):
+            return logo
+
+    srv = crear_servidor(RadioFalsa(), "127.0.0.1", 0, ajenas=AjenasFalsa(), propio="yo", iconos_ajenos=IconosFalsos())
+    threading.Thread(target=lambda: srv.serve_forever(poll_interval=0.02), daemon=True).start()
+    try:
+        env = {"PATH": os.environ["PATH"], "HOME": os.environ.get("HOME", "/"),
+               "CASSETTE_LAN_URL": f"http://127.0.0.1:{srv.server_address[1]}", "CASSETTE_LOGOS_CACHE": str(tmp_path / "c")}
+        codigo, salida, err = logos(env, capsys)
+        assert codigo == 0, err
+        mapa = json.loads(salida)
+        assert list(mapa) == ["juan/Rock/Pop"]
+        assert Path(mapa["juan/Rock/Pop"]).read_bytes() == b"\x89PNG-ajeno"
+    finally:
+        srv.shutdown()
+        srv.server_close()

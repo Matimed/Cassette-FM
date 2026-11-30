@@ -436,7 +436,8 @@ def _logos(env: Mapping[str, str]) -> int:
         return _error("falta CASSETTE_LAN_URL (la dirección de la radio)")
     try:
         with _pedir(url, token, "/api/cadenas") as r:
-            cadenas = json.load(r)
+            datos = json.load(r)
+        cadenas = datos.get("cadenas") if isinstance(datos, dict) else None          # la API responde {"cadenas": [...]}
         if not isinstance(cadenas, list):
             raise ValueError("la respuesta no es una lista de cadenas")
     except (OSError, ValueError, http.client.HTTPException) as e:
