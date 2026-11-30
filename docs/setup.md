@@ -18,6 +18,40 @@ al final.
 
 ---
 
+## Instalación rápida (recomendada)
+
+```bash
+git clone -b cadenas-compartidas https://github.com/Matimed/Cassette-FM.git ~/cassette-fm && ~/cassette-fm/instalar.sh
+```
+
+Hacen dos cosas, una detrás de la otra:
+
+- **`instalar.sh`** (en la raíz del repo) detecta la distro y dice qué paquetes faltan y para qué, antes de pedir `sudo`.
+  Comprueba los elementos de GStreamer que usa el stream a la web (si faltan, limpia la caché de GStreamer y reinstala
+  los plugins), avisa si la PC no es x86_64, instala la radio (y el applet y los atajos si la sesión es Cinnamon) y
+  muestra cómo poner `~/.local/bin` en el `PATH`. Después sigue solo con `cassette setup`.
+- **`cassette setup`** dice antes qué hace falta: cuenta de Spotify Premium, una playlist creada por vos y el código del
+  grupo que te pasa quien te invitó. Después recorre 6 pasos y saltea los que ya están hechos:
+  1. la radio responde;
+  2. el Client ID de Spotify (abre el dashboard, explica cómo crear la app con la Web API y la Redirect URI
+     `http://127.0.0.1:8888/callback`, y lo escribe en `config.toml` sin tocar lo demás);
+  3. la clave de Soloist (abre la página, la pide sin mostrarla y la guarda con permisos 600);
+  4. Spotify (emparejar desde el celular y login, con `scripts/instalar-spotify.sh`);
+  5. la primera emisora (pide el link de una playlist propia y un nombre; vacío = se saltea);
+  6. publicar la cadena en el sitio (cuenta nueva, o sumar esta PC con un link si ya tenés cuenta; reintenta si falla,
+     reinicia la radio y espera a que conecte).
+
+Se puede volver a correr cuando quieras: sigue desde lo que falte. Ctrl+C corta sin dejar nada a medias.
+
+**Distros soportadas:** la familia Debian (Linux Mint, Ubuntu, Debian), con `apt`, y Arch, con `pacman`. En otras
+distros `instalar.sh` muestra la lista de paquetes y sigue sin instalarlos: los instalás a mano y seguís igual.
+
+Las voces del DJ no se instalan con este flujo: siguen a mano en la [sección 3](#3-dj-con-voz-opcional).
+
+El resto de esta guía es la instalación a mano, módulo por módulo, o qué hace por dentro cada paso.
+
+---
+
 ## 0. Antes de empezar
 
 **El código.** Copiá la carpeta del proyecto a donde quieras dejarla (por ejemplo `~/Proyectos/cassette-fm`) y

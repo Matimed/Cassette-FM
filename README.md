@@ -37,16 +37,17 @@ Las decisiones de fondo (por qué un reloj virtual, por qué Soloist, por qué u
 
 ## Empezar
 
-Necesitás Python 3.12, mpv y un Linux con Cinnamon. Con las carpetas de música en `~/Música` (una subcarpeta por emisora):
+Lo más simple es clonar el repo y correr `instalar.sh`: detecta tu distro, instala lo que falte, deja la radio y el
+escritorio andando y después te guía por lo que sigue (Spotify, la primera emisora y la cadena en el sitio). Las
+carpetas de música van en `~/Música`, una subcarpeta por emisora.
 
 ```bash
-scripts/instalar-base.sh      # la radio (servicio y comando `cassette`) y el escritorio (atajos y applet)
-# recargá Cinnamon con Ctrl+Alt+Esc para ver el applet
-cassette on                  # y a escuchar
+git clone -b cadenas-compartidas https://github.com/Matimed/Cassette-FM.git ~/cassette-fm && ~/cassette-fm/instalar.sh
 ```
 
-Eso alcanza para tener la radio andando. Spotify, el DJ, la segunda PC y el sitio central se suman después, cada uno por su lado:
-la guía paso a paso está en [`docs/setup.md`](docs/setup.md).
+Se puede volver a correr cuando quieras: sigue desde lo que falte. El DJ, la segunda PC y el sitio central se suman
+después, cada uno por su lado. La instalación paso a paso, a mano y lo que hace cada script están en
+[`docs/setup.md`](docs/setup.md).
 
 Lo de todos los días, en una tabla corta:
 
