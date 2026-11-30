@@ -65,12 +65,26 @@ if [ "$(uname -m)" != x86_64 ]; then
     echo "Ojo: esta máquina no es x86_64, así que Spotify (Soloist) no va a andar. Sigo igual con lo demás."
 fi
 
-# 4. La radio (ya comprueba Python 3.12) y, en Cinnamon, la integración con el escritorio
+# 4. La radio (ya comprueba Python 3.12) y la integración con el escritorio: el applet en Cinnamon; en otra sesión Wayland, lo que
+# haya (el módulo de Waybar y, en Hyprland, el atajo del dial), preguntando antes porque toca su configuración
 CASSETTE_SIN_AVISO_PATH=1 "$repo/scripts/instalar-radio.sh"      # el aviso del PATH lo da este script, una sola vez
 case "${XDG_CURRENT_DESKTOP:-}" in
     *Cinnamon*)
         if command -v gsettings >/dev/null 2>&1; then
             "$repo/scripts/instalar-escritorio.sh"
+        fi
+        ;;
+    *)
+        if [ "${XDG_SESSION_TYPE:-}" = wayland ] || [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then
+            echo
+            echo "¿Integro cassette-fm con tu escritorio? Suma el módulo a Waybar (si lo usás) y, en Hyprland, el dial con Super+Alt+R."
+            printf "Solo toca lo que encuentra y deja una copia de lo que cambia. [S/n] "
+            read -r respuesta || respuesta=n
+            case "$respuesta" in
+                [nN]*) echo "Cuando quieras: scripts/instalar-wayland.sh" ;;
+                *) "$repo/scripts/instalar-wayland.sh" ||
+                    echo "No se pudo integrar con el escritorio; sigo igual. Lo podés reintentar con scripts/instalar-wayland.sh." ;;
+            esac
         fi
         ;;
 esac

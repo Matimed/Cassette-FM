@@ -95,7 +95,8 @@ class Instalacion:
     """El proyecto mínimo (instalar.sh y sus bibliotecas reales; instalar-radio.sh y `cassette` falsos) con PATH, HOME y XDG propios."""
 
     def __init__(self, raiz: Path, instalados: str = "", elementos_que_faltan: str = "", con_gst_inspect: bool = True,
-                 sudo_falla: bool = False, python: str = "", distro: str = "ubuntu"):
+                 sudo_falla: bool = False, python: str = "", distro: str = "ubuntu", entrada: str = "",
+                 entorno_extra: dict | None = None):
         raiz.mkdir(parents=True, exist_ok=True)
         self.repo = raiz / "proyecto"
         self.log = raiz / "log"
@@ -106,6 +107,8 @@ class Instalacion:
             shutil.copy(REPO / "scripts" / "lib" / biblioteca, self.repo / "scripts" / "lib" / biblioteca)
         _falso(self.repo / "scripts", "instalar-radio.sh", 'echo "instalar-radio silenciada=${CASSETTE_SIN_AVISO_PATH:-no}" >> "$LOG"')
         _falso(self.repo / ".venv" / "bin", "cassette", 'echo "cassette $*" >> "$LOG"')
+        _falso(self.repo / "scripts", "instalar-wayland.sh", 'echo "instalar-wayland" >> "$LOG"')
+        self.entrada = entrada
         (raiz / "os-release").write_text(f"ID={distro}\n")
 
         falsos = raiz / "falsos"
@@ -123,12 +126,13 @@ class Instalacion:
 
         self.entorno = {
             "PATH": str(falsos), "HOME": str(raiz / "home"), "LOG": str(self.log), "XDG_CACHE_HOME": str(raiz / "cache"),
-            "CASSETTE_OS_RELEASE": str(raiz / "os-release"),
+            "CASSETTE_OS_RELEASE": str(raiz / "os-release"), **(entorno_extra or {}),
         }
         (raiz / "home").mkdir()
 
     def correr(self) -> subprocess.CompletedProcess:
-        return subprocess.run([str(self.repo / "instalar.sh")], capture_output=True, text=True, env=self.entorno)
+        return subprocess.run([str(self.repo / "instalar.sh")], capture_output=True, text=True, env=self.entorno,
+                              input=self.entrada)
 
     def lineas(self) -> list[str]:
         return self.log.read_text().splitlines()
@@ -231,3 +235,40 @@ def test_aviso_de_path_se_puede_silenciar(tmp_path):
     sin = subprocess.run(["bash", "-c", base + "avisar_si_falta_en_el_path"], capture_output=True, text=True,
                          env={**entorno, "CASSETTE_SIN_AVISO_PATH": "1"})
     assert sin.stdout == ""
+
+
+def _todos_los_paquetes() -> str:
+    return " ".join(subprocess.run(
+        ["bash", "-c", f"source {BIBLIOTECA}; paquetes_de apt"], capture_output=True, text=True).stdout.split())
+
+
+def test_instalar_sh_en_wayland_ofrece_integrar_el_escritorio(tmp_path):
+    hyprland = {"XDG_SESSION_TYPE": "wayland", "XDG_CURRENT_DESKTOP": "Hyprland"}
+    for i, (entrada, integra) in enumerate((("\n", True), ("s\n", True), ("n\n", False), ("", False))):
+        instalacion = Instalacion(tmp_path / f"caso{i}", instalados=_todos_los_paquetes(), entrada=entrada,
+                                  entorno_extra=hyprland)
+        resultado = instalacion.correr()
+        assert resultado.returncode == 0, resultado.stderr
+        lineas = instalacion.lineas()
+        assert ("instalar-wayland" in lineas) is integra, (entrada, lineas)
+        assert lineas[-1] == "cassette setup"
+
+
+def test_instalar_sh_no_ofrece_wayland_en_x11_ni_en_cinnamon(tmp_path):
+    for i, extra in enumerate(({"XDG_SESSION_TYPE": "x11", "XDG_CURRENT_DESKTOP": "GNOME"},
+                               {"XDG_SESSION_TYPE": "wayland", "XDG_CURRENT_DESKTOP": "X-Cinnamon"})):
+        instalacion = Instalacion(tmp_path / f"caso{i}", instalados=_todos_los_paquetes(), entrada="\n",
+                                  entorno_extra=extra)
+        resultado = instalacion.correr()
+        assert resultado.returncode == 0, resultado.stderr
+        assert "instalar-wayland" not in instalacion.lineas()
+
+
+def test_instalar_sh_si_falla_la_integracion_sigue_con_el_asistente(tmp_path):
+    instalacion = Instalacion(tmp_path, instalados=_todos_los_paquetes(), entrada="\n",
+                              entorno_extra={"XDG_SESSION_TYPE": "wayland"})
+    _falso(instalacion.repo / "scripts", "instalar-wayland.sh", 'echo "instalar-wayland" >> "$LOG"; exit 1')
+    resultado = instalacion.correr()
+    assert resultado.returncode == 0, resultado.stderr
+    assert instalacion.lineas()[-2:] == ["instalar-wayland", "cassette setup"]
+    assert "scripts/instalar-wayland.sh" in resultado.stdout
