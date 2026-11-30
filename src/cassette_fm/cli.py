@@ -149,6 +149,8 @@ def _armar_parser() -> argparse.ArgumentParser:
     sub.add_parser("start", help="levanta todo lo que apagó `cassette stop`")
     sub.add_parser("atajos", help="registra los atajos de teclado en Cinnamon")
     sub.add_parser("applet", help="instala el applet del panel de Cinnamon")
+    sub.add_parser("wayland", help="integra cassette-fm con Waybar (el módulo de la barra) y, en Hyprland, el atajo "
+                                   "Super+Alt+R del dial; solo toca lo que encuentra")
     for nombre in ACCIONES:
         sub.add_parser(nombre, parents=[comun])
     sub.add_parser("status", parents=[comun], help="qué está sonando")
@@ -470,6 +472,25 @@ def _instalar_atajos() -> int:
     except (OSError, subprocess.CalledProcessError) as e:
         print(f"no se pudo configurar Cinnamon con gsettings: {e}", file=sys.stderr)
         return 1
+    return 0
+
+
+def _integrar_wayland() -> int:
+    ejecutable = shutil.which("cassette")
+    if ejecutable is None:
+        print("instalá cassette en el PATH primero (scripts/instalar-radio.sh)", file=sys.stderr)
+        return 1
+    from cassette_fm import integracion_wayland
+    config_dir = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    try:
+        mensajes = integracion_wayland.instalar(ejecutable, config_dir, dict(os.environ), _ejecutar_comando)
+    except OSError as e:
+        print(f"no se pudo escribir la configuración: {e}", file=sys.stderr)
+        return 1
+    for mensaje in mensajes:
+        print(mensaje)
+    print("En cualquier escritorio, `cassette dial --ventana` abre el dial (y lo cierra si ya está abierto): "
+          "podés atarlo a un atajo.")
     return 0
 
 
@@ -1021,6 +1042,8 @@ def main(argv: list[str] | None = None) -> int:
         return _instalar_atajos()
     if args.comando == "applet":
         return _instalar_applet()
+    if args.comando == "wayland":
+        return _integrar_wayland()
     rutas = config.rutas()
     # los comandos de la cuenta andan aunque config.toml todavía tenga la sección [nube] vieja (que pide registrar la PC)
     if args.comando == "registrar":
