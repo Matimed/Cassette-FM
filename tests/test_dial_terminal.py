@@ -90,3 +90,53 @@ def test_dial_esta_en_la_cli():
     with pytest.raises(SystemExit) as e:
         main(["dial", "--help"])
     assert e.value.code == 0
+
+
+def test_hay_que_prender_para_oir_aca():
+    assert d.hay_que_prender({"encendida": False})
+    assert d.hay_que_prender({"encendida": True, "monitor_local": False})     # suena para otro, no acá
+    assert not d.hay_que_prender({"encendida": True, "monitor_local": True})
+    assert not d.hay_que_prender({"encendida": True})                          # sin bus de audio: si suena, se oye
+
+
+def test_elegir_sintoniza_y_prende_si_hace_falta():
+    filas = d.armar_filas(CADENAS, {"encendida": False})
+    cumbia = next(f for f in filas if f.emisora == "Cumbia")
+    pedidos = []
+
+    def llamar(metodo, ruta, cuerpo=None, timeout=10):
+        pedidos.append(ruta)
+        return {"encendida": True, "monitor_local": ruta == "/encender"}
+    assert d.elegir(cumbia, {"encendida": False}, llamar)["monitor_local"] is True
+    assert pedidos == ["/api/sintonizar", "/encender"]
+
+
+def test_elegir_la_que_ya_suena_solo_la_prende():
+    estado = {"encendida": True, "estacion": "Cumbia", "usuario": "juan", "monitor_local": False}
+    filas = d.armar_filas(CADENAS, estado)
+    cumbia = next(f for f in filas if f.emisora == "Cumbia")
+    pedidos = []
+
+    def llamar(metodo, ruta, cuerpo=None, timeout=10):
+        pedidos.append(ruta)
+        return {**estado, "monitor_local": True}
+    d.elegir(cumbia, estado, llamar)
+    assert pedidos == ["/encender"]
+    pedidos.clear()
+    d.elegir(cumbia, {**estado, "monitor_local": True}, llamar)                # ya suena y se oye: nada
+    assert pedidos == []
+
+
+def test_sintonizar_es_el_mismo_dial():
+    import pytest
+    from cassette_fm.cli import main
+    with pytest.raises(SystemExit) as e:
+        main(["sintonizar", "--help"])
+    assert e.value.code == 0
+
+
+def test_dial_sin_terminal_lo_dice(capsys, monkeypatch):
+    from cassette_fm import cli
+    monkeypatch.setattr(cli, "_llamar", lambda *a, **k: {"encendida": False})
+    assert cli.main(["sintonizar"]) == 1
+    assert "terminal" in capsys.readouterr().err

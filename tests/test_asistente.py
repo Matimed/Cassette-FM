@@ -286,7 +286,7 @@ def test_todo_hecho_no_pregunta_nada(todo_hecho):
     assert e.dobles.preguntas == [] and e.dobles.abiertas == [] and e.dobles.corridas == []
     assert e.dobles.nuevas == [] and e.dobles.registros == []
     assert any("Ya está todo instalado" in l for l in e.dobles.dicho)
-    assert any("cassette cadenas" in l for l in e.dobles.dicho) and any("cassette web" in l for l in e.dobles.dicho)
+    assert any("cassette dial" in l for l in e.dobles.dicho) and any("cassette web" in l for l in e.dobles.dicho)
     assert any("docs/setup.md" in l for l in e.dobles.dicho)
 
 

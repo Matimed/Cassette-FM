@@ -157,7 +157,8 @@ def _armar_parser() -> argparse.ArgumentParser:
     tune.add_argument("nombre", nargs="+")
     sub.add_parser("cadenas", parents=[comun], help="las cadenas (la tuya y las de otros) con sus emisoras y quién las "
                                                     "escucha; `cassette tune usuario/emisora` sintoniza una ajena")
-    sub.add_parser("dial", parents=[comun], help="el dial en la terminal: las cadenas con sus emisoras; ↑↓ emisora, "
+    sub.add_parser("dial", aliases=["sintonizar"], parents=[comun],
+                   help="el dial en la terminal (también `cassette sintonizar`): las cadenas con sus emisoras; ↑↓ emisora, "
                                                  "←→ cadena, Enter sintoniza, +− volumen, Espacio escuchar/parar, q sale")
     vol = sub.add_parser("vol", parents=[comun], help="volumen: N, +N o -N")
     vol.add_argument("valor")
@@ -334,7 +335,7 @@ def _ejecutar(args, puerto: int) -> None:
                                         {"usuario": ajena[0], "estacion": ajena[1]}, timeout=20)))
         else:
             print(_linea_estado(_llamar(puerto, "POST", "/sintonizar", {"estacion": texto})))
-    elif args.comando == "dial":
+    elif args.comando in ("dial", "sintonizar"):
         if not (sys.stdin.isatty() and sys.stdout.isatty()):
             raise _ErrorCli("`cassette dial` necesita una terminal")
         from cassette_fm import dial_terminal

@@ -21,7 +21,7 @@ dejar de escuchar en todos lados es apagarla, y `cassette stop` la baja del todo
 | `cassette status` | qué suena y cuántos oyentes tiene (`dormida` si nadie escucha) |
 | `cassette list` | emisoras y cantidad de temas |
 | `cassette cadenas` | tu cadena y las de los demás, con sus emisoras y quién escucha cada una (`▶` la que suena) |
-| `cassette dial` | lo mismo que `cassette cadenas`, pero para elegir: ↑ ↓ emisora, ← → cadena, Enter sintoniza (también una ajena), + − volumen, Espacio escuchar/parar, q sale. La lista se refresca sola cada 5 s |
+| `cassette dial` (o `cassette sintonizar`) | **el comando para empezar**: lo mismo que `cassette cadenas`, pero para elegir: ↑ ↓ emisora, ← → cadena, Enter sintoniza (también una ajena) y prende la radio para oírla acá si no sonaba, + − volumen, Espacio escuchar/parar, q sale. La lista se refresca sola cada 5 s |
 | `cassette rescan` | vuelve a leer `estaciones.json` y la música de cada emisora |
 | `cassette stop` / `start` | apaga o levanta todo (radio, Soloist, DJ y el contenedor de Ollama); `stop` libera la memoria, sobre todo la del DJ |
 | `cassette serve` | levanta el servicio a mano (sin systemd) |

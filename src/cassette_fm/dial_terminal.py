@@ -1,5 +1,5 @@
-"""`cassette dial`: el dial en la terminal. La misma lista que `cassette cadenas` (cada cadena con sus emisoras, `▶` en
-la que suena y quién más la escucha), con un cursor: ↑ ↓ emisora, ← → cadena, Enter sintoniza, + − volumen, Espacio
+"""`cassette dial` (o `cassette sintonizar`): el dial en la terminal. La misma lista que `cassette cadenas` (cada cadena con sus emisoras, `▶` en
+la que suena y quién más la escucha), con un cursor: ↑ ↓ emisora, ← → cadena, Enter sintoniza (y prende la radio para oírla acá), + − volumen, Espacio
 escuchar/parar, q sale. La lógica (filas, cursor, pedidos) es pura; la pantalla es `curses`, de la biblioteca estándar."""
 import curses
 import locale
@@ -80,6 +80,23 @@ def pedido_sintonizar(fila: Fila) -> tuple[str, dict, float]:
     return "/api/sintonizar", {"usuario": fila.usuario, "estacion": fila.emisora}, 20
 
 
+def hay_que_prender(estado: dict) -> bool:
+    """Si después de elegir la radio no se oye en esta PC: apagada, o sonando solo para otros (monitor local apagado).
+    Sin bus de audio no hay `monitor_local`: si suena, se oye."""
+    return not estado.get("encendida") or estado.get("monitor_local") is False
+
+
+def elegir(fila: Fila, estado: dict, llamar: Callable) -> dict:
+    """Enter: sintoniza la emisora marcada (salvo que ya sea la que suena) y, si así no se oye en esta PC, la prende
+    para escuchar acá (`/encender` no vuelve a sintonizar si la radio ya suena). Devuelve el estado final."""
+    if not (fila.suena and estado.get("encendida")):
+        ruta, cuerpo, espera = pedido_sintonizar(fila)
+        estado = llamar("POST", ruta, cuerpo, timeout=espera)
+    if hay_que_prender(estado):
+        estado = llamar("POST", "/encender")
+    return estado
+
+
 _TECLAS = {curses.KEY_UP: "arriba", curses.KEY_DOWN: "abajo", curses.KEY_LEFT: "cadena_anterior",
            curses.KEY_RIGHT: "cadena_siguiente", curses.KEY_ENTER: "sintonizar", 10: "sintonizar",
            13: "sintonizar", ord("+"): "subir", ord("-"): "bajar", ord(" "): "alternar", ord("q"): "salir",
@@ -151,9 +168,9 @@ def correr(llamar: Callable, linea_estado: Callable[[dict], str], error: type[Ex
                 elif accion in ("cadena_anterior", "cadena_siguiente"):
                     cursor = saltar_cadena(filas, cursor, -1 if accion == "cadena_anterior" else 1)
                 elif accion == "sintonizar" and cursor < len(filas) and filas[cursor].emisora is not None:
-                    ruta, cuerpo, espera = pedido_sintonizar(filas[cursor])
                     _dibujar(ventana, filas, cursor, desde, f"sintonizando {filas[cursor].emisora}…")
-                    abajo = linea_estado(llamar("POST", ruta, cuerpo, timeout=espera))
+                    estado = elegir(filas[cursor], estado, llamar)
+                    abajo = linea_estado(estado)
                     ultimo = 0.0                        # que la lista muestre enseguida la ▶ nueva
                 elif accion in ("subir", "bajar"):
                     delta = PASO_VOLUMEN if accion == "subir" else -PASO_VOLUMEN

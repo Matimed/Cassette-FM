@@ -28,6 +28,9 @@ Hace falta `git` para clonar (`sudo apt install git` o `sudo pacman -S git`) y P
 Ubuntu 24.04, Debian 13 o más nuevo, o Arch). Para seguir o reintentar no repitas el `git clone` (falla si la carpeta ya
 existe): corré `~/cassette-fm/instalar.sh` o, si lo que falta es el asistente, `cassette setup`.
 
+Al terminar, el primer comando es **`cassette dial`** (o `cassette sintonizar`): muestra todas las cadenas con sus
+emisoras, elegís con las flechas y Enter, y la radio se prende para que la oigas en esta PC.
+
 Hacen dos cosas, una detrás de la otra:
 
 - **`instalar.sh`** (en la raíz del repo) comprueba primero que el Python sea 3.12 o más nuevo, detecta la distro y dice
@@ -126,6 +129,7 @@ Al terminar, **recargá Cinnamon con `Ctrl+Alt+Esc`** para que aparezca el apple
 ### 1.3 Probalo
 
 ```bash
+cassette dial      # lo primero: todas las cadenas con sus emisoras; elegís con las flechas y Enter (y la prende)
 cassette list      # las emisoras y cuántos temas tiene cada una
 cassette on        # empezás a escuchar: suena lo que corresponde *ahora*
 cassette next      # la emisora siguiente

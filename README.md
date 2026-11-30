@@ -49,6 +49,9 @@ Mint 22, Ubuntu 24.04, Debian 13 o más nuevos, y Arch.
 git clone -b cadenas-compartidas https://github.com/Matimed/Cassette-FM.git ~/cassette-fm && ~/cassette-fm/instalar.sh
 ```
 
+Cuando termina, empezá por **`cassette dial`** (o `cassette sintonizar`): todas las cadenas con sus emisoras en la
+terminal; elegís con las flechas y Enter, y la radio se prende para que la oigas.
+
 Para seguir o reintentar, corré `~/cassette-fm/instalar.sh` o `cassette setup` (el `git clone` falla si la carpeta ya
 existe). Se puede volver a correr cuando quieras: sigue desde lo que falte. El DJ, la segunda PC y el sitio central se suman
 después, cada uno por su lado. La instalación paso a paso, a mano y lo que hace cada script están en
@@ -58,6 +61,7 @@ Lo de todos los días, en una tabla corta:
 
 | Quiero… | Hago… |
 |---|---|
+| elegir qué escuchar (de cualquier cadena) | `cassette dial` (o `cassette sintonizar`): flechas y Enter |
 | escuchar / dejar de escuchar | `cassette on` / `cassette mute`, o clic en el applet |
 | cambiar de emisora | `cassette next` / `prev` / `tune <nombre>`, la rueda del applet, `Super+Alt+←/→` o el dial |
 | ver qué suena | `cassette status` |

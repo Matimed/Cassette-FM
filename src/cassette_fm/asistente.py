@@ -326,7 +326,8 @@ PASOS = [paso_radio, paso_client_id, paso_soloist, paso_spotify, paso_emisora, p
 def _cierre(e: Entorno) -> None:
     e.decir("")
     e.decir("Para seguir:")
-    e.decir("  · `cassette cadenas` muestra tu cadena y las de otros.")
+    e.decir("  · Empezá por `cassette dial` (o `cassette sintonizar`): todas las cadenas con sus emisoras; elegís con las")
+    e.decir("    flechas y Enter, y la radio se prende para que la oigas acá.")
     e.decir("  · `cassette web` te da el link para entrar a la web.")
     if "cinnamon" in os.environ.get("XDG_CURRENT_DESKTOP", "").casefold():
         e.decir("  · El dial se abre con Super+Alt+Espacio. Para ver el applet en el panel, recargá Cinnamon "
