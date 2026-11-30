@@ -329,7 +329,8 @@ def _cierre(e: Entorno) -> None:
     e.decir("  · `cassette cadenas` muestra tu cadena y las de otros.")
     e.decir("  · `cassette web` te da el link para entrar a la web.")
     if "cinnamon" in os.environ.get("XDG_CURRENT_DESKTOP", "").casefold():
-        e.decir("  · El dial se abre con Super+Alt+Espacio.")
+        e.decir("  · El dial se abre con Super+Alt+Espacio. Para ver el applet en el panel, recargá Cinnamon "
+                "con Ctrl+Alt+Esc.")
     e.decir("  · Las voces del DJ se instalan aparte: están en docs/setup.md.")
 
 
@@ -343,6 +344,7 @@ def correr_asistente(e: Entorno) -> int:
     e.decir("  · Una playlist creada por vos.")
     e.decir("  · El código del grupo, que te pasa quien te invitó.")
     if e.preguntar("¿Seguimos? (S/n) ").strip().casefold() in ("n", "no"):
+        e.decir("Listo, cuando quieras: `cassette setup`")
         return 1
     for i, paso in enumerate(PASOS, 1):
         if paso.hecho(e):

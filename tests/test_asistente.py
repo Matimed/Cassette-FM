@@ -529,3 +529,19 @@ def test_con_cuenta_la_emisora_salteada_cuenta_como_resuelta(todo_hecho):
     assert correr_asistente(e) == 0
     assert e.dobles.preguntas == []
     assert any("Ya está todo instalado" in l for l in e.dobles.dicho)
+
+
+def test_seguir_con_n_dice_como_retomar(ent):
+    ent.dobles.respuestas[:] = ["n"]
+    assert correr_asistente(ent) == 1
+    assert "Listo, cuando quieras: `cassette setup`" in ent.dobles.dicho
+
+
+def test_el_cierre_dice_que_recargue_cinnamon_para_ver_el_applet(todo_hecho, monkeypatch):
+    monkeypatch.setenv("XDG_CURRENT_DESKTOP", "X-Cinnamon")
+    correr_asistente(todo_hecho)
+    assert any("Ctrl+Alt+Esc" in l and "applet" in l for l in todo_hecho.dobles.dicho)
+    todo_hecho.dobles.dicho.clear()
+    monkeypatch.setenv("XDG_CURRENT_DESKTOP", "GNOME")
+    correr_asistente(todo_hecho)
+    assert not any("Ctrl+Alt+Esc" in l for l in todo_hecho.dobles.dicho)
