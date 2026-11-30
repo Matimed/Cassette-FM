@@ -71,7 +71,7 @@ logo (*Examinar…*).
 | ▲ ▼ | cambia de cadena (la tira rueda en vertical y da toda la vuelta) |
 | + − o RePág / AvPág | volumen de a 5 (en 0 se apaga) |
 | Barra espaciadora | mutea / desmutea (igual que el clic en el applet o la tecla de pausa) |
-| Enter, Escape o el mismo atajo | lo cierra (también se cierra solo a los 3 s sin tocar nada) |
+| Enter, Escape o el mismo atajo | lo cierra (también se cierra solo a los 8 s sin tocar nada) |
 | Clic en un logo / rueda | sintoniza / cambia de emisora |
 
 Si la radio estaba apagada, abrir el dial la prende. Las emisoras sin logo usan uno genérico (ver [Logos](#logos)).

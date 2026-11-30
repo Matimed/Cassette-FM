@@ -419,3 +419,22 @@ def test_el_dial_cambia_los_logos_cuando_terminan_de_bajarse():
     js = _js()
     assert "logosListos()" in _funcion(js, "    _actualizarLogos(")
     assert "    logosListos() {" in js
+
+
+def test_sintonizar_avisa_si_falla_y_no_hay_dial_abierto():
+    cuerpo = _funcion(_js(), "    _sintonizarEn(usuario, estacion, callback) {")
+    assert "!this._dial" in cuerpo and "Main.notify(" in cuerpo
+    assert "!callback" not in cuerpo      # con callback también: el dial pudo cerrarse antes de que vuelva el error
+
+
+def test_el_get_de_refresco_remoto_no_manda_cuerpo():
+    cuerpo = _funcion(_js(), "    _pedirRemoto(")
+    assert 'm === "POST" ? plan.cuerpo : undefined' in cuerpo
+
+
+def test_el_rodillo_no_toca_actores_destruidos_y_la_falla_vieja_se_ignora():
+    js = _js()
+    cuerpo = _funcion(js, "    _cambiarCadena(paso) {")
+    assert "!this._cerrado && this._i !== vieja" in cuerpo
+    falla = _funcion(js, "    _avisarFalla(r) {")
+    assert "_numeroRespondido !== this._numeroPedido" in falla      # hay un pedido más nuevo: se ignora el error viejo

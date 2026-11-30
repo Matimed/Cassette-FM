@@ -219,13 +219,14 @@ class CassetteApplet extends Applet.TextIconApplet {
     }
 
     // Sintonizar una emisora de la cadena `usuario` ("" o el tuyo: la propia). Una ajena tarda (va al sitio y vuelve con
-    // el catálogo): _pedirHttp espera hasta 20 s. Si el que llama pasa callback, él muestra el error; si no, se avisa acá.
+    // el catálogo): _pedirHttp espera hasta 20 s. Si el dial está abierto, él muestra el error; si no, se avisa acá.
     _sintonizarEn(usuario, estacion, callback) {
         this._pedir("POST", "/api/sintonizar", { usuario: usuario, estacion: estacion }, (r) => {
             if (r.codigo === 200) {
                 this._aplicar(r.datos);
             } else {
-                if (!callback) Main.notify("cassette-fm", (r.datos && r.datos.error) || "cassette-fm no responde");
+                // con el dial abierto el motivo lo muestra el dial; si ya se cerró (el pedido tarda hasta 20 s), acá
+                if (!this._dial) Main.notify("cassette-fm", (r.datos && r.datos.error) || "cassette-fm no responde");
                 if (r.codigo === 404) this._pedirCadenas();     // la emisora ya no existe: el menú se actualiza
                 this._sondear();
             }
@@ -489,7 +490,7 @@ class CassetteApplet extends Applet.TextIconApplet {
         const plan = AppletDir.logic.planRemoto(ruta, cuerpo, estadoActual, this._receptor);
         if (plan.destino === "servidor") {
             const pedir = (m, r, despues) => this._pedirHttp(servidor.host, servidor.puerto, this.server_token, m, r,
-                                                             plan.cuerpo, despues);
+                                                             m === "POST" ? plan.cuerpo : undefined, despues);
             if (plan.ruta === "/status") {
                 this._receptorAlDia(() => pedir("GET", "/status", responder));
             } else if (plan.ruta === "/api/cadenas") {
@@ -912,6 +913,8 @@ class Dial {
         this._cadenas = [];             // las del dial (cadenasDelDial): la propia primero, de las demás las que tienen emisoras
         this._i = 0;                    // la cadena que se ve
         this._actual = null;            // la emisora centrada, de esa cadena
+        this._numeroPedido = 0;         // número del último pedido de sintonía (para ignorar el error de uno viejo)
+        this._numeroRespondido = 0;
         this._pedida = null;            // {usuario, estacion} lo último que se sintonizó (o con lo que se abrió)
         this._recordadas = new Map();   // usuario → la emisora elegida en esa cadena durante esta apertura
         this._filas = new Map();        // i → {actor, logos: Map(nombre → {logo, rotulo, gicon}), lugares: Map}
@@ -925,8 +928,10 @@ class Dial {
         this._vigilia = 0;
         this._vigiliaTimer = 0;
         this._colaEmisora = AppletDir.logic.crearCola((destino) =>
-            applet._sintonizarEn(destino.usuario, destino.estacion,
-                                 (r) => this._alResponder(r, this._colaEmisora, true)));
+            applet._sintonizarEn(destino.usuario, destino.estacion, (r) => {
+                this._numeroRespondido = destino.numero;
+                this._alResponder(r, this._colaEmisora, true);
+            }));
         this._colaVolumen = AppletDir.logic.crearCola((valor) =>
             applet._pedir("POST", "/volumen", { valor: valor }, (r) => this._alResponder(r, this._colaVolumen, false)));
 
@@ -1004,7 +1009,7 @@ class Dial {
     _empezar(estado, despues) {
         this._applet._pedirCadenas((cadenas) => {
             if (this._cerrado) return;
-                this._cadenas = AppletDir.logic.cadenasDelDial(cadenas);
+            this._cadenas = AppletDir.logic.cadenasDelDial(cadenas);
             const inicio = AppletDir.logic.dialInicial(this._cadenas, estado);
             this._estado = estado;
             this._i = inicio.i;
@@ -1206,7 +1211,7 @@ class Dial {
         filaNueva.actor.ease({ y: 0, duration: DIAL_RODILLO_MS, mode: modo });
         // la vieja se oculta al terminar, salvo que mientras tanto se haya vuelto a entrar a ella
         filaVieja.actor.ease({ y: -paso * alto, duration: DIAL_RODILLO_MS, mode: modo,
-                               onComplete: () => { if (this._i !== vieja) filaVieja.actor.hide(); } });
+                               onComplete: () => { if (!this._cerrado && this._i !== vieja) filaVieja.actor.hide(); } });
         this._i = j;
         this._actual = emisora;
         this._ubicar(false);
@@ -1233,7 +1238,7 @@ class Dial {
         this._reiniciarCierre();
         this._ubicar(true);
         this._refrescarTextos();
-        this._colaEmisora.pedir({ usuario: usuario, estacion: nombre });
+        this._colaEmisora.pedir({ usuario: usuario, estacion: nombre, numero: ++this._numeroPedido });
     }
 
     // Barra espaciadora: lo mismo que el clic en el applet o la tecla de pausa (mutea o desmutea). Un pedido a la vez:
@@ -1285,6 +1290,7 @@ class Dial {
     // No se pudo sintonizar (una emisora que ya no existe, el sitio caído…): se dice por qué, sin cerrar el dial, y deja
     // de esperar la música.
     _avisarFalla(r) {
+        if (this._numeroRespondido !== this._numeroPedido) return;     // ya se pidió otra: el error del viejo no cuenta
         this._sintonizando = false;
         this._vigilia++;
         this._mostrarAviso((r.datos && r.datos.error) || "no pude sintonizarla");

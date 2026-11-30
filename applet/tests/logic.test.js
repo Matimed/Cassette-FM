@@ -565,8 +565,6 @@ test("planRemoto: cadenas y sintonizar de otra cadena", () => {
   const nadie = { escuchando: false, volumen: 5, error: null };
   const plan = L.planRemoto("/api/sintonizar", cuerpo, { ...status.datos, oyentes: 0 }, nadie);
   assert.deepEqual(plan.despues, ["on"]);
-  assert.deepEqual(L.planRemoto("/api/sintonizar", { estacion: "Rock" }, status.datos, receptor).cuerpo,
-                   { usuario: "", estacion: "Rock" });
   assert.deepEqual(L.planRemoto("/api/sintonizar", { usuario: 3, estacion: "Rock" }, status.datos, receptor),
                    { destino: "ninguno" });
   assert.deepEqual(L.planRemoto("/api/sintonizar", { usuario: "j" }, status.datos, receptor), { destino: "ninguno" });
@@ -585,4 +583,16 @@ test("firmaLogos y rutaLogo", () => {
   assert.equal(L.rutaLogo(CADENAS, 1, "Cumbia", {}, { "juan/Cumbia": "/c/x.png" }, "g"), "/c/x.png");
   assert.equal(L.rutaLogo(CADENAS, 0, "Rock", { Rock: "/p/r.png" }, {}, "g"), "/p/r.png");
   assert.equal(L.rutaLogo(CADENAS, 1, "Rock", {}, {}, "g"), "g");
+});
+
+test("planRemoto: sintonizar de la cadena propia usa /station/ (servidor LAN viejo sin /api/sintonizar)", () => {
+  const nadie = { escuchando: false, volumen: 5, error: null };
+  for (const cuerpo of [{ usuario: "", estacion: "A/B" }, { estacion: "A/B" }, { usuario: null, estacion: "A/B" }]) {
+    assert.deepEqual(L.planRemoto("/api/sintonizar", cuerpo, { ...status.datos, oyentes: 1 }, receptor),
+                     { destino: "servidor", metodo: "POST", ruta: "/station/A%2FB" });
+    assert.deepEqual(L.planRemoto("/api/sintonizar", cuerpo, { ...status.datos, oyentes: 0 }, nadie).despues, ["on"]);
+  }
+  // con un usuario no vacío sigue siendo /api/sintonizar
+  assert.equal(L.planRemoto("/api/sintonizar", { usuario: "juan", estacion: "A" }, status.datos, receptor).ruta,
+               "/api/sintonizar");
 });

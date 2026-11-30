@@ -289,6 +289,8 @@ function planRemoto(ruta, cuerpo, estado, receptor) {
         if (!cuerpo || typeof cuerpo.estacion !== "string") return { destino: "ninguno" };
         const usuario = cuerpo.usuario === undefined || cuerpo.usuario === null ? "" : cuerpo.usuario;
         if (typeof usuario !== "string") return { destino: "ninguno" };
+        // la cadena propia va por /station/: así anda también con un servidor de la LAN anterior a las cadenas
+        if (usuario === "") return pedirEmisora(cuerpo.estacion);
         const plan = { destino: "servidor", metodo: "POST", ruta: "/api/sintonizar",
                        cuerpo: { usuario: usuario, estacion: cuerpo.estacion } };
         if (nadieEscucha) plan.despues = ["on"];
