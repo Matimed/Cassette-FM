@@ -199,6 +199,23 @@ def test_publicar_guarda_y_sobrevive_a_un_cargar_nuevo():
     asyncio.run(escenario())
 
 
+def test_una_emisora_que_cambia_de_tipo_no_hereda_la_agenda_vieja():
+    async def escenario(almacen, cadenas):
+        mp3 = emisora_mp3("Rock")
+        assert await cadenas.publicar(1, cadena("v1", emisora("Rock"), emisora("Jazz")))
+        assert await cadenas.agenda(1, agenda("Rock", "a1"))
+        assert await cadenas.agenda(1, agenda("Jazz", "a2"))
+        assert await cadenas.publicar(1, cadena("v2", mp3, emisora("Jazz")))
+        assert cadenas.agenda_de(1, "Rock") is None                    # spotify -> mp3: sin agenda
+        assert cadenas.agenda_de(1, "Jazz")["version"] == "a2"         # la que no cambió de tipo la conserva
+        assert cadenas.versiones(1)["agendas"] == {"Jazz": "a2"}
+        assert {e.nombre: e.agenda for e in await almacen.emisoras()}["Rock"] is None
+        assert await cadenas.agenda(1, agenda("Rock", "a3", pedidos=[]))
+        assert await cadenas.publicar(1, cadena("v3", emisora("Rock"), emisora("Jazz")))      # mp3 -> spotify
+        assert cadenas.agenda_de(1, "Rock") is None
+    correr_cadenas(escenario)
+
+
 def test_cadena_vacia_se_recuerda_tras_cargar():
     async def escenario():
         almacen, cadenas = nueva()

@@ -31,6 +31,11 @@ class Pc:
     publica: bool
 
 
+def tipo_del_catalogo(catalogo: dict) -> str:
+    """`"spotify"` o `"mp3"`; un catálogo guardado antes de los tipos es de Spotify."""
+    return catalogo.get("tipo", "spotify")
+
+
 @dataclass(frozen=True)
 class EmisoraGuardada:
     cuenta_id: int
@@ -72,7 +77,7 @@ class Almacen(Protocol):
 
     async def reemplazar_cadena(self, cuenta_id: int, version: str, emisoras: list[dict]) -> None:
         """Cada emisora es `{"nombre", "catalogo"}`. Borra las que ya no están y conserva la agenda
-        y el icono de las que siguen. Los nombres no pueden repetirse (precondición de quien llama)."""
+        y el icono de las que siguen (la agenda solo si la emisora no cambió de tipo, spotify o mp3). Los nombres no pueden repetirse (precondición de quien llama)."""
 
     async def guardar_agenda(self, cuenta_id: int, nombre: str, agenda: dict, version: str) -> None:
         """Si la emisora no está en la cadena de la cuenta, no hace nada."""
@@ -195,6 +200,8 @@ class AlmacenMemoria:
         for e in emisoras:
             nombre = e["nombre"]
             vieja = previas.get(nombre)
+            if vieja is not None and tipo_del_catalogo(vieja.catalogo) != tipo_del_catalogo(e["catalogo"]):
+                vieja = dataclasses.replace(vieja, agenda=None, agenda_version=None)   # otro tipo: otra agenda
             nuevas[nombre] = EmisoraGuardada(
                 cuenta_id, nombre, version, copy.deepcopy(e["catalogo"]),
                 vieja.agenda if vieja else None,

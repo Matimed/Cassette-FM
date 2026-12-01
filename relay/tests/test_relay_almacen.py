@@ -181,6 +181,32 @@ def test_reemplazar_cadena_conserva_agenda_e_icono_de_las_que_siguen(almacen):
     almacen(escenario)
 
 
+def test_reemplazar_cadena_descarta_la_agenda_de_una_emisora_que_cambia_de_tipo(almacen):
+    async def escenario(a):
+        ana = await a.crear_cuenta("ana", "Ana")
+        spotify, mp3 = {"tipo": "spotify", "temas": []}, {"tipo": "mp3", "temas": []}
+        await a.reemplazar_cadena(ana.id, "v1", [
+            {"nombre": "rock", "catalogo": spotify}, {"nombre": "jazz", "catalogo": spotify},
+            {"nombre": "viejo", "catalogo": {"temas": []}}])           # un catálogo de antes de los tipos es de Spotify
+        for n in ("rock", "jazz", "viejo"):
+            await a.guardar_agenda(ana.id, n, {"corrimiento": 3.0, "pedidos": []}, "ag-" + n)
+        await a.guardar_icono(ana.id, "rock", "ic1", "image/png", b"\x89PNG")
+        await a.reemplazar_cadena(ana.id, "v2", [
+            {"nombre": "rock", "catalogo": mp3},                        # spotify -> mp3: pierde la agenda, no el logo
+            {"nombre": "jazz", "catalogo": spotify},                    # igual: conserva
+            {"nombre": "viejo", "catalogo": spotify}])                  # sin tipo -> spotify: es el mismo
+        suyas = {e.nombre: e for e in await a.emisoras()}
+        assert suyas["rock"].agenda is None and suyas["rock"].agenda_version is None
+        assert suyas["rock"].icono == ("ic1", "image/png", b"\x89PNG")
+        assert suyas["jazz"].agenda == {"corrimiento": 3.0, "pedidos": []} and suyas["jazz"].agenda_version == "ag-jazz"
+        assert suyas["viejo"].agenda_version == "ag-viejo"
+        await a.guardar_agenda(ana.id, "rock", {"corrimiento": 1.0, "pedidos": []}, "ag2")
+        await a.reemplazar_cadena(ana.id, "v3", [{"nombre": "rock", "catalogo": spotify}])      # y de vuelta
+        [rock] = await a.emisoras()
+        assert rock.agenda is None and rock.agenda_version is None
+    almacen(escenario)
+
+
 def test_version_cadena_sin_cadena(almacen):
     async def escenario(a):
         ana = await a.crear_cuenta("ana", "Ana")

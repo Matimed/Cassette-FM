@@ -12,7 +12,7 @@ import math
 import re
 from collections.abc import Callable
 
-from .almacen import Almacen, EmisoraGuardada
+from .almacen import Almacen, EmisoraGuardada, tipo_del_catalogo
 
 _log = logging.getLogger("cassette_relay.cadenas")
 
@@ -195,7 +195,7 @@ class Cadenas:
     def tipo_de(self, cuenta_id: int, nombre: str) -> str | None:
         """`"spotify"` o `"mp3"`; None si la emisora no está. Un catálogo guardado antes de los tipos es de Spotify."""
         catalogo = self.catalogo_de(cuenta_id, nombre)
-        return None if catalogo is None else catalogo.get("tipo", "spotify")
+        return None if catalogo is None else tipo_del_catalogo(catalogo)
 
     def ids_de(self, cuenta_id: int, nombre: str) -> frozenset[str]:
         """Los ids de los temas de una emisora MP3 guardada; vacío si no está o no es MP3."""
@@ -242,6 +242,8 @@ class Cadenas:
             nuevas = {}
             for e in emisoras:
                 vieja = previas.get(e["nombre"])
+                if vieja is not None and tipo_del_catalogo(vieja.catalogo) != tipo_del_catalogo(e["catalogo"]):
+                    vieja = dataclasses.replace(vieja, agenda=None, agenda_version=None)   # otro tipo: otra agenda
                 nuevas[e["nombre"]] = EmisoraGuardada(
                     cuenta_id, e["nombre"], version, e["catalogo"],
                     vieja.agenda if vieja else None, vieja.agenda_version if vieja else None,

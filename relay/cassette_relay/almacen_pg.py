@@ -156,10 +156,15 @@ class AlmacenPostgres:
                 "ON CONFLICT (cuenta_id) DO UPDATE SET version = $2", cuenta_id, version)
             await conexion.execute(
                 "DELETE FROM emisoras WHERE cuenta_id = $1 AND nombre <> ALL($2::text[])", cuenta_id, nombres)
-            # las que siguen conservan agenda e icono: solo se pisan la posición, la versión y el catálogo
+            # las que siguen conservan agenda e icono: solo se pisan la posición, la versión y el catálogo (y la agenda
+            # si la emisora cambió de tipo, spotify o mp3; sin tipo es spotify; los SET leen la fila vieja)
             await conexion.executemany(
                 "INSERT INTO emisoras (cuenta_id, nombre, posicion, version, catalogo) VALUES ($1, $2, $3, $4, $5) "
-                "ON CONFLICT (cuenta_id, nombre) DO UPDATE SET posicion = $3, version = $4, catalogo = $5",
+                "ON CONFLICT (cuenta_id, nombre) DO UPDATE SET posicion = $3, version = $4, catalogo = $5, "
+                "agenda = CASE WHEN COALESCE(emisoras.catalogo->>'tipo', 'spotify') = "
+                "COALESCE(EXCLUDED.catalogo->>'tipo', 'spotify') THEN emisoras.agenda END, "
+                "agenda_version = CASE WHEN COALESCE(emisoras.catalogo->>'tipo', 'spotify') = "
+                "COALESCE(EXCLUDED.catalogo->>'tipo', 'spotify') THEN emisoras.agenda_version END",
                 [(cuenta_id, e["nombre"], i, version, e["catalogo"]) for i, e in enumerate(emisoras)])
 
     async def guardar_agenda(self, cuenta_id: int, nombre: str, agenda: dict, version: str) -> None:
