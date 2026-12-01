@@ -144,17 +144,18 @@ la calidad para música del Opus de `aiortc` (parámetros estéreo y bitrate). E
 
 ## Backblaze B2: verificado al crear la cuenta (01/12/2026)
 
-- **Cuenta:** no pidió tarjeta. El usuario puso los topes diarios del panel (*Caps & Alerts*) en US$ 0 y el panel los aceptó.
+- **Cuenta:** no pidió tarjeta. El panel *Caps & Alerts* de la cuenta gratis muestra los topes diarios en US$ 0, que B2
+  hace cumplir: **10 GB** guardados, **1 GB de bajada por día**, **2.500 operaciones clase B por día** y **2.500 clase C por
+  día**. Es un tope duro del proveedor: no hay a quién cobrarle.
 - **Bucket de desarrollo:** `cassette-fm-piezas-dev`, privado, endpoint S3 `https://s3.us-east-005.backblazeb2.com`, región
   `us-east-005` (la región es el tramo del medio del endpoint).
-- **Precios** (<https://www.backblaze.com/cloud-storage/pricing> y
-  <https://www.backblaze.com/cloud-storage/transaction-pricing>, leídas el 01/12):
-  - 10 GB de almacenamiento gratis, medido como promedio de byte-hora del mes (no el pico); después US$ 6,95/TB-mes.
-  - Transacciones clase A (`PutObject`, `DeleteObject`), B (`GetObject`, también con URL firmada, y `HeadObject`) y C
-    (`ListObjectsV2`): **gratis**, sin cantidad tope. La clase D (llamadas salientes, que no se usan) tiene 2.500 gratis por día.
-  - Bajada gratis hasta **3 × el almacenamiento promedio del mes**; después US$ 0,01/GB.
-  - Un sitio de terceros habla de "1 GB de bajada por día" en el plan gratuito; no figura en las páginas oficiales.
-- **Sin verificar** (las páginas de ayuda de Backblaze dieron 403 al leerlas): qué hace exactamente el tope en US$ 0 al
-  llegar (rechazar o facturar), su hora de reinicio, el vencimiento máximo de una URL firmada y si existe una API de uso.
-- **Consecuencias:** el riesgo de costo es la bajada, no las operaciones. Conviene guardar *más*, no menos: la regla de
-  ciclo de vida pasa a 30 días y el sitio corta las firmas al 80 % de la bajada proyectada (plan, tarea 15).
+- **Clases de operación** (<https://www.backblaze.com/cloud-storage/transaction-pricing>, leída el 01/12): clase A
+  `PutObject`, `DeleteObject`; clase B `GetObject` (también con URL firmada), `HeadObject`; clase C `ListObjectsV2`.
+- **Las páginas de precios** (la de arriba y <https://www.backblaze.com/cloud-storage/pricing>) describen la cuenta con pago:
+  A, B y C gratis sin cantidad tope y bajada gratis hasta 3 × el almacenamiento promedio del mes. **No valen para la cuenta
+  gratis**, que tiene los topes diarios del panel.
+- **Sin verificar** (las páginas de ayuda dieron 403): la hora exacta en que se reinician los topes diarios (se asume
+  00:00 UTC), el error que devuelve B2 al llegar a un tope, el vencimiento máximo de una URL firmada y si existe una API de uso.
+- **Consecuencias:** el costo cero lo garantiza B2. El sitio corta las firmas al 80 % de cada tope diario (plan, tarea 15) para que
+  el corte se vea prolijo. Capacidad: ~1 GB/día ≈ 330 temas ≈ 20 h de escucha por día entre todos los oyentes de emisoras MP3
+  ajenas.
