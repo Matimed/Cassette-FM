@@ -24,7 +24,7 @@ Esto **reabre una decisión del 26/11** ("solo Spotify para lo compartido"): la 
   publica una caché amplia de los próximos temas para que un corte de subida del dueño no trabe al oyente. Si la PC del
   dueño se apaga, sus emisoras MP3 se apagan poco después, y eso es lo esperable.
 - **No copiar la emisora entera a la nube** (muchísimos GB).
-- **Caché de piezas en Cloudflare R2**: se suben los próximos temas a medida que la agenda los pide, quedan cacheados por si
+- **Caché de piezas en un almacenamiento de objetos** (R2 u otro compatible con S3, ver §6): se suben los próximos temas a medida que la agenda los pide, quedan cacheados por si
   se vuelven a pedir y se borran los más viejos para mantenerse **siempre por debajo del almacenamiento gratuito**. Objetivo:
   **costo cero**.
 - **El índice de la caché en Neon** (la base que ya usa el sitio), para no cargar a Render.
@@ -35,9 +35,17 @@ Esto **reabre una decisión del 26/11** ("solo Spotify para lo compartido"): la 
 
 ## Restricciones
 
+- **Tope duro garantizado** (01/12): el usuario acepta cargar una tarjeta solo si hay un límite que **garantice no pasar
+  nunca** del plan gratuito; si hay una alternativa igual de buena sin tarjeta, mejor.
 - **R2 gratis:** 10 GB-mes (promedio del **pico diario**), 1 M de operaciones clase A y 10 M de clase B por mes, salida
   gratis. `PutObject` es A, `GetObject` y `HeadObject` son B, `DeleteObject` es gratis. Links firmados de 1 s a 7 días,
-  **solo por el endpoint S3** (no con dominio propio). Pasado el plan, cobra centavos; no suspende.
+  **solo por el endpoint S3** (no con dominio propio). Pasado el plan, cobra centavos; no suspende. **No tiene topes duros**
+  (los límites de gasto de Cloudflare son solo para Workers y Durable Objects; para R2 hay avisos por mail que no frenan
+  nada) y la activación pasa por un *checkout* que probablemente pida tarjeta.
+- **Backblaze B2 gratis:** 10 GB de almacenamiento, **todas las operaciones de lectura y escritura gratis**, salida gratis
+  hasta **3 veces el almacenamiento promedio del mes** (con la caché llena, ~27 GB; con poca caché, mucho menos) y después
+  US$ 0,01 por GB; según Backblaze, **no pide tarjeta**. Tiene topes diarios en dólares para almacenamiento y operaciones,
+  pero **no para la salida**.
 - **Neon gratis:** 100 CU-horas por mes, la base se suspende a los 5 min sin uso y 5 GB de salida por mes. **No se consulta
   por cada pieza.**
 - **Render gratis:** 512 MB de RAM, sin disco, 5 GB de salida por mes. **El audio no pasa por Render.**
@@ -71,7 +79,7 @@ Esto **reabre una decisión del 26/11** ("solo Spotify para lo compartido"): la 
 **Anti-objetivos (sería un fracaso aunque "funcione")**
 
 - Que el audio de las emisoras MP3 pase por Render.
-- Que R2 pase su plan gratuito sin que nadie se entere, o que el almacenamiento supere los 10 GB-mes.
+- Que el almacenamiento pase su plan gratuito, aunque sea con aviso: el tope tiene que **frenarlo** (§6b).
 - Que salga de la PC del dueño una ruta, un nombre de archivo o cualquier archivo que no sea un tema de una emisora
   publicada; o que alguien pueda bajarse a voluntad la biblioteca entera de otro.
 - Que las credenciales de R2 estén en alguna PC.
@@ -112,8 +120,9 @@ PC, abre más que el audio).
   ruta ni el nombre del archivo.**
 - **El id del tema** *(mi decisión)*: HMAC-SHA256 de la ruta absoluta con un **secreto local** de la PC (archivo modo 600
   en la config de cassette-fm, creado la primera vez), recortado a 32 caracteres hexadecimales. Es barato (no hay que leer
-  los archivos), no deja adivinar rutas y el mismo archivo en dos emisoras del mismo dueño es la misma pieza. Si el archivo
-  se mueve, cambia de id y se vuelve a subir: aceptable.
+  los archivos) y no deja adivinar rutas. Si el archivo se mueve, cambia de id y se vuelve a subir: aceptable. *(Comentario
+  del usuario: hoy dos emisoras solo comparten un archivo si leen la misma carpeta, porque se arman con el sistema de
+  archivos; si más adelante conviene compartir temas entre emisoras, se piensa entonces.)*
 - **Se publican todas las emisoras de carpetas, como las de Spotify** *(mi decisión)*, salvo las que tengan
   `"publicar": false` en `estaciones.json`, para el que tenga una carpeta que no quiera compartir.
 - **El mismo orden en las dos puntas:** el oyente tiene que calcular exactamente la misma secuencia que el dueño. Hoy el
@@ -168,7 +177,8 @@ que queda en caché de antes. Nadie puede pedirle a la PC del dueño un archivo 
   subiendo, ~5–10 s), suena **la estática** de cambio de emisora hasta que llega, y entra en el segundo que corresponda.
   El sitio le avisa al receptor por su WebSocket cuando una pieza pedida queda lista (sin consultas periódicas).
 - **Si la PC del dueño está desconectada**, la emisora suena mientras haya piezas en R2 para los cortes que vienen; cuando se
-  terminan, el receptor la da por **fuera del aire** (y la web, el applet y el dial la muestran así). Sin la PC del dueño
+  terminan, el receptor la da por **fuera del aire** (y la web, el applet y el dial la muestran así) y suena el **pitido
+  grave** de radio dormida en vez de la estática de sintonía (CASSETTE-FM-y0g0; si todavía no existe, la estática). Sin la PC del dueño
   conectada, la emisora no se puede sintonizar si no está en R2 la pieza del tema actual.
 - Las voces del DJ no suenan en emisoras ajenas (como con Spotify) hasta CASSETTE-FM-svb2.
 - Escuchar desde el celular sigue igual: la web escucha el bus del receptor (por el relay hoy, por WebRTC después).
@@ -192,12 +202,13 @@ que queda en caché de antes. Nadie puede pedirle a la PC del dueño un archivo 
 
 ### 6. Seguridad
 
-- Las credenciales de R2 (`R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET`) son **variables de
-  entorno del sitio**, con un token de R2 limitado a ese bucket (lectura y escritura de objetos). Ninguna PC las ve.
-- **Links de subida** solo para la PC dueña de la cuenta, solo para piezas que ella reservó, con vencimiento corto (~15 min)
-  y el tipo de contenido firmado. Lo subido se verifica (tamaño, tope) antes de marcarlo listo.
+- Las credenciales del almacenamiento (`S3_ENDPOINT`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_BUCKET`) son
+  **variables de entorno del sitio**, con una clave limitada a ese bucket (lectura y escritura de objetos). Ninguna PC las ve.
+- **Links de subida** solo para la PC dueña de la cuenta, solo para piezas que ella reservó, con vencimiento corto (~5 min,
+  que empieza a correr cuando la PC está por subir) y **el tamaño y el tipo de contenido firmados**: reusar el link solo
+  pisa la misma pieza con el mismo tamaño. Lo subido se verifica (tamaño, tope) antes de marcarlo listo.
 - **Links de bajada** solo para receptores con sesión (token de la cuenta), solo para piezas listas de emisoras publicadas,
-  con vencimiento corto (~10 min) y un **límite por cuenta** de links por hora *(el constructor elige el número; holgado
+  con vencimiento corto (~2 min: alcanza para empezar a bajar 3 MB) y un **límite por cuenta** de links por hora *(el constructor elige el número; holgado
   para escuchar y cambiar de emisora, corto para bajarse una caché entera)*.
 - De la PC del dueño solo salen piezas de temas de emisoras publicadas, dentro de su ventana. Ninguna ruta ni nombre de
   archivo sale de la PC.
@@ -206,6 +217,37 @@ que queda en caché de antes. Nadie puede pedirle a la PC del dueño un archivo 
 - Un dueño malintencionado solo puede subir basura a sus propias emisoras.
 - Si el sitio no tiene R2 configurado, las emisoras MP3 **no se publican** (y la PC lo dice en el log y en `cassette`).
 
+### 6b. El proveedor y el tope duro
+
+**El sitio habla S3, no R2** *(mi decisión)*: endpoint, bucket y claves por configuración, así el proveedor se elige al
+instalar y se cambia sin tocar código (R2, Backblaze B2 y Filebase hablan S3; el constructor verifica en cada uno los links
+firmados de subida y bajada y su vencimiento máximo).
+
+**Qué proveedor** *(mi recomendación, con el criterio del usuario)*:
+
+1. **Backblaze B2 sin tarjeta**, si al crear la cuenta se confirma que no la pide y que una cuenta sin tarjeta **se frena**
+   al pasar el plan gratuito en vez de facturar. Es la garantía más fuerte: no hay a quién cobrarle. El riesgo es la salida,
+   que no tiene tope y depende de cuánto se guarde.
+2. **R2 con tarjeta** y el tope duro de la app (abajo), si B2 no cumple. Tiene mejores números (salida ilimitada), pero
+   sin topes propios: la garantía la pone la app.
+3. **Filebase** (5 GB, salida gratis, sin tarjeta) como alternativa si las dos anteriores fallan: la mitad de caché
+   (~1.700 temas).
+
+**El tope duro de la app**, con cualquier proveedor *(mis decisiones)*:
+
+- **Almacenamiento:** no puede pasar el tope porque solo se sube lo que el sitio reservó, con el tamaño firmado, y el sitio
+  borra antes de reservar. La regla de ciclo de vida es la red de seguridad.
+- **Operaciones y salida, contadas por el sitio:** cada link firmado suma al contador del mes (en Neon, como el tráfico de
+  hoy). Al **80 % del plan gratuito** de cualquier rubro el sitio **deja de firmar**: las emisoras MP3 ajenas quedan fuera
+  del aire hasta el mes siguiente y la web lo dice. Todo lo demás sigue andando.
+- **Lo que el sitio no ve:** un link firmado se puede reusar mientras no vence (alguien malintencionado del grupo bajando la
+  misma pieza en bucle). Para eso, además de los vencimientos cortos y el límite por cuenta, **el sitio consulta el uso
+  real** en la API de métricas del proveedor (R2 tiene la API GraphQL de Analytics; el constructor verifica la de B2) cada
+  hora. Si el uso real pasa el 90 % del plan o se despega mucho de lo que el sitio firmó, **revoca la clave del
+  almacenamiento** (anula al instante todos los links en circulación), deja de firmar y avisa en la web; se reanuda con una
+  clave nueva. En el peor caso se escapa una hora de abuso: centavos.
+- Además, el aviso de presupuesto del proveedor (en R2, el *budget alert* por mail) como última red.
+
 ### 7. Lo que no cambia
 
 La emisora local del dueño (orden, sintonía, DJ), las emisoras de Spotify, la presencia, la web y su audio por el relay, el
@@ -213,8 +255,9 @@ dial y el applet: una emisora MP3 ajena se ve y se sintoniza igual que una de Sp
 
 ## Qué queda para el constructor
 
-- Verificar al crear la cuenta de R2 si pide tarjeta (ver *Preguntas abiertas*), crear el bucket, el token limitado y la
-  regla de ciclo de vida, y documentarlo en `relay/README.md` y `setup.md`.
+- Elegir el proveedor con lo de *A verificar*, crear el bucket, la clave limitada y la regla de ciclo de vida, y documentarlo
+  en `relay/README.md` y `setup.md`.
+- Los contadores del tope duro, la consulta del uso real y la revocación de la clave.
 - El protocolo exacto (aviso de oyentes al dueño, reserva, pieza lista, pedir links de bajada, aviso de pieza lista al
   oyente) dentro del protocolo actual del puente.
 - El mecanismo del orden igual en las dos puntas, con su test.
@@ -227,7 +270,8 @@ dial y el applet: una emisora MP3 ajena se ve y se sintoniza igual que una de Sp
 - La documentación temática (`arquitectura.md`, `configuracion.md`, `uso.md`, `setup.md`, el README del relay) y la línea
   en `project-context.md`.
 
-## Preguntas abiertas
+## A verificar al crear la cuenta del almacenamiento
 
-- **¿R2 pide tarjeta para activarse?** La documentación leída no lo dice. Si la pide y el usuario no quiere cargarla, la
-  alternativa a evaluar es Backblaze B2 (también compatible con S3).
+- B2: que no pida tarjeta, qué pasa con una cuenta sin tarjeta al pasar el plan gratuito (frena o factura), si los topes
+  diarios aceptan US$ 0, links firmados y su vencimiento máximo, y si tiene API de uso.
+- R2: si el *checkout* pide tarjeta, la API GraphQL de uso de R2 y si una clave de API se puede revocar desde el sitio.

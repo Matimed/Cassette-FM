@@ -70,6 +70,32 @@ todo el grupo (5 amigos × 2 h × 30 días), todo en emisoras MP3 ajenas.
 
 Las operaciones no son el límite; el almacenamiento sí, y lo controla el sitio con un tope y borrando lo menos usado.
 
+## Topes duros y alternativas sin tarjeta (leído el 01/12/2026)
+
+El usuario acepta una tarjeta solo con un límite que **garantice** no pasar del plan gratuito.
+
+- **R2 no tiene topes duros.** Los límites de gasto de Cloudflare
+  ([Spend Management](https://developers.cloudflare.com/billing/manage/spend-management/)) frenan solo Workers y Durable
+  Objects ("A Workers limit does not include ... R2"); para el resto hay
+  [avisos de presupuesto](https://developers.cloudflare.com/billing/manage/budget-alerts/) por mail que no frenan nada. R2
+  se activa con un *checkout* ([empezar](https://developers.cloudflare.com/r2/get-started/)) que probablemente pida tarjeta;
+  la documentación no lo dice explícito.
+- **Backblaze B2** ([precios](https://www.backblaze.com/cloud-storage/pricing),
+  [operaciones](https://www.backblaze.com/cloud-storage/transaction-pricing),
+  [topes y avisos](https://www.backblaze.com/docs/cloud-storage-data-caps-and-alerts)): 10 GB gratis siempre; las
+  operaciones de clase A (subir, borrar), B (`GetObject`, `HeadObject`) y C (listar) son **gratis sin cupo**; la salida es
+  gratis hasta **3 veces el almacenamiento promedio del mes** (por byte-hora) y después US$ 0,01 por GB; sin mínimos de
+  duración. Topes **diarios en dólares** para almacenamiento y operaciones A, B y C (avisos al 75 % y 100 %, se reinician a
+  las 00:00 GMT), **no para la salida**. Un blog de Backblaze dice que la cuenta no pide tarjeta. Sin verificar: qué pasa al
+  pasarse sin tarjeta, si un tope de US$ 0 vale, los links firmados y una API de uso.
+- **Filebase** ([gratis](https://filebase.com/free/)): 5 GB, salida gratis, sin tarjeta (según su página y terceros).
+- **Storj** es una prueba de 30 días y desde julio de 2026 tiene un mínimo de US$ 50 por mes; **Tebi** (25 GB, 250 GB de
+  tráfico, según un directorio) no se pudo confirmar en su sitio. Descartados por ahora.
+
+Cómo garantizarlo en la app con cualquiera de ellos: el sitio es el único que firma, así que puede contar y frenar; lo que no
+ve (un link reusado mientras no vence) se cubre con vencimientos cortos, la consulta del uso real a la API del proveedor y la
+revocación de la clave (anula todos los links). Detalle en el diseño, §6b.
+
 ## Neon (leído el 01/12/2026)
 
 Fuentes: [precios](https://neon.com/pricing), [planes](https://neon.com/docs/introduction/plans).
