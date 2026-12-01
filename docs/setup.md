@@ -172,8 +172,22 @@ ofrece solo, y **solo toca lo que encuentra**:
   ya lo usás, el atajo queda comentado para que elijas otra tecla. Después de escribir recarga Hyprland y, si aparece un
   error de configuración nuevo, deja todo como estaba y te muestra el bloque para adaptar a mano.
 
-La ventana usa la terminal de `$TERMINAL`, la de `xdg-terminal-exec` o la primera que encuentre (foot, kitty, alacritty,
-ghostty, wezterm, konsole, gnome-terminal), con la clase `cassette-fm.dial` cuando la terminal deja ponerla.
+**El dial de logos.** Si el Python del sistema tiene GTK3, `cassette dial --ventana` abre el mismo dial de logos del
+applet de Cinnamon (la tira estilo GTA 4, con las mismas teclas); con **gtk-layer-shell** va por encima de todo
+(Hyprland, Sway, KDE, niri), y sin él (GNOME) es una ventana sin bordes. `instalar.sh` instala lo que hace falta al
+integrar el escritorio; a mano:
+
+| Distro | Paquetes |
+|---|---|
+| Debian, Ubuntu, Mint | `sudo apt install python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-gtklayershell-0.1` |
+| Arch y derivadas | `sudo pacman -S --needed python-gobject python-cairo gtk3 gtk-layer-shell` |
+| Fedora | `sudo dnf install python3-gobject python3-cairo gtk3 gtk-layer-shell` |
+
+Se usan con el Python del sistema (`/usr/bin/python3`), no con el `.venv` del proyecto.
+
+Sin esos paquetes, el dial se abre en una terminal: la de `$TERMINAL`, la de `xdg-terminal-exec` o la primera que
+encuentre (foot, kitty, alacritty, ghostty, wezterm, konsole, gnome-terminal), con la clase `cassette-fm.dial` cuando la
+terminal deja ponerla.
 
 En **otros compositores** se ata a mano un atajo a `cassette dial --ventana` (con la ruta completa si `~/.local/bin` no
 está en el PATH del compositor). Por ejemplo, en Sway:

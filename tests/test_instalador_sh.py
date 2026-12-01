@@ -272,3 +272,57 @@ def test_instalar_sh_si_falla_la_integracion_sigue_con_el_asistente(tmp_path):
     assert resultado.returncode == 0, resultado.stderr
     assert instalacion.lineas()[-2:] == ["instalar-wayland", "cassette setup"]
     assert "scripts/instalar-wayland.sh" in resultado.stdout
+
+
+# --- los paquetes del dial de logos (GTK3), en Wayland fuera de Cinnamon ---
+
+DIAL_APT = "python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-gtklayershell-0.1"
+DIAL_PACMAN = "python-gobject python-cairo gtk3 gtk-layer-shell"
+WAYLAND = {"XDG_SESSION_TYPE": "wayland", "XDG_CURRENT_DESKTOP": "Hyprland"}
+
+
+def test_paquetes_del_dial(tmp_path):
+    assert _correr(tmp_path, "paquetes_dial_de apt").stdout.split() == DIAL_APT.split()
+    assert _correr(tmp_path, "paquetes_dial_de pacman").stdout.split() == DIAL_PACMAN.split()
+    assert _correr(tmp_path, "paquetes_dial_de otra").stdout == ""
+
+
+def test_instalar_sh_en_wayland_instala_los_paquetes_del_dial(tmp_path):
+    instalacion = Instalacion(tmp_path, instalados=_todos_los_paquetes(), entrada="\n", entorno_extra=WAYLAND)
+    resultado = instalacion.correr()
+    assert resultado.returncode == 0, resultado.stderr
+    lineas = instalacion.lineas()
+    instalar = f"sudo apt install -y {DIAL_APT}"
+    assert instalar in lineas and lineas.index(instalar) < lineas.index("instalar-wayland")
+    assert "dial de logos" in resultado.stdout
+
+
+def test_instalar_sh_con_los_paquetes_del_dial_no_usa_sudo(tmp_path):
+    instalacion = Instalacion(tmp_path, instalados=_todos_los_paquetes() + " " + DIAL_APT, entrada="\n",
+                              entorno_extra=WAYLAND)
+    assert instalacion.correr().returncode == 0
+    assert not any(l.startswith("sudo") for l in instalacion.lineas())
+
+
+def test_instalar_sh_si_fallan_los_paquetes_del_dial_sigue(tmp_path):
+    instalacion = Instalacion(tmp_path, instalados=_todos_los_paquetes(), entrada="\n", entorno_extra=WAYLAND,
+                              sudo_falla=True)
+    resultado = instalacion.correr()
+    assert resultado.returncode == 0, resultado.stderr
+    assert instalacion.lineas()[-2:] == ["instalar-wayland", "cassette setup"]
+    assert "dial de la terminal" in resultado.stdout
+
+
+def test_instalar_sh_sin_integrar_no_instala_los_paquetes_del_dial(tmp_path):
+    instalacion = Instalacion(tmp_path, instalados=_todos_los_paquetes(), entrada="n\n", entorno_extra=WAYLAND)
+    assert instalacion.correr().returncode == 0
+    assert not any(l.startswith("sudo") for l in instalacion.lineas())
+
+
+def test_instalar_sh_en_arch_instala_los_paquetes_del_dial_con_syu(tmp_path):
+    todos = " ".join(subprocess.run(["bash", "-c", f"source {BIBLIOTECA}; paquetes_de pacman"],
+                                    capture_output=True, text=True).stdout.split())
+    instalacion = Instalacion(tmp_path, instalados=todos + " pulseaudio", entrada="\n", entorno_extra=WAYLAND,
+                              distro="arch")
+    assert instalacion.correr().returncode == 0
+    assert f"sudo pacman -Syu --needed --noconfirm {DIAL_PACMAN}" in instalacion.lineas()
