@@ -80,7 +80,8 @@ def presignar(metodo: str, url: str, region: str, clave_id: str, secreto: str, a
 
 
 class S3:
-    """Un bucket S3 en un endpoint. `sesion` es la `aiohttp.ClientSession` del sitio; `reloj` es el de la hora."""
+    """Un bucket S3 en un endpoint. `sesion` es la `aiohttp.ClientSession` del sitio (se puede poner después, ya con el loop andando); `reloj` es
+    el de la hora."""
 
     def __init__(self, endpoint: str, region: str, bucket: str, clave_id: str, secreto: str,
                  sesion: aiohttp.ClientSession | None, reloj: Callable[[], float] = time.time):
@@ -89,7 +90,7 @@ class S3:
         self._bucket = bucket
         self._clave_id = clave_id
         self._secreto = secreto
-        self._sesion = sesion
+        self.sesion = sesion
         self._reloj = reloj
 
     def _url(self, clave: str = "") -> str:
@@ -118,7 +119,7 @@ class S3:
         autorizacion = (f"{_ALGORITMO} Credential={self._clave_id}/{fecha}/{self._region}/s3/aws4_request, "
                         f"SignedHeaders={firmados}, Signature={firma}")
         destino = URL(url + (f"?{canonica}" if canonica else ""), encoded=True)
-        return await self._sesion.request(
+        return await self.sesion.request(
             metodo, destino, headers={"x-amz-content-sha256": _SIN_CUERPO, "x-amz-date": momento,
                                       "Authorization": autorizacion})
 

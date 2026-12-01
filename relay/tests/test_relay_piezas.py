@@ -1,10 +1,13 @@
 import asyncio
 import calendar
+import dataclasses
 
 import pytest
 
-from ayudas_relay import S3Falso
-from cassette_relay.config import Ajustes
+from ayudas_relay import AJUSTES_RAPIDOS, CUENTAS, PIEZAS, RelayEnHilo, S3Falso, bearer, esperar, registrar
+from cassette_relay.almacen import AlmacenMemoria
+from cassette_relay.config import Ajustes, ConfigS3
+from cassette_relay.s3 import S3
 from cassette_relay.piezas import MAX_BYTES, Piezas
 
 A, B, C = ("a" * 32), ("b" * 32), ("c" * 32)
@@ -333,3 +336,310 @@ def test_sucio_dice_si_hay_algo_que_guardar():
         await piezas.reservar(1, A, 2)
         assert piezas.sucio
     correr(escenario)
+
+
+# --- persistencia en el almacén y reconciliación con el bucket ---
+
+class AlmacenContado(AlmacenMemoria):
+    """Cuenta los llamados de las piezas y puede fallar a pedido."""
+
+    def __init__(self):
+        super().__init__()
+        self.llamadas = 0
+        self.fallas = 0
+        self.falla_al_cargar = False
+
+    async def guardar_piezas(self, piezas, borradas):
+        self.llamadas += 1
+        if self.fallas:
+            self.fallas -= 1
+            raise ConnectionError("postgres://usuario:secreta@host/base")
+        await super().guardar_piezas(piezas, borradas)
+
+    async def sumar_uso(self, mes, rubro, n):
+        self.llamadas += 1
+        await super().sumar_uso(mes, rubro, n)
+
+    async def poner_corte_piezas(self, motivo):
+        self.llamadas += 1
+        await super().poner_corte_piezas(motivo)
+
+    async def piezas(self):
+        if self.falla_al_cargar:
+            raise ConnectionError("postgres://usuario:secreta@host/base")
+        return await super().piezas()
+
+
+def con_almacen(escenario, **ajustes):
+    async def principal():
+        piezas, s3, reloj = armar(**ajustes)
+        almacen = AlmacenContado()
+        await almacen.crear_cuenta("ana", "Ana")
+        await almacen.crear_cuenta("beto", "Beto")
+        return await escenario(piezas, s3, reloj, almacen)
+    return asyncio.run(principal())
+
+
+def test_guardar_no_toca_la_base_si_no_cambio_nada():
+    async def escenario(piezas, s3, reloj, almacen):
+        await piezas.guardar(almacen)
+        assert almacen.llamadas == 0
+        await subir(piezas, s3, 1, A, 4)
+        assert piezas.sucio
+        await piezas.guardar(almacen)
+        assert almacen.llamadas > 0 and not piezas.sucio
+        llamadas = almacen.llamadas
+        await piezas.guardar(almacen)
+        assert almacen.llamadas == llamadas
+    con_almacen(escenario)
+
+
+def test_lo_guardado_vuelve_al_cargar():
+    async def escenario(piezas, s3, reloj, almacen):
+        await subir(piezas, s3, 1, A, 4)
+        await subir(piezas, s3, 2, B, 3)
+        assert (await piezas.reservar(1, C, 2))["estado"] == "subila"          # las reservas no se guardan
+        piezas.bajada(2, 1, A)
+        piezas.cortar("a mano")
+        await piezas.guardar(almacen)
+        assert [(p.cuenta_id, p.id) for p in await almacen.piezas()] == [(1, A), (2, B)]
+        otra = Piezas(s3, piezas._ajustes, reloj=reloj)
+        await otra.cargar(almacen)
+        assert otra.consultar(1, [A, B, C]) == {A: "lista", B: "falta", C: "falta"}
+        assert otra.consultar(2, [B]) == {B: "lista"} and otra.usado() == 7
+        assert otra.uso_del_mes() == {**piezas.uso_del_mes(), "almacenamiento": 7}      # sin la reserva
+        assert otra.cortado() and otra.motivo_del_corte() == "a mano"
+        assert not otra.sucio
+        await otra.guardar(almacen)                           # lo recién cargado no se vuelve a sumar
+        assert (await almacen.uso("2026-12")) == {k: v for k, v in piezas.uso_del_mes().items()
+                                                  if k != "almacenamiento" and v}
+    con_almacen(escenario)
+
+
+def test_guardar_manda_solo_lo_que_cambio_desde_el_ultimo_guardado():
+    async def escenario(piezas, s3, reloj, almacen):
+        await subir(piezas, s3, 1, A, 2)
+        await piezas.guardar(almacen)
+        reloj.t += 1000
+        piezas.bajada(2, 1, A)
+        await piezas.guardar(almacen)
+        assert (await almacen.piezas())[0].uso == reloj.t
+        reloj.t += 2000
+        await piezas.reservar(1, B, 2)                         # una reserva sola suma clase A, pero no toca las piezas
+        await piezas.guardar(almacen)
+        assert await almacen.uso("2026-12") == {"clase_a": 2, "clase_b": 2, "salida": 2}
+        piezas.reanudar()
+        await piezas.guardar(almacen)
+        assert await almacen.corte_piezas() is None
+    con_almacen(escenario)
+
+
+def test_pieza_borrada_se_borra_de_la_base():
+    async def escenario(piezas, s3, reloj, almacen):
+        await subir(piezas, s3, 1, A, 8)
+        await piezas.guardar(almacen)
+        reloj.t += 5000
+        assert (await piezas.reservar(1, B, 8))["estado"] == "subila"           # A se borró para hacer lugar
+        await piezas.guardar(almacen)
+        assert await almacen.piezas() == []
+    con_almacen(escenario)
+
+
+def test_si_la_base_falla_al_guardar_se_reintenta_con_todo():
+    async def escenario(piezas, s3, reloj, almacen):
+        await subir(piezas, s3, 1, A, 4)
+        piezas.bajada(2, 1, A)
+        almacen.fallas = 1
+        await piezas.guardar(almacen)                          # no lanza
+        assert piezas.sucio and await almacen.piezas() == []
+        await piezas.guardar(almacen)
+        assert not piezas.sucio and len(await almacen.piezas()) == 1
+        assert (await almacen.uso("2026-12"))["clase_b"] == 2                  # ni de más ni de menos
+    con_almacen(escenario)
+
+
+def test_si_la_base_falla_al_cargar_arranca_vacio_y_reconcilia(caplog):
+    async def escenario(piezas, s3, reloj, almacen):
+        s3.objetos[clave(1, A)] = 4                            # lo que el bucket tiene de antes
+        almacen.falla_al_cargar = True
+        await piezas.cargar(almacen)                           # no lanza
+        assert piezas.usado() == 0 and piezas.consultar(1, [A]) == {A: "falta"}
+        await piezas.reconciliar()
+        assert s3.objetos == {} and s3.borradas == [clave(1, A)]               # el bucket queda como el índice
+        assert "secreta" not in caplog.text
+    con_almacen(escenario)
+
+
+def test_reconciliar_borra_huerfanos_y_olvida_perdidos():
+    async def escenario(piezas, s3, reloj, almacen):
+        await subir(piezas, s3, 1, A, 4)                       # en el índice y en el bucket
+        await subir(piezas, s3, 1, B, 3)                       # en el índice, pero se perdió del bucket
+        del s3.objetos[clave(1, B)]
+        s3.objetos[clave(2, C)] = 5                            # en el bucket, no en el índice
+        s3.objetos["temas/raro"] = 1                           # ni siquiera tiene la forma
+        s3.objetos["otra/cosa"] = 1                            # fuera de temas/: no se toca
+        await piezas.guardar(almacen)
+        await piezas.reconciliar()
+        assert sorted(s3.borradas) == ["temas/2/" + C + ".opus", "temas/raro"]
+        assert s3.objetos == {clave(1, A): 4, "otra/cosa": 1}
+        assert piezas.consultar(1, [A, B]) == {A: "lista", B: "falta"}
+        assert piezas.usado() == 4
+        await piezas.guardar(almacen)
+        assert [p.id for p in await almacen.piezas()] == [A]
+    con_almacen(escenario, piezas_max_bytes=100)
+
+
+def test_reconciliar_respeta_las_reservas_y_cuenta_las_paginas():
+    async def escenario(piezas, s3, reloj, almacen):
+        assert (await piezas.reservar(1, A, 4))["estado"] == "subila"
+        s3.subir(clave(1, A))                                  # subió, todavía no avisó
+        s3.objetos.update({clave(2, f"{i:032x}"): 1 for i in range(2500)})
+        antes = piezas.uso_del_mes()["clase_a"]
+        await piezas.reconciliar()
+        assert clave(1, A) in s3.objetos and piezas.consultar(1, [A]) == {A: "reservada"}
+        assert piezas.uso_del_mes()["clase_a"] - antes == 3    # 2501 objetos: 3 páginas de a mil
+        assert len(s3.borradas) == 2500
+    con_almacen(escenario, piezas_max_bytes=100)
+
+
+def test_reconciliar_ajusta_el_tamano_al_del_bucket():
+    async def escenario(piezas, s3, reloj, almacen):
+        await subir(piezas, s3, 1, A, 4)
+        s3.objetos[clave(1, A)] = 6
+        await piezas.reconciliar()
+        assert piezas.usado() == 6
+    con_almacen(escenario)
+
+
+def test_el_guardado_periodico_se_puede_cancelar():
+    async def escenario(piezas, s3, reloj, almacen):
+        piezas._ajustes = dataclasses.replace(piezas._ajustes, piezas_guardar_cada=0.02)
+        tarea = asyncio.create_task(piezas.guardar_periodico(almacen))
+        await subir(piezas, s3, 1, A, 4)
+        for _ in range(100):
+            if await almacen.piezas():
+                break
+            await asyncio.sleep(0.02)
+        assert len(await almacen.piezas()) == 1
+        tarea.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await tarea
+    con_almacen(escenario)
+
+
+def test_cancelar_a_mitad_de_un_guardado_no_pierde_lo_pendiente():
+    async def escenario(piezas, s3, reloj, almacen):
+        await subir(piezas, s3, 1, A, 4)
+        lento = asyncio.Event()
+
+        async def guardar_lento(piezas_, borradas):
+            lento.set()
+            await asyncio.sleep(10)
+        almacen.guardar_piezas = guardar_lento
+        tarea = asyncio.create_task(piezas.guardar(almacen))
+        await lento.wait()
+        tarea.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await tarea
+        assert piezas.sucio
+        del almacen.guardar_piezas
+        await piezas.guardar(almacen)
+        assert len(await almacen.piezas()) == 1
+    con_almacen(escenario)
+
+
+# --- el sitio: Piezas existe solo con almacenamiento, y se guarda y se limpia con la app ---
+
+def _subir_en_el_sitio(r, cuenta_id, id, tamano):
+    async def hacer():
+        piezas = r.app[PIEZAS]
+        assert (await piezas.reservar(cuenta_id, id, tamano))["estado"] == "subila"
+        r.s3.subir(clave(cuenta_id, id))
+        assert await piezas.subida(cuenta_id, id)
+    r.en_loop(hacer)
+
+
+def _cuenta_id(r, usuario):
+    return r.en_loop(lambda: r.app[CUENTAS].por_usuario(usuario).id)
+
+
+def test_sin_almacenamiento_el_sitio_no_tiene_piezas():
+    r = RelayEnHilo(**AJUSTES_RAPIDOS)
+    try:
+        assert PIEZAS not in r.app
+    finally:
+        r.cerrar()
+
+
+def test_con_almacenamiento_el_sitio_tiene_piezas_y_cierra_su_sesion():
+    config = ConfigS3("http://127.0.0.1:9", "auto", "cubo", "id", "secreto")
+    r = RelayEnHilo(**AJUSTES_RAPIDOS, s3_config=config)
+    try:
+        s3 = r.app[PIEZAS]._s3                                  # el S3 de verdad, con su sesión HTTP
+        assert isinstance(s3, S3) and not s3.sesion.closed
+    finally:
+        r.cerrar()
+    assert s3.sesion.closed
+
+
+def test_el_sitio_guarda_el_indice_cada_tanda_y_al_apagar():
+    s3 = S3Falso()
+    r = RelayEnHilo(**AJUSTES_RAPIDOS, s3=s3, piezas_guardar_cada=0.05)
+    try:
+        registrar(r, "ana")
+        ana = _cuenta_id(r, "ana")
+        _subir_en_el_sitio(r, ana, A, 4)
+        assert esperar(lambda: [p.id for p in r.en_loop(r.almacen.piezas)] == [A])        # la tarea periódica
+    finally:
+        r.cerrar()
+
+    r2 = RelayEnHilo(**AJUSTES_RAPIDOS, s3=s3, almacen=r.almacen, piezas_guardar_cada=1000)   # un reinicio
+    try:
+        assert r2.en_loop(lambda: r2.app[PIEZAS].consultar(ana, [A])) == {A: "lista"}
+        _subir_en_el_sitio(r2, ana, B, 3)                       # con la tanda de 1000 s, esto solo lo guarda el apagado
+    finally:
+        r2.cerrar()
+    assert sorted(p.id for p in asyncio.run(r.almacen.piezas())) == [A, B]
+
+
+def test_el_sitio_reconcilia_con_el_bucket_al_arrancar():
+    s3 = S3Falso()
+    s3.objetos[clave(7, C)] = 9                                  # un huérfano de antes
+    r = RelayEnHilo(**AJUSTES_RAPIDOS, s3=s3)
+    try:
+        assert esperar(lambda: s3.objetos == {})
+    finally:
+        r.cerrar()
+
+
+def test_si_el_bucket_no_contesta_al_arrancar_el_sitio_arranca_igual(caplog):
+    s3 = S3Falso()
+
+    async def listar(prefijo):
+        raise ConnectionError("https://clave:secreta@s3.falso")
+    s3.listar = listar
+    r = RelayEnHilo(**AJUSTES_RAPIDOS, s3=s3)
+    try:
+        assert r.pedir("GET", "/salud")[0] == 200
+        assert esperar(lambda: "no se pudo reconciliar" in caplog.text)
+    finally:
+        r.cerrar()
+    assert "secreta" not in caplog.text
+
+
+def test_borrar_cuenta_desde_la_api_borra_sus_piezas():
+    s3 = S3Falso()
+    r = RelayEnHilo(**AJUSTES_RAPIDOS, s3=s3)
+    try:
+        token = registrar(r, "ana")
+        registrar(r, "beto")
+        ana, beto = _cuenta_id(r, "ana"), _cuenta_id(r, "beto")
+        _subir_en_el_sitio(r, ana, A, 4)
+        _subir_en_el_sitio(r, beto, A, 4)
+        status, _, _ = r.pedir("DELETE", "/casa/cuenta", headers=bearer(token))
+        assert status == 204
+        assert s3.borradas == [clave(ana, A)] and clave(beto, A) in s3.objetos
+        assert r.en_loop(lambda: r.app[PIEZAS].consultar(ana, [A])) == {A: "falta"}
+        assert r.en_loop(lambda: r.app[PIEZAS].consultar(beto, [A])) == {A: "lista"}
+    finally:
+        r.cerrar()

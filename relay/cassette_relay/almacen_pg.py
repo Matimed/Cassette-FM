@@ -5,6 +5,7 @@ import secrets
 import asyncpg
 
 from cassette_relay.almacen import Cuenta, EmisoraGuardada, Pc
+from cassette_relay.piezas import Pieza
 
 # se crean con IF NOT EXISTS: conectar a una base que ya tiene datos no los toca
 _ESQUEMA = """
@@ -52,9 +53,25 @@ CREATE TABLE IF NOT EXISTS trafico (
     mes text PRIMARY KEY,
     bytes bigint NOT NULL
 );
+CREATE TABLE IF NOT EXISTS piezas (
+    cuenta_id bigint NOT NULL REFERENCES cuentas ON DELETE CASCADE,
+    id text NOT NULL,
+    tamano bigint NOT NULL,
+    estado text NOT NULL,
+    subida double precision NOT NULL,
+    uso double precision NOT NULL,
+    PRIMARY KEY (cuenta_id, id)
+);
+CREATE TABLE IF NOT EXISTS uso_piezas (
+    mes text NOT NULL,
+    rubro text NOT NULL,
+    valor bigint NOT NULL,
+    PRIMARY KEY (mes, rubro)
+);
 """
 
 _CLAVE_LLAVE = "llave_sesiones"
+_CLAVE_CORTE_PIEZAS = "corte_piezas"
 _BLOQUEO_ESQUEMA = 7_300_001     # número arbitrario: serializa la creación de tablas entre procesos
 
 
@@ -183,6 +200,42 @@ class AlmacenPostgres:
 
     async def trafico(self, mes: str) -> int:
         return await self._pool.fetchval("SELECT bytes FROM trafico WHERE mes = $1", mes) or 0
+
+    async def guardar_piezas(self, piezas: list[Pieza], borradas: list[tuple[int, str]]) -> None:
+        if not piezas and not borradas:
+            return
+        async with self._pool.acquire() as conexion, conexion.transaction():
+            await conexion.executemany(
+                "INSERT INTO piezas (cuenta_id, id, tamano, estado, subida, uso) VALUES ($1, $2, $3, $4, $5, $6) "
+                "ON CONFLICT (cuenta_id, id) DO UPDATE SET tamano = $3, estado = $4, subida = $5, uso = $6",
+                [(p.cuenta_id, p.id, p.tamano, p.estado, p.subida, p.uso) for p in piezas])
+            await conexion.executemany("DELETE FROM piezas WHERE cuenta_id = $1 AND id = $2", list(borradas))
+
+    async def piezas(self) -> list[Pieza]:
+        filas = await self._pool.fetch(
+            "SELECT cuenta_id, id, tamano, estado, subida, uso FROM piezas ORDER BY cuenta_id, id")
+        return [Pieza(f["cuenta_id"], f["id"], f["tamano"], f["estado"], f["subida"], f["uso"], None) for f in filas]
+
+    async def sumar_uso(self, mes: str, rubro: str, n: int) -> None:
+        await self._pool.execute(
+            "INSERT INTO uso_piezas (mes, rubro, valor) VALUES ($1, $2, $3) "
+            "ON CONFLICT (mes, rubro) DO UPDATE SET valor = uso_piezas.valor + EXCLUDED.valor", mes, rubro, n)
+
+    async def uso(self, mes: str) -> dict[str, int]:
+        filas = await self._pool.fetch("SELECT rubro, valor FROM uso_piezas WHERE mes = $1", mes)
+        return {f["rubro"]: f["valor"] for f in filas}
+
+    async def corte_piezas(self) -> str | None:
+        valor = await self._pool.fetchval("SELECT valor FROM ajustes WHERE clave = $1", _CLAVE_CORTE_PIEZAS)
+        return None if valor is None else bytes(valor).decode("utf-8")
+
+    async def poner_corte_piezas(self, motivo: str | None) -> None:
+        if motivo is None:
+            await self._pool.execute("DELETE FROM ajustes WHERE clave = $1", _CLAVE_CORTE_PIEZAS)
+            return
+        await self._pool.execute(
+            "INSERT INTO ajustes (clave, valor) VALUES ($1, $2) ON CONFLICT (clave) DO UPDATE SET valor = $2",
+            _CLAVE_CORTE_PIEZAS, motivo.encode("utf-8"))
 
     async def cerrar(self) -> None:
         await self._pool.close()

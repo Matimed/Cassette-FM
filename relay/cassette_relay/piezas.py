@@ -22,8 +22,12 @@ import time
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from .config import Ajustes
+
+if TYPE_CHECKING:
+    from .almacen import Almacen
 
 _log = logging.getLogger("cassette_relay.piezas")
 
@@ -36,6 +40,15 @@ RUBROS = ("clase_a", "clase_b", "salida")
 
 def clave_de(cuenta_id: int, id: str) -> str:
     return f"temas/{cuenta_id}/{id}.opus"
+
+
+def _de_clave(clave: str) -> tuple[int, str] | None:
+    """`(cuenta_id, id)` de la clave de un objeto, o None si no tiene la forma de una pieza."""
+    partes = clave.split("/")
+    if len(partes) != 3 or partes[0] != "temas" or not partes[1].isdecimal() or not partes[2].endswith(".opus"):
+        return None
+    cuenta_id, id = int(partes[1]), partes[2][:-len(".opus")]
+    return (cuenta_id, id) if clave_de(cuenta_id, id) == clave else None
 
 
 @dataclass
@@ -283,3 +296,110 @@ class Piezas:
                 await self._s3.borrar(clave_de(p.cuenta_id, p.id))
             except Exception as e:
                 _log.warning("no se pudo borrar una pieza de una cuenta borrada (%s)", type(e).__name__)
+
+    # --- el almacén (Neon) y el bucket ---
+
+    async def cargar(self, almacen: "Almacen") -> None:
+        """Trae de la base el índice, los contadores del mes y el corte. Si la base no contesta, arranca vacío (no
+        lanza): la reconciliación con el bucket, que manda, deja todo en orden."""
+        mes = self._mes()
+        try:
+            guardadas = await almacen.piezas()
+            uso = await almacen.uso(mes)
+            corte = await almacen.corte_piezas()
+        except Exception as e:
+            _log.warning("no se pudo leer el índice de piezas (%s): se arranca vacío", type(e).__name__)
+            return
+        self._piezas.clear()
+        self._bytes = 0
+        for p in guardadas:
+            if p.estado == "lista":
+                self._piezas[(p.cuenta_id, p.id)] = p
+                self._bytes += p.tamano
+        por_rubro = self._uso.setdefault(mes, {})
+        for rubro, valor in uso.items():
+            por_rubro[rubro] = max(por_rubro.get(rubro, 0), valor)
+        self._corte = corte
+        self._cambiadas.clear()
+        self._borradas.clear()
+        self._corte_cambiado = False
+
+    async def reconciliar(self) -> None:
+        """Deja el índice y el bucket iguales, y manda el bucket: se borra de él lo que no está en el índice como lista
+        (huérfanos de una caída antes de guardar, o de una base que no cargó) y se saca del índice lo que ya no está en el
+        bucket. Lo reservado no se toca, ni lo que se subió mientras se listaba. Una falla del almacenamiento lanza."""
+        async with self._lock:
+            inicio = self._reloj()
+            objetos = await self._s3.listar("temas/")
+            self._sumar("clase_a", max(1, -(-len(objetos) // 1000)))        # una página cada mil objetos
+            en_bucket: dict[tuple[int, str], int] = {}
+            for clave, tamano in objetos:
+                dueno = _de_clave(clave)
+                if dueno in self._piezas:
+                    en_bucket[dueno] = tamano
+                else:
+                    try:
+                        await self._s3.borrar(clave)
+                    except Exception as e:
+                        _log.warning("no se pudo borrar un huérfano del almacenamiento (%s)", type(e).__name__)
+            for clave, p in list(self._piezas.items()):
+                if p.estado != "lista":
+                    continue
+                if clave not in en_bucket:
+                    if p.subida <= inicio:
+                        self._quitar(p)                 # se perdió del bucket (la regla de 7 días, o a mano)
+                elif en_bucket[clave] != p.tamano:
+                    self._bytes += en_bucket[clave] - p.tamano
+                    p.tamano = en_bucket[clave]
+                    self._cambiadas.add(clave)
+
+    async def guardar(self, almacen: "Almacen") -> None:
+        """Manda a la base lo que cambió desde el último guardado, y nada si no cambió nada. Si falla (o si la tarea
+        se cancela a la mitad), lo pendiente queda para el próximo."""
+        if not self.sucio:
+            return
+        cambiadas, borradas = set(self._cambiadas), set(self._borradas)
+        deltas = {mes: dict(por_rubro) for mes, por_rubro in self._deltas.items()}
+        corte, corte_cambiado = self._corte, self._corte_cambiado
+        self._cambiadas.clear()
+        self._borradas.clear()
+        self._corte_cambiado = False
+        for por_rubro in self._deltas.values():
+            for rubro in por_rubro:
+                por_rubro[rubro] = 0
+        pendientes = {"piezas": True, "uso": dict(deltas), "corte": corte_cambiado}
+        try:
+            lista = [dataclasses.replace(self._piezas[k]) for k in sorted(cambiadas)
+                     if k in self._piezas and self._piezas[k].estado == "lista"]
+            await almacen.guardar_piezas(lista, sorted(borradas))
+            pendientes["piezas"] = False
+            for mes, por_rubro in deltas.items():
+                for rubro, n in por_rubro.items():
+                    if n:
+                        await almacen.sumar_uso(mes, rubro, n)
+                        por_rubro[rubro] = 0
+            pendientes["uso"] = {}
+            if corte_cambiado:
+                await almacen.poner_corte_piezas(corte)
+                pendientes["corte"] = False
+        except BaseException as e:
+            if pendientes["piezas"]:
+                self._cambiadas |= {k for k in cambiadas if k in self._piezas}
+                self._borradas |= {k for k in borradas if k not in self._piezas}
+            for mes, por_rubro in deltas.items():
+                for rubro, n in por_rubro.items():
+                    if n:
+                        actual = self._deltas.setdefault(mes, {})
+                        actual[rubro] = actual.get(rubro, 0) + n
+            if pendientes["corte"]:
+                self._corte_cambiado = True
+            if isinstance(e, Exception):
+                _log.warning("no se pudo guardar el índice de piezas (%s); se reintenta", type(e).__name__)
+                return
+            raise
+
+    async def guardar_periodico(self, almacen: "Almacen") -> None:
+        """Guarda cada `piezas_guardar_cada` s, para siempre (hasta que se la cancele)."""
+        while True:
+            await asyncio.sleep(self._ajustes.piezas_guardar_cada)
+            await self.guardar(almacen)

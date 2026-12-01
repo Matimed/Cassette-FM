@@ -9,8 +9,9 @@ import pytest
 
 from cassette_relay.almacen import AlmacenMemoria
 from cassette_relay.almacen_pg import AlmacenPostgres
+from cassette_relay.piezas import Pieza
 
-TABLAS = ["trafico", "ajustes", "versiones_cadena", "emisoras", "links", "pcs", "cuentas"]
+TABLAS = ["uso_piezas", "piezas", "trafico", "ajustes", "versiones_cadena", "emisoras", "links", "pcs", "cuentas"]
 
 
 async def _vaciar_postgres(dsn):
@@ -273,3 +274,83 @@ def test_las_emisoras_vuelven_en_el_orden_de_la_cadena(almacen):
         await a.reemplazar_cadena(ana.id, "v2", [{"nombre": n, "catalogo": {}} for n in ("B", "C")])
         assert [e.nombre for e in await a.emisoras() if e.cuenta_id == ana.id] == ["B", "C"]
     almacen(escenario)
+
+
+# --- piezas, uso del almacenamiento y corte ---
+
+def test_piezas_se_guardan_se_pisan_y_se_borran(almacen):
+    async def escenario(a):
+        ana = await a.crear_cuenta("ana", "Ana")
+        beto = await a.crear_cuenta("beto", "Beto")
+        assert await a.piezas() == []
+        p1 = Pieza(ana.id, "a" * 32, 1000, "lista", 10.5, 20.5, None)
+        p2 = Pieza(ana.id, "b" * 32, 2000, "lista", 11.5, 21.5, None)
+        p3 = Pieza(beto.id, "a" * 32, 3000, "lista", 12.5, 22.5, None)
+        await a.guardar_piezas([p3, p2, p1], [])
+        assert await a.piezas() == [p1, p2, p3]                                 # por cuenta e id
+        p1b = dataclasses.replace(p1, uso=99.5)
+        await a.guardar_piezas([p1b], [(ana.id, "b" * 32), (ana.id, "no-existe"), (9999, "x")])
+        assert await a.piezas() == [p1b, p3]
+        await a.guardar_piezas([], [])                                           # nada: no rompe
+        assert await a.piezas() == [p1b, p3]
+    almacen(escenario)
+
+
+def test_piezas_se_van_con_la_cuenta(almacen):
+    async def escenario(a):
+        ana = await a.crear_cuenta("ana", "Ana")
+        beto = await a.crear_cuenta("beto", "Beto")
+        await a.guardar_piezas([Pieza(ana.id, "a" * 32, 1, "lista", 1.0, 1.0, None),
+                                Pieza(beto.id, "a" * 32, 1, "lista", 1.0, 1.0, None)], [])
+        await a.borrar_cuenta(ana.id)
+        assert [p.cuenta_id for p in await a.piezas()] == [beto.id]
+    almacen(escenario)
+
+
+def test_uso_de_piezas_suma_por_mes_y_rubro(almacen):
+    async def escenario(a):
+        assert await a.uso("2026-12") == {}
+        await a.sumar_uso("2026-12", "clase_b", 5)
+        await a.sumar_uso("2026-12", "clase_b", 7)
+        await a.sumar_uso("2026-12", "salida", 1_000_000_000_000)                 # no entra en 32 bits
+        await a.sumar_uso("2027-01", "clase_b", 1)
+        assert await a.uso("2026-12") == {"clase_b": 12, "salida": 1_000_000_000_000}
+        assert await a.uso("2027-01") == {"clase_b": 1}
+    almacen(escenario)
+
+
+def test_corte_de_piezas(almacen):
+    async def escenario(a):
+        assert await a.corte_piezas() is None
+        await a.poner_corte_piezas("el uso real pasó el 90 % (ñandú)")
+        assert await a.corte_piezas() == "el uso real pasó el 90 % (ñandú)"
+        await a.poner_corte_piezas("otro")
+        assert await a.corte_piezas() == "otro"
+        await a.poner_corte_piezas(None)
+        assert await a.corte_piezas() is None
+        await a.poner_corte_piezas(None)                                           # levantar un corte que no hay
+    almacen(escenario)
+
+
+def test_piezas_sobreviven_a_reconectar():
+    dsn = os.environ.get("CASSETTE_TEST_PG")
+    if not dsn:
+        pytest.skip("sin CASSETTE_TEST_PG: correr scripts/postgres-de-prueba.sh")
+
+    async def principal():
+        await _vaciar_postgres(dsn)
+        a = await AlmacenPostgres.conectar(dsn)
+        try:
+            ana = await a.crear_cuenta("ana", "Ana")
+            await a.guardar_piezas([Pieza(ana.id, "a" * 32, 5, "lista", 1.5, 2.5, None)], [])
+            await a.sumar_uso("2026-12", "clase_a", 3)
+            await a.poner_corte_piezas("corte")
+        finally:
+            await a.cerrar()
+        b = await AlmacenPostgres.conectar(dsn)
+        try:
+            assert await b.piezas() == [Pieza(ana.id, "a" * 32, 5, "lista", 1.5, 2.5, None)]
+            assert await b.uso("2026-12") == {"clase_a": 3} and await b.corte_piezas() == "corte"
+        finally:
+            await b.cerrar()
+    asyncio.run(principal())

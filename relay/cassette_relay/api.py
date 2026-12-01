@@ -18,6 +18,7 @@ from .almacen import Cuenta, Pc
 from .cadenas import Cadenas
 from .config import CALIDADES, Ajustes
 from .cuentas import DURACION_SESION, Cuentas, ErrorCuenta
+from .piezas import Piezas
 from .presencia import directorio, escuchando
 from .receptores import Receptor, Receptores
 from .trafico import Trafico
@@ -132,12 +133,13 @@ def _pc_json(pc: Pc) -> dict:
 
 class Api:
     def __init__(self, ajustes: Ajustes, cuentas: Cuentas, cadenas: Cadenas, receptores: Receptores,
-                 trafico: Trafico):
+                 trafico: Trafico, piezas: Piezas | None = None):
         self._a = ajustes
         self._cuentas = cuentas
         self._cadenas = cadenas
         self._receptores = receptores
         self._trafico = trafico
+        self._piezas = piezas
 
     def rutas(self, app: web.Application) -> None:
         app.middlewares.append(self._middleware)
@@ -268,6 +270,8 @@ class Api:
         cuenta = self._cuentas.cuenta(cuenta_id)
         await self._cuentas.borrar(cuenta_id)
         self._cadenas.olvidar(cuenta_id, cuenta.usuario if cuenta is not None else None)
+        if self._piezas is not None:
+            await self._piezas.borrar_cuenta(cuenta_id)
         _log.info("se borró la cuenta %d", cuenta_id)
 
     # --- entrar a la web ---

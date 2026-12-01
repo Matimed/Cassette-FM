@@ -1,4 +1,4 @@
-"""Almacén del sitio central: cuentas, PCs, links, cadenas publicadas y tráfico.
+"""Almacén del sitio central: cuentas, PCs, links, cadenas publicadas, tráfico y el índice de piezas.
 
 `Almacen` es la interfaz; `AlmacenMemoria` la cumple con dicts (tests y sitio sin base). La versión con
 Postgres (`almacen_pg.py`) pasa los mismos tests de contrato.
@@ -11,6 +11,8 @@ import dataclasses
 import secrets
 from dataclasses import dataclass
 from typing import Protocol
+
+from .piezas import Pieza
 
 
 @dataclass(frozen=True)
@@ -91,6 +93,25 @@ class Almacen(Protocol):
 
     async def trafico(self, mes: str) -> int: ...
 
+    async def guardar_piezas(self, piezas: list[Pieza], borradas: list[tuple[int, str]]) -> None:
+        """Guarda (o pisa) esas piezas listas y borra las `borradas` (cuenta_id, id); una que no existe no hace nada.
+        Las reservas no se guardan."""
+
+    async def piezas(self) -> list[Pieza]:
+        """Todas las piezas guardadas, por cuenta e id."""
+
+    async def sumar_uso(self, mes: str, rubro: str, n: int) -> None:
+        """Suma `n` al contador `rubro` (`clase_a`, `clase_b`, `salida`) del mes."""
+
+    async def uso(self, mes: str) -> dict[str, int]:
+        """Los contadores del mes (los rubros que nunca se sumaron no están)."""
+
+    async def corte_piezas(self) -> str | None:
+        """El motivo del corte de las piezas, o None si no hay."""
+
+    async def poner_corte_piezas(self, motivo: str | None) -> None:
+        """Guarda el motivo del corte; None lo levanta."""
+
     async def cerrar(self) -> None: ...
 
 
@@ -109,6 +130,9 @@ class AlmacenMemoria:
         self._emisoras: dict[int, dict[str, EmisoraGuardada]] = {}      # cuenta -> nombre -> emisora
         self._llave: bytes | None = None
         self._trafico: dict[str, int] = {}
+        self._piezas: dict[tuple[int, str], Pieza] = {}
+        self._uso: dict[str, dict[str, int]] = {}
+        self._corte_piezas: str | None = None
         self._ultimo_id = 0
 
     def _nuevo_id(self) -> int:
@@ -131,6 +155,7 @@ class AlmacenMemoria:
         self._links = {k: v for k, v in self._links.items() if v[0] != cuenta_id}
         self._cadenas.pop(cuenta_id, None)
         self._emisoras.pop(cuenta_id, None)
+        self._piezas = {k: p for k, p in self._piezas.items() if k[0] != cuenta_id}
 
     async def cerrar_sesiones(self, cuenta_id: int, desde: int) -> None:
         if cuenta_id in self._cuentas:
@@ -209,6 +234,28 @@ class AlmacenMemoria:
 
     async def trafico(self, mes: str) -> int:
         return self._trafico.get(mes, 0)
+
+    async def guardar_piezas(self, piezas: list[Pieza], borradas: list[tuple[int, str]]) -> None:
+        for p in piezas:
+            self._piezas[(p.cuenta_id, p.id)] = dataclasses.replace(p)
+        for clave in borradas:
+            self._piezas.pop(clave, None)
+
+    async def piezas(self) -> list[Pieza]:
+        return [dataclasses.replace(self._piezas[k]) for k in sorted(self._piezas)]
+
+    async def sumar_uso(self, mes: str, rubro: str, n: int) -> None:
+        por_rubro = self._uso.setdefault(mes, {})
+        por_rubro[rubro] = por_rubro.get(rubro, 0) + n
+
+    async def uso(self, mes: str) -> dict[str, int]:
+        return dict(self._uso.get(mes, {}))
+
+    async def corte_piezas(self) -> str | None:
+        return self._corte_piezas
+
+    async def poner_corte_piezas(self, motivo: str | None) -> None:
+        self._corte_piezas = motivo
 
     async def cerrar(self) -> None:
         pass

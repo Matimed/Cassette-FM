@@ -1,7 +1,11 @@
 """La aplicación aiohttp del sitio central: rutas de las PCs (`/casa/…`), de la web (`/api/…`, `/entrar/…`), de la
 administración (`/admin/…`), la página y `/salud`."""
+import asyncio
+import contextlib
+import logging
 from pathlib import Path
 
+import aiohttp
 from aiohttp import web
 
 from .almacen import Almacen
@@ -9,8 +13,12 @@ from .api import Api
 from .cadenas import Cadenas
 from .config import Ajustes
 from .cuentas import Cuentas, usuario_valido
+from .piezas import Piezas
 from .receptores import MAX_LOGO, Receptores
+from .s3 import S3
 from .trafico import Trafico
+
+_log = logging.getLogger("cassette_relay.app")
 
 AJUSTES = web.AppKey("ajustes", Ajustes)
 ALMACEN = web.AppKey("almacen", object)
@@ -18,6 +26,7 @@ CUENTAS = web.AppKey("cuentas", Cuentas)
 CADENAS = web.AppKey("cadenas", Cadenas)
 RECEPTORES = web.AppKey("receptores", Receptores)
 TRAFICO = web.AppKey("trafico", Trafico)
+PIEZAS = web.AppKey("piezas", Piezas)       # solo existe si el sitio tiene almacenamiento S3 (`ajustes.s3`)
 
 WEB_POR_DEFECTO = Path(__file__).resolve().parent.parent / "web"
 
@@ -26,7 +35,8 @@ async def _salud(request: web.Request) -> web.Response:
     return web.Response(text="ok")
 
 
-def crear_app(ajustes: Ajustes, almacen: Almacen, web_dir: Path | None = None) -> web.Application:
+def crear_app(ajustes: Ajustes, almacen: Almacen, web_dir: Path | None = None, s3=None) -> web.Application:
+    """`s3` reemplaza al almacenamiento de `ajustes.s3` (los tests le pasan uno falso); sin `ajustes.s3`, no hay piezas."""
     app = web.Application(client_max_size=MAX_LOGO + 64 * 1024)
     cuentas = Cuentas(almacen, ajustes)
     cadenas = Cadenas(almacen, lambda cuenta_id: cuentas.cuenta(cuenta_id) is not None)
@@ -39,10 +49,32 @@ def crear_app(ajustes: Ajustes, almacen: Almacen, web_dir: Path | None = None) -
     app[RECEPTORES] = receptores
     app[TRAFICO] = trafico
 
+    piezas = None
+    s3_propio = None                    # el que arma el sitio: su sesión HTTP se abre al arrancar y se cierra al terminar
+    if ajustes.s3 is not None:
+        if s3 is None:
+            c = ajustes.s3
+            s3 = s3_propio = S3(c.endpoint, c.region, c.bucket, c.clave_id, c.secreto, sesion=None)
+        piezas = Piezas(s3, ajustes)
+        app[PIEZAS] = piezas
+    tareas: list[asyncio.Task] = []     # referencias fuertes: el loop solo guarda referencias débiles
+
+    async def reconciliar() -> None:
+        try:
+            await piezas.reconciliar()
+        except Exception as e:          # el bucket no contesta: se sigue, y se reintenta al próximo arranque
+            _log.warning("no se pudo reconciliar el índice de piezas con el almacenamiento (%s)", type(e).__name__)
+
     async def al_arrancar(app: web.Application) -> None:
         await cuentas.cargar()
         await cadenas.cargar()
         await trafico.cargar()          # si la base no contesta, arranca contando desde 0 (no lanza)
+        if piezas is not None:
+            if s3_propio is not None:
+                s3_propio.sesion = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30))
+            await piezas.cargar(almacen)        # tampoco lanza: si la base no contesta, arranca vacío
+            tareas.append(asyncio.create_task(reconciliar(), name="piezas-reconciliar"))
+            tareas.append(asyncio.create_task(piezas.guardar_periodico(almacen), name="piezas-guardar"))
     app.on_startup.append(al_arrancar)
 
     async def al_responder(request: web.Request, respuesta: web.StreamResponse) -> None:
@@ -55,15 +87,26 @@ def crear_app(ajustes: Ajustes, almacen: Almacen, web_dir: Path | None = None) -
 
     async def al_terminar(app: web.Application) -> None:
         # en on_cleanup, cuando ya no queda ningún pedido en curso que pueda sumar tráfico o usar la base
-        await trafico.guardar()
-        await almacen.cerrar()
+        for tarea in tareas:
+            tarea.cancel()
+        for tarea in tareas:
+            with contextlib.suppress(asyncio.CancelledError):
+                await tarea
+        try:
+            await trafico.guardar()
+            if piezas is not None:
+                await piezas.guardar(almacen)
+        finally:
+            if s3_propio is not None and s3_propio.sesion is not None:
+                await s3_propio.sesion.close()
+            await almacen.cerrar()
     app.on_cleanup.append(al_terminar)
 
     app.router.add_get("/salud", _salud)
     app.router.add_get("/casa/control", receptores.control)
     app.router.add_get("/casa/audio", receptores.audio)
     app.router.add_put("/casa/icono/{nombre:.+}", receptores.subir_icono)
-    Api(ajustes, cuentas, cadenas, receptores, trafico).rutas(app)
+    Api(ajustes, cuentas, cadenas, receptores, trafico, piezas).rutas(app)
 
     carpeta = web_dir or WEB_POR_DEFECTO
 

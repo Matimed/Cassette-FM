@@ -11,8 +11,8 @@ from aiohttp import web
 from websockets.sync.client import connect
 
 from cassette_relay.almacen import AlmacenMemoria
-from cassette_relay.app import ALMACEN, CADENAS, CUENTAS, RECEPTORES, TRAFICO, crear_app  # noqa: F401  (los usan los tests)
-from cassette_relay.config import Ajustes
+from cassette_relay.app import ALMACEN, CADENAS, CUENTAS, PIEZAS, RECEPTORES, TRAFICO, crear_app  # noqa: F401  (los usan los tests)
+from cassette_relay.config import Ajustes, ConfigS3
 
 CODIGO = "codigo-del-grupo"
 ADMIN = "clave-de-la-administracion"
@@ -66,7 +66,14 @@ class RelayEnHilo:
     """El sitio de verdad (`crear_app`) en 127.0.0.1, con su loop en un hilo aparte. Sin `almacen`, uno nuevo en
     memoria; pasando el mismo a otro `RelayEnHilo` se prueba un reinicio del sitio."""
 
-    def __init__(self, web_dir=None, almacen=None, **ajustes):
+    def __init__(self, web_dir=None, almacen=None, s3=None, s3_config=None, **ajustes):
+        """Con `s3` (un `S3Falso`), el sitio ofrece piezas contra ese almacenamiento en vez de uno real. Con
+        `s3_config` solamente, arma el `S3` de verdad con esa configuración."""
+        if s3 is not None and s3_config is None:
+            s3_config = ConfigS3("https://s3.falso", "auto", "cubo", "clave-id-falsa", "secreto-falso")
+        if s3_config is not None:
+            ajustes["s3"] = s3_config
+        self.s3 = s3
         self.ajustes = Ajustes(codigo_grupo=CODIGO, clave_admin=ADMIN, **ajustes)
         self.almacen = almacen if almacen is not None else AlmacenMemoria()
         self.loop = asyncio.new_event_loop()
@@ -79,7 +86,7 @@ class RelayEnHilo:
 
     def _correr(self, listo, web_dir) -> None:
         asyncio.set_event_loop(self.loop)
-        self.app = crear_app(self.ajustes, self.almacen, web_dir)
+        self.app = crear_app(self.ajustes, self.almacen, web_dir, s3=self.s3)
         self.runner = web.AppRunner(self.app, access_log=None, shutdown_timeout=1)
         self.loop.run_until_complete(self.runner.setup())
         sitio = web.TCPSite(self.runner, "127.0.0.1", 0)
