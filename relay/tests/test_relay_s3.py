@@ -1,5 +1,7 @@
 import asyncio
 import calendar
+import hashlib
+import hmac
 import urllib.parse
 
 import aiohttp
@@ -149,3 +151,122 @@ def test_un_error_del_servidor_levanta_sin_la_clave():
                 await llamada
             assert "403" in str(e.value) and SECRETO not in str(e.value) and ID not in str(e.value)
     _con_servidor(escenario)
+
+
+# --- un servidor que verifica la firma con su propia cuenta, sobre lo que llega de verdad por el cable ---
+
+def _hm(clave: bytes, texto: str) -> bytes:
+    return hmac.new(clave, texto.encode(), hashlib.sha256).digest()
+
+
+def _firma_del_servidor(metodo, raw_path, raw_query, cabeceras, firmados, hash_cuerpo, momento, fecha, region="auto"):
+    """Recalcula SigV4 como lo haría S3: el camino y la query tal como llegaron (recodificados con las reglas de S3)."""
+    camino = urllib.parse.quote(urllib.parse.unquote(raw_path), safe="/")
+    pares = urllib.parse.parse_qsl(raw_query, keep_blank_values=True)
+    query = "&".join(f"{k}={v}" for k, v in sorted(
+        (urllib.parse.quote(k, safe="-_.~"), urllib.parse.quote(v, safe="-_.~")) for k, v in pares))
+    canonicos = "".join(f"{n}:{cabeceras[n].strip()}\n" for n in firmados)
+    pedido = "\n".join([metodo, camino, query, canonicos, ";".join(firmados), hash_cuerpo])
+    a_firmar = "\n".join(["AWS4-HMAC-SHA256", momento, f"{fecha}/{region}/s3/aws4_request",
+                          hashlib.sha256(pedido.encode()).hexdigest()])
+    k = _hm(_hm(_hm(_hm(("AWS4" + SECRETO).encode(), fecha), region), "s3"), "aws4_request")
+    return hmac.new(k, a_firmar.encode(), hashlib.sha256).hexdigest()
+
+
+def _verificar(request: web.Request) -> str | None:
+    """None si la firma (de `Authorization` o de la query) es la que corresponde; si no, el motivo."""
+    raw_path, _, raw_query = request.raw_path.partition("?")
+    cabeceras = {k.lower(): v for k, v in request.headers.items()}
+    auth = request.headers.get("Authorization")
+    if auth:
+        campos = dict(c.split("=", 1) for c in auth.removeprefix("AWS4-HMAC-SHA256 ").split(", "))
+        firmados = campos["SignedHeaders"].split(";")
+        esperada = _firma_del_servidor(request.method, raw_path, raw_query, cabeceras, firmados,
+                                       cabeceras["x-amz-content-sha256"], cabeceras["x-amz-date"],
+                                       cabeceras["x-amz-date"][:8])
+        return None if campos["Signature"] == esperada else "firma de Authorization distinta"
+    q = dict(urllib.parse.parse_qsl(raw_query, keep_blank_values=True))
+    firmados = q["X-Amz-SignedHeaders"].split(";")
+    sin_firma = "&".join(p for p in raw_query.split("&") if not p.startswith("X-Amz-Signature="))
+    esperada = _firma_del_servidor(request.method, raw_path, sin_firma, cabeceras, firmados, "UNSIGNED-PAYLOAD",
+                                   q["X-Amz-Date"], q["X-Amz-Date"][:8])
+    return None if q["X-Amz-Signature"] == esperada else "firma de la query distinta"
+
+
+CLAVES_RARAS = ["temas/1/" + "a" * 32 + ".opus", "temas/1/a b+ñ?#%41~=&;'\".opus", "temas/ü/%2F/x y.opus"]
+
+
+def _servidor_verificador(escenario):
+    async def principal():
+        recibidos = []
+
+        async def manejar(request):
+            motivo = _verificar(request)
+            recibidos.append((request.method, request.raw_path, motivo))
+            if motivo:
+                return web.Response(status=403, text=motivo)
+            if request.method == "PUT":
+                await request.read()
+                return web.Response(status=200)
+            if request.method == "GET" and request.path == "/cubo":
+                if request.query.get("continuation-token") == "a+b/c==&x":
+                    cuerpo = "<ListBucketResult><Contents><Key>fin</Key><Size>2</Size></Contents></ListBucketResult>"
+                else:
+                    cuerpo = ("<ListBucketResult><Contents><Key>ini</Key><Size>1</Size></Contents>"
+                              "<NextContinuationToken>a+b/c==&amp;x</NextContinuationToken></ListBucketResult>")
+                return web.Response(text=cuerpo, content_type="application/xml")
+            return web.Response(headers={"Content-Length": "7"})
+
+        app = web.Application()
+        app.router.add_route("*", "/{tail:.*}", manejar)
+        runner = web.AppRunner(app, access_log=None)
+        await runner.setup()
+        await web.TCPSite(runner, "127.0.0.1", 0).start()
+        puerto = runner.addresses[0][1]
+        async with aiohttp.ClientSession() as sesion:
+            try:
+                return await escenario(_s3(sesion, endpoint=f"http://127.0.0.1:{puerto}", ahora=AHORA), recibidos)
+            finally:
+                await runner.cleanup()
+    return asyncio.run(principal())
+
+
+def test_el_servidor_acepta_la_firma_de_los_pedidos_con_claves_raras():
+    """La canónica tiene que coincidir con lo que aiohttp manda de verdad por el cable (si no, S3 contesta 403)."""
+    async def escenario(s3, recibidos):
+        for clave in CLAVES_RARAS:
+            assert await s3.head(clave) == 7
+            await s3.borrar(clave)
+        assert await s3.listar("temas/a b+ñ?#%41~=&;'\"/") == [("ini", 1), ("fin", 2)]
+        assert [m for _, _, m in recibidos if m] == []
+    _servidor_verificador(escenario)
+
+
+def test_el_servidor_acepta_los_links_firmados_con_claves_raras():
+    async def escenario(s3, recibidos):
+        for clave in CLAVES_RARAS:
+            url, encabezados = s3.url_subida(clave, 5)
+            async with s3.sesion.put(url, data=b"12345", headers=encabezados) as r:
+                assert r.status == 200, await r.text()
+            async with s3.sesion.get(s3.url_bajada(clave)) as r:
+                assert r.status == 200, await r.text()
+        assert [m for _, _, m in recibidos if m] == []
+    _servidor_verificador(escenario)
+
+
+def test_un_link_de_subida_no_vale_con_otro_tamano_ni_otro_tipo():
+    """El servidor de prueba hace lo que S3: los encabezados firmados que llegan con otro valor rompen la firma."""
+    async def escenario(s3, recibidos):
+        url, encabezados = s3.url_subida("temas/1/x.opus", 5)
+        async with s3.sesion.put(url, data=b"12345", headers=encabezados) as r:
+            assert r.status == 200
+        async with s3.sesion.put(url, data=b"123456", headers={**encabezados, "Content-Length": "6"}) as r:
+            assert r.status == 403
+        async with s3.sesion.put(url, data=b"12345", headers={**encabezados, "Content-Type": "text/html"}) as r:
+            assert r.status == 403
+        async with s3.sesion.put(url.replace("X-Amz-Expires=300", "X-Amz-Expires=604800"), data=b"12345",
+                                 headers=encabezados) as r:
+            assert r.status == 403
+        async with s3.sesion.put(url.replace("x.opus", "y.opus"), data=b"12345", headers=encabezados) as r:
+            assert r.status == 403
+    _servidor_verificador(escenario)
