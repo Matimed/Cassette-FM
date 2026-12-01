@@ -27,7 +27,8 @@ misma cadena a la vez.
 ## Decisiones del usuario (26/11)
 
 - **Un sitio central** con una página por usuario: su cadena con todas sus emisoras; nadie levanta su propia web.
-- **Solo Spotify** para lo compartido (lo de carpetas mp3 no es cómodo ni común).
+- **Solo Spotify** para lo compartido (lo de carpetas mp3 no es cómodo ni común). *Reabierto el 01/12: las emisoras de
+  carpetas se comparten con piezas en R2, ver [cadenas MP3](2026-12-01-cadenas-mp3-r2-design.md).*
 - **La web es la interfaz principal** (anda en cualquier dispositivo).
 - **La música sale de la cuenta de cada oyente**; la programación (agenda, corrimientos, pedidos) y las voces del DJ son de la
   emisora y se comparten entre todos sus oyentes.
@@ -314,7 +315,8 @@ tráfico del sitio.
 
 ## Las entregas siguientes (a grandes rasgos)
 
-2. **El DJ a demanda compartido** (idea del usuario): reservar el corte en el sitio antes de fabricar (gana el primero), voz
+2. **El DJ a demanda compartido** (idea del usuario; CASSETTE-FM-svb2, los clips irán por las piezas en R2 de las
+   [cadenas MP3](2026-12-01-cadenas-mp3-r2-design.md)): reservar el corte en el sitio antes de fabricar (gana el primero), voz
    de la emisora y redacción de quien fabrica (para cubrir una emisora hay que tener su voz instalada), publicar el clip
    comprimido (Opus o MP3, ~50 KB), el sitio guarda lo dicho hace poco en cada emisora (el `recientes` de hoy) y borra los
    clips unos minutos después de su corte; el clima es el de la ciudad de la emisora. Cubre también las emisoras de un

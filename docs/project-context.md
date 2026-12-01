@@ -80,6 +80,11 @@ personas, con cuentas, Postgres (Neon) y publicación de las emisoras de Spotify
 (`cassette web`) y las PCs se registran con `cassette registrar`; ver [`arquitectura.md`](arquitectura.md#escuchar-por-la-red),
 el diseño [`superpowers/specs/2026-11-26-plataforma-social-design.md`](superpowers/specs/2026-11-26-plataforma-social-design.md)
 y el plan [`superpowers/plans/2026-11-27-sitio-central-y-publicacion.md`](superpowers/plans/2026-11-27-sitio-central-y-publicacion.md).
+Cadenas MP3 (01/12, diseño en borrador, CASSETTE-FM-iep1): las emisoras de carpetas también se comparten; el dueño sube a
+demanda los próximos temas a Cloudflare R2 (caché con tope bajo el plan gratuito) y el sitio solo orquesta y firma links, sin
+audio por Render: [`superpowers/specs/2026-12-01-cadenas-mp3-r2-design.md`](superpowers/specs/2026-12-01-cadenas-mp3-r2-design.md).
+Las ideas que salieron de esa charla (voces del DJ por el mismo camino, WebRTC entre tu web y tu PC, emisoras MP3 en el
+navegador) y los precios de R2, Neon y el TURN de Cloudflare: [`relevamiento/piezas-r2-y-webrtc.md`](relevamiento/piezas-r2-y-webrtc.md).
 La voz del DJ habla sobre el empalme entre dos temas (20/11, CASSETTE-FM-qi26): se ancla al **corte**, no al arranque del
 tema nuevo, y cae en `inicio`, `entre` o `final` (o `mixto`, al azar; `posicion_voz` en `[dj]` o en el `"dj"` de cada emisora)
 con textos adaptados a cada posición: [`superpowers/specs/2026-11-20-voz-entre-temas-design.md`](superpowers/specs/2026-11-20-voz-entre-temas-design.md),
