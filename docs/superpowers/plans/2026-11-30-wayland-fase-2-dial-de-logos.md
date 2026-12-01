@@ -91,7 +91,7 @@
 - `class Cola(enviar: Callable[[object], None])` con `pedir(destino)` y `listo()`;
 - `ease_out_quad(t: float) -> float`.
 
-- [ ] **Paso 1: las pruebas**, pasadas de `applet/tests/logic.test.js` (filaDial, teclaDial, crearCola, barraVolumen,
+- [x] **Paso 1: las pruebas**, pasadas de `applet/tests/logic.test.js` (filaDial, teclaDial, crearCola, barraVolumen,
   volumenTrasRespuesta, muteada, musicaSonando, esLaQueSuena, rotuloOyentes, rotuloCadena, cadenasODeEstado,
   cadenasDelDial, emisoraAlEntrar, dialInicial), con los mismos valores. Se agregan:
   - `test_centro_y_medidas_de_la_fila`: `centro(0) == 0`, `centro(1) == 144`, `centro(-3) == -384`,
@@ -100,10 +100,10 @@
     bajan; `KP_4`/`KP_Left` van a la anterior; `KP_8` va a la cadena anterior; una tecla desconocida da `None`;
   - `test_fuente_logo`: la propia con un archivo en el estado va por archivo; una ajena con `icono` va por url; sin nada,
     `None`.
-- [ ] **Paso 2:** ver que fallan.
-- [ ] **Paso 3:** implementar; las funciones son las de `logic.js`, línea por línea.
-- [ ] **Paso 4:** ver que pasan.
-- [ ] **Paso 5:** commit.
+- [x] **Paso 2:** ver que fallan.
+- [x] **Paso 3:** implementar; las funciones son las de `logic.js`, línea por línea.
+- [x] **Paso 4:** ver que pasan.
+- [x] **Paso 5:** commit.
 
 ### Task 2: el controlador `Dial`
 
@@ -126,7 +126,7 @@
     - `textos() -> tuple[str | None, str, str]`, que es (la cadena o `None`, el nombre o el aviso, la ayuda);
     - `fila(i) -> list[tuple[str, int]]`, la `fila_dial` de la cadena `i` con su emisora (la actual si `i == self.i`).
 
-- [ ] **Paso 1: las pruebas**, con `pedir` y temporizadores falsos: un diccionario de rutas a respuestas y una lista de
+- [x] **Paso 1: las pruebas**, con `pedir` y temporizadores falsos: un diccionario de rutas a respuestas y una lista de
   timers que se disparan a mano.
   - `test_abrir_con_la_radio_sonando_empieza_en_lo_que_suena`;
   - `test_abrir_apagada_la_prende_y_vigila_la_musica`: después de `/encender`, el cierre es a los 12 s, y cuando
@@ -144,10 +144,10 @@
   - `test_alternar_de_a_uno`;
   - `test_cierre_a_los_8_segundos_sin_tocar_nada`;
   - `test_escape_y_enter_cierran`.
-- [ ] **Paso 2:** ver que fallan.
-- [ ] **Paso 3:** implementar como la clase `Dial` de `applet.js`, con los mismos tiempos y ramas.
-- [ ] **Paso 4:** ver que pasan.
-- [ ] **Paso 5:** commit.
+- [x] **Paso 2:** ver que fallan.
+- [x] **Paso 3:** implementar como la clase `Dial` de `applet.js`, con los mismos tiempos y ramas.
+- [x] **Paso 4:** ver que pasan.
+- [x] **Paso 5:** commit.
 
 ### Task 3: `dial_gtk.py`, la ventana y el dibujo
 
@@ -159,14 +159,14 @@
   - sale con 0 al cerrarse;
   - sale con 3 si no hay GTK3 (`ImportError` o `ValueError` de `gi.require_version`).
 
-- [ ] **Paso 1: las pruebas** (se saltean si `/usr/bin/python3` no tiene GTK3 + cairo):
+- [x] **Paso 1: las pruebas** (se saltean si `/usr/bin/python3` no tiene GTK3 + cairo):
   - `test_captura_dibuja_el_dial`: la imagen mide 864 de ancho; en el centro del logo grande el alfa es > 200; en el
     borde izquierdo de la fila es < 30; el recuadro de textos (debajo, al centro) es oscuro y semitransparente;
   - `test_captura_con_logo_roto`: un logo con bytes que no son imagen termina con código 0 y dibuja el genérico;
   - `test_sin_gtk_sale_con_3`: con un `sys.path` que rompe `gi` (variable de entorno de prueba
     `CASSETTE_DIAL_SIN_GTK=1`), sale con 3.
-- [ ] **Paso 2:** ver que fallan.
-- [ ] **Paso 3: la implementación.**
+- [x] **Paso 2:** ver que fallan.
+- [x] **Paso 3: la implementación.**
   - La vista anima posiciones, escalas y opacidades con `ease_out_quad` durante `ANIMACION_MS`, y el rodillo durante
     `RODILLO_MS`, con `add_tick_callback`.
   - El dibujo: la fila en un grupo de cairo, con la máscara de un degradado lineal con paradas de
@@ -177,8 +177,8 @@
   - Los pedidos en hilos, con `GLib.idle_add`.
   - Los logos por `/api/icono` o por archivo, con `PixbufLoader`; si falla, el genérico (o un círculo gris).
   - El PID en `ruta_pid` y SIGTERM con `GLib.unix_signal_add`.
-- [ ] **Paso 4:** ver que pasan, y mirar las capturas.
-- [ ] **Paso 5:** commit.
+- [x] **Paso 4:** ver que pasan, y mirar las capturas.
+- [x] **Paso 5:** commit.
 
 ### Task 4: `cassette dial --ventana` elige el dial de GTK
 
@@ -191,33 +191,33 @@
 - `comando_dial_gtk(python: str, script: str, puerto: int | None) -> list[str]`;
 - `dial_abierto` también acepta `dial_gtk.py` + `--en-ventana`.
 
-- [ ] **Paso 1: las pruebas:**
+- [x] **Paso 1: las pruebas:**
   - `test_ventana_con_gtk_abre_el_dial_de_logos`;
   - `test_ventana_sin_gtk_abre_la_terminal`, que incluye el caso de un Python del `.venv` primero en el PATH;
   - `test_dial_abierto_reconoce_el_de_gtk`;
   - `test_pythons_del_sistema`.
-- [ ] **Paso 2:** ver que fallan.
-- [ ] **Paso 3: la implementación.** En `_dial_en_ventana`, después de comprobar la radio, se prueba cada Python con
+- [x] **Paso 2:** ver que fallan.
+- [x] **Paso 3: la implementación.** En `_dial_en_ventana`, después de comprobar la radio, se prueba cada Python con
   `subprocess.run([python, "-c", PRUEBA_GTK], timeout=5)`. Con el primero que dé 0 se lanza
   `comando_dial_gtk(…)`, sin atarse; si ninguno, la terminal.
-- [ ] **Paso 4:** ver que pasan.
-- [ ] **Paso 5:** commit.
+- [x] **Paso 4:** ver que pasan.
+- [x] **Paso 5:** commit.
 
 ### Task 5: la instalación de los paquetes
 
 **Archivos:** modificar `scripts/lib/instalador.sh`, `instalar.sh`, `tests/test_instalador_sh.py` y `docs/setup.md`.
 
-- [ ] **Paso 1: las pruebas:**
+- [x] **Paso 1: las pruebas:**
   - `test_paquetes_del_dial`: `paquetes_dial_de apt` y `paquetes_dial_de pacman` dan los de las restricciones;
   - `test_instalar_sh_en_wayland_instala_los_paquetes_del_dial`: con Enter instala con `sudo` los que falten, después de
     la radio y antes de `instalar-wayland`;
   - `test_instalar_sh_si_fallan_los_paquetes_del_dial_sigue`;
   - en Cinnamon o en X11, no.
-- [ ] **Paso 2:** ver que fallan. **Paso 3:** implementar. **Paso 4:** ver que pasan. **Paso 5:** commit.
+- [x] **Paso 2:** ver que fallan. **Paso 3:** implementar. **Paso 4:** ver que pasan. **Paso 5:** commit.
 
 ### Task 6: documentación y prueba a mano
 
-- [ ] `docs/setup.md` (1.5), `docs/uso.md` (Waybar y Hyprland), `docs/project-context.md` y el bean.
-- [ ] **A mano en X11:** el dial de GTK como ventana, contra la radio falsa con dos cadenas y logos; las teclas, las
+- [x] `docs/setup.md` (1.5), `docs/uso.md` (Waybar y Hyprland), `docs/project-context.md` y el bean.
+- [x] **A mano en X11:** el dial de GTK como ventana, contra la radio falsa con dos cadenas y logos; las teclas, las
   animaciones, el cierre, el atajo que lo cierra y las capturas.
-- [ ] **Commit.**
+- [x] **Commit.**
