@@ -24,6 +24,7 @@ from cassette_fm.radio import Radio
 from cassette_fm.clips import generar_estatica
 from cassette_fm.reproductor import Reproductor
 from cassette_fm.reproductores import Reproductores
+from cassette_fm.ventana_piezas import VentanaPiezas
 from cassette_fm.vigilante import Vigilante
 
 
@@ -169,6 +170,15 @@ def iniciar_sitio(config: Config, rutas: Rutas, radio, router, difusores, dj_de:
     puente.ajenas = ajenas
     radio.publicada = puente.publica_emisora
     radio.rotar_ajena = ajenas.rotar
+    ventana = None
+    if secreto is not None:
+        # sube los próximos temas de las emisoras de carpetas mientras otra PC las escucha; si esta PC no publica (o el
+        # sitio no tiene piezas) `radio.publicada` da falso para todas y no hay nada que subir
+        ventana = VentanaPiezas(radio, lambda mensaje, respuesta, timeout=10.0: puente.consultar(mensaje, respuesta, timeout),
+                                secreto, rutas.cache.parent / "piezas-subida", config.ventana_mp3,
+                                config.subida_piezas_kbps)
+        puente.al_oyentes_mp3 = ventana.al_oyentes
+        ventana.iniciar()
     puente.iniciar()
     _log.info("puente al sitio central %s (cuenta «%s»%s)", local.sitio, local.usuario,
               ", publica las emisoras" if local.publica else "")
@@ -178,7 +188,12 @@ def iniciar_sitio(config: Config, rutas: Rutas, radio, router, difusores, dj_de:
         return {clave: datos[clave] for clave in ("conectado", "conectado_hace", "error", "subiendo", "usuario",
                                                    "publica", "piezas")}
 
-    return puente.cerrar, info, ajenas
+    def cerrar() -> None:
+        if ventana is not None:
+            ventana.cerrar()               # antes que el puente: sus consultas van por él
+        puente.cerrar()
+
+    return cerrar, info, ajenas
 
 
 def preparar_recuperacion(radio, rutas: Rutas, soloist) -> threading.Thread | None:

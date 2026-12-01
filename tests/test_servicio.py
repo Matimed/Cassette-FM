@@ -641,6 +641,8 @@ class RadioDeLan:
 
     def estado(self): return {"encendida": True, "estacion": "A", "estaciones": ["A"]}
     def estaciones(self): return []
+    def escuchar_cambios(self, funcion): pass
+    def publicada(self, nombre): return False
 
 
 def _rutas_lan(tmp_path):
@@ -1056,8 +1058,13 @@ class PuenteFalso:
         self.iniciado = self.cerrado = False
         PuenteFalso.creados.append(self)
 
-    al_mensaje = ajenas = None
+    al_mensaje = ajenas = al_oyentes_mp3 = None
     desfase_reloj = 1.5
+    consultas = []
+
+    def consultar(self, mensaje, respuesta, timeout=10.0):
+        PuenteFalso.consultas.append((mensaje, respuesta, timeout))
+        return {"tipo": respuesta}
 
     def iniciar(self): self.iniciado = True
     def cerrar(self): self.cerrado = True
@@ -1111,6 +1118,46 @@ def test_iniciar_sitio_le_pasa_al_puente_el_secreto_de_las_piezas(tmp_path):
     cerrar, _, _ = servicio.iniciar_sitio(Config(bus_audio=True), rutas, RadioDeLan(), object(), object(), _dj_de,
                                           crear_puente=PuenteFalso)
     assert rutas.secreto_piezas.read_bytes() == PuenteFalso.creados[0].secreto and len(PuenteFalso.creados[0].secreto) == 32
+    cerrar()
+
+
+def _hilos_de_la_ventana():
+    return [h for h in threading.enumerate() if h.name == "piezas-ventana" and h.is_alive()]
+
+
+def test_iniciar_sitio_arranca_la_ventana_de_piezas_y_la_cierra(tmp_path):
+    from cassette_fm.ventana_piezas import VentanaPiezas
+    PuenteFalso.creados.clear()
+    PuenteFalso.consultas.clear()
+    rutas = _rutas_lan(tmp_path)
+    _con_cuenta(rutas)
+    cerrar, _, _ = servicio.iniciar_sitio(Config(bus_audio=True, ventana_mp3=7, subida_piezas_kbps=900), rutas,
+                                          RadioDeLan(), object(), object(), _dj_de, crear_puente=PuenteFalso)
+    try:
+        p = PuenteFalso.creados[0]
+        ventana = p.al_oyentes_mp3.__self__
+        assert isinstance(ventana, VentanaPiezas) and p.al_oyentes_mp3 == ventana.al_oyentes
+        assert (ventana._ventana, ventana._kbps, ventana._carpeta) == (7, 900, tmp_path / "piezas-subida")
+        assert ventana._secreto == p.secreto and len(_hilos_de_la_ventana()) == 1
+        ventana._consultar({"tipo": "consultar_piezas", "ids": []}, "piezas_estado")      # va al puente, con su `consultar`
+        assert PuenteFalso.consultas[0][:2] == ({"tipo": "consultar_piezas", "ids": []}, "piezas_estado")
+    finally:
+        cerrar()
+    assert _hilos_de_la_ventana() == []
+
+
+def test_iniciar_sitio_sin_secreto_no_hay_ventana(tmp_path, monkeypatch):
+    PuenteFalso.creados.clear()
+    rutas = _rutas_lan(tmp_path)
+    _con_cuenta(rutas)
+
+    def sin_permisos(ruta):
+        raise PermissionError("sin permisos")
+
+    monkeypatch.setattr(servicio.piezas, "leer_secreto", sin_permisos)
+    cerrar, _, _ = servicio.iniciar_sitio(Config(bus_audio=True), rutas, RadioDeLan(), object(), object(), _dj_de,
+                                          crear_puente=PuenteFalso)
+    assert PuenteFalso.creados[0].al_oyentes_mp3 is None and _hilos_de_la_ventana() == []
     cerrar()
 
 

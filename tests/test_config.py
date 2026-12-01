@@ -527,3 +527,29 @@ def test_unidad_de_systemd_de_cada_instancia(monkeypatch):
     assert unidad("cassette-fm") == "cassette-fm"
     monkeypatch.setenv("CASSETTE_INSTANCIA", "dev")
     assert unidad("cassette-fm") == "cassette-fm-dev"
+
+
+def test_piezas_de_las_emisoras_mp3_por_defecto_y_leidas(tmp_path):
+    archivo = tmp_path / "config.toml"
+    archivo.write_text("")
+    c = cargar_config(archivo)
+    assert (c.ventana_mp3, c.subida_piezas_kbps, c.cache_piezas_mb) == (20, 4000, 1024)
+    archivo.write_text("ventana_mp3 = 5\nsubida_piezas_kbps = 800\ncache_piezas_mb = 200\n")
+    c = cargar_config(archivo)
+    assert (c.ventana_mp3, c.subida_piezas_kbps, c.cache_piezas_mb) == (5, 800, 200)
+
+
+@pytest.mark.parametrize("clave, validos, invalidos", [
+    ("ventana_mp3", (1, 100), (0, 101, -3)),
+    ("subida_piezas_kbps", (100, 1_000_000), (99, 1_000_001)),
+    ("cache_piezas_mb", (50, 100_000), (49, 100_001)),
+])
+def test_piezas_rangos_de_la_config(tmp_path, clave, validos, invalidos):
+    archivo = tmp_path / "config.toml"
+    for valor in validos:
+        archivo.write_text(f"{clave} = {valor}\n")
+        assert getattr(cargar_config(archivo), clave) == valor
+    for valor in (*invalidos, '"mucho"', "true", "2.5"):
+        archivo.write_text(f"{clave} = {valor}\n")
+        with pytest.raises(ErrorConfig, match=clave):
+            cargar_config(archivo)
