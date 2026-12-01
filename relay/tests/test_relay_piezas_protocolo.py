@@ -162,6 +162,33 @@ def test_oyentes_mp3_al_irse_el_oyente(mundo):
     assert ana.recibir("oyentes_mp3")["emisoras"] == []
 
 
+def test_la_pc_que_publica_reconecta_y_se_entera_de_los_oyentes_que_ya_habia(mundo):
+    relay, ana, beto = mundo
+    beto.sintonizar("ana", "Rock")
+    assert ana.recibir("oyentes_mp3")["emisoras"] == ["Rock"]
+    ana.ws.close()
+    assert esperar(lambda: not en_linea(relay, "ana"))
+    ana2 = Pc(relay, ana.token)                               # una conexión nueva no sabe nada: el sitio se lo repite
+    try:
+        assert ana2.recibir("oyentes_mp3")["emisoras"] == ["Rock"]
+    finally:
+        ana2.ws.close()
+
+
+def test_el_oyente_que_reconecta_sigue_contando_sin_duplicarse(mundo):
+    relay, ana, beto = mundo
+    beto.sintonizar("ana", "Rock")
+    assert ana.recibir("oyentes_mp3")["emisoras"] == ["Rock"]
+    beto.ws.close()
+    assert ana.recibir("oyentes_mp3")["emisoras"] == []
+    beto2 = Pc(relay, beto.token)
+    try:
+        beto2.sintonizar("ana", "Rock")
+        assert ana.recibir("oyentes_mp3")["emisoras"] == ["Rock"]
+    finally:
+        beto2.ws.close()
+
+
 def test_otra_pc_de_la_misma_cuenta_cuenta_como_oyente(mundo):
     relay, ana, _ = mundo
     segunda = Pc(relay, otra_pc_de(relay, "ana", ana.token))
