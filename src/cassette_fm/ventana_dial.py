@@ -11,6 +11,9 @@ from collections.abc import Callable
 from pathlib import Path
 
 CLASE = "cassette-fm.dial"
+# Lo que tiene que poder importar un Python para correr el dial de logos (dial_gtk.py): GTK3 con cairo.
+PRUEBA_GTK = ("import gi; gi.require_version('Gtk', '3.0'); gi.require_foreign('cairo'); "
+              "from gi.repository import Gtk")
 
 # Cómo pedirle a cada terminal que corra `dial` (y, si sabe, con nuestra clase).
 _PLANTILLAS: dict[str, Callable[[str, list[str]], list[str]]] = {
