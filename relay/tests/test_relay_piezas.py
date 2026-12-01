@@ -183,6 +183,16 @@ def test_tamano_mayor_que_50_mb_o_no_positivo_no_se_reserva(tamano):
     correr(escenario, piezas_max_bytes=10 * MAX_BYTES)
 
 
+@pytest.mark.parametrize("id", ["x", "../2/" + "a" * 27, "a" * 31, "A" * 32, "a" * 32 + "/", "a" * 32 + "\n", "", None, 5])
+def test_un_id_mal_formado_no_firma_nada(id):
+    async def escenario(piezas, s3, reloj):
+        with pytest.raises(ValueError):
+            await piezas.reservar(1, id, 4)
+        assert s3.subidas == [] and piezas.usado() == 0 and not piezas.sucio
+        assert piezas.bajada(2, 1, id)["estado"] == "falta" and s3.bajadas == []
+    correr(escenario)
+
+
 def test_el_maximo_de_una_pieza_se_reserva():
     async def escenario(piezas, s3, reloj):
         assert (await piezas.reservar(1, A, MAX_BYTES))["estado"] == "subila"

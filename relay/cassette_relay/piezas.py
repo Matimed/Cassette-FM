@@ -18,6 +18,7 @@ almacenamiento (reservar, subida, borrar_cuenta) y las reservas van de a una (un
 import asyncio
 import dataclasses
 import logging
+import re
 import time
 from collections import deque
 from collections.abc import Callable
@@ -39,7 +40,14 @@ HORA = 3600.0
 RUBROS = ("clase_a", "clase_b", "salida")
 
 
+_ID = re.compile(r"[0-9a-f]{32}")
+
+
 def clave_de(cuenta_id: int, id: str) -> str:
+    """La clave del objeto de una pieza. Solo con un id de tema (32 hex): lo que firman los links nunca puede salirse de
+    `temas/<cuenta>/` ni apuntar a otro objeto, aunque quien llama no haya mirado el catálogo."""
+    if type(cuenta_id) is not int or type(id) is not str or not _ID.fullmatch(id):
+        raise ValueError("el id de una pieza tiene que ser de 32 hex en minúscula")
     return f"temas/{cuenta_id}/{id}.opus"
 
 
@@ -214,9 +222,11 @@ class Piezas:
 
     async def reservar(self, cuenta_id: int, id: str, tamano: int) -> dict:
         """La PC dueña quiere subir la pieza `id` de `tamano` bytes. Precondición de quien llama: `id` es del catálogo
-        publicado del dueño (acá solo se valida el tamaño: `ValueError` si no es un entero de 1 a 50 MB)."""
+        publicado del dueño (acá solo se valida la forma: `ValueError` si el id no es de 32 hex o el tamaño no es un entero
+        de 1 a 50 MB)."""
         if type(tamano) is not int or not 0 < tamano <= MAX_BYTES:
             raise ValueError("el tamaño de una pieza tiene que ser un entero de 1 a 50 000 000 bytes")
+        clave_de(cuenta_id, id)                         # un id mal formado no firma nada (ValueError)
         async with self._lock:
             if self.cortado():
                 return {"estado": "cortado"}
