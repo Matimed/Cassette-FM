@@ -25,6 +25,8 @@ _MAX_ISRC = 20
 _MAX_DJ = 50                 # voz e idioma
 _MAX_VERSION = 200
 _URI = re.compile(r"spotify:track:[A-Za-z0-9]{22}")
+_ID = re.compile(r"[0-9a-f]{32}")           # el id de un tema MP3: HMAC de la ruta, recortado
+TIPOS = ("spotify", "mp3")
 
 
 def _texto(valor: object, maximo: int, *, vacio: bool = True, nulo: bool = False) -> bool:
@@ -43,39 +45,43 @@ def _numero(valor: object) -> bool:
         return False
 
 
-def _tema(t: object) -> dict | None:
+def _tema(t: object, tipo: str = "spotify") -> dict | None:
+    """Un tema de Spotify (con `uri`) o de una emisora de carpetas (con `id`, nunca con `uri`)."""
     if not isinstance(t, dict):
         return None
-    uri, duracion = t.get("uri"), t.get("duracion")
-    if not (isinstance(uri, str) and _URI.fullmatch(uri)) or not _numero(duracion) or duracion <= 0:
+    clave, patron, otra = ("uri", _URI, "id") if tipo == "spotify" else ("id", _ID, "uri")
+    ident, duracion = t.get(clave), t.get("duracion")
+    if (not (isinstance(ident, str) and patron.fullmatch(ident)) or otra in t
+            or not _numero(duracion) or duracion <= 0):
         return None
     # el artista también puede faltar: `CatalogoSpotify` lo deja en None si la pista no trae artistas
     if (not _texto(t.get("titulo"), _MAX_TEXTO) or not _texto(t.get("artista"), _MAX_TEXTO, nulo=True)
             or not _texto(t.get("cancion"), _MAX_TEXTO, nulo=True) or not _texto(t.get("album"), _MAX_TEXTO, nulo=True)
             or not _texto(t.get("isrc"), _MAX_ISRC, nulo=True)):
         return None
-    return {"uri": uri, "duracion": duracion, "titulo": t["titulo"], "artista": t.get("artista"),
+    return {clave: ident, "duracion": duracion, "titulo": t["titulo"], "artista": t.get("artista"),
             "cancion": t.get("cancion"), "album": t.get("album"), "isrc": t.get("isrc")}
 
 
 def _emisora(e: object) -> dict | None:
     if not isinstance(e, dict) or not _texto(e.get("nombre"), _MAX_NOMBRE, vacio=False):
         return None
-    dj, temas = e.get("dj"), e.get("temas")
-    if not isinstance(dj, dict) or not _texto(dj.get("voz"), _MAX_DJ) or not _texto(dj.get("idioma"), _MAX_DJ):
+    tipo, dj, temas = e.get("tipo"), e.get("dj"), e.get("temas")
+    if tipo not in TIPOS or not isinstance(dj, dict) or not _texto(dj.get("voz"), _MAX_DJ) or not _texto(dj.get("idioma"), _MAX_DJ):
         return None
     if not isinstance(temas, list) or len(temas) > MAX_TEMAS:
         return None
-    limpios = [_tema(t) for t in temas]
-    if None in limpios:
+    limpios = [_tema(t, tipo) for t in temas]
+    if None in limpios or (tipo == "mp3" and len({t["id"] for t in limpios}) != len(limpios)):
         return None
     return {"nombre": e["nombre"],
-            "catalogo": {"dj": {"voz": dj["voz"], "idioma": dj["idioma"]}, "temas": limpios}}
+            "catalogo": {"tipo": tipo, "dj": {"voz": dj["voz"], "idioma": dj["idioma"]}, "temas": limpios}}
 
 
 def validar_cadena(mensaje: object) -> list[dict] | None:
-    """Las emisoras como `{"nombre", "catalogo": {"dj", "temas"}}` (lo que guarda el almacén), o None si algo no
-    cumple. Una cadena sin emisoras es válida: es lo que queda cuando se borran todas."""
+    """Las emisoras como `{"nombre", "catalogo": {"tipo", "dj", "temas"}}` (lo que guarda el almacén), o None si algo
+    no cumple. Cada emisora dice su `tipo` (`"spotify"` con temas por URI, `"mp3"` con temas por id de 32 hex; sin tipo
+    no vale: protocolo 3). Una cadena sin emisoras es válida: es lo que queda cuando se borran todas."""
     if not isinstance(mensaje, dict) or not _texto(mensaje.get("version"), _MAX_VERSION, vacio=False):
         return None
     emisoras = mensaje.get("emisoras")
@@ -186,8 +192,20 @@ class Cadenas:
     def nombres_de(self, cuenta_id: int) -> list[str]:
         return list(self._emisoras.get(cuenta_id, {}))
 
+    def tipo_de(self, cuenta_id: int, nombre: str) -> str | None:
+        """`"spotify"` o `"mp3"`; None si la emisora no está. Un catálogo guardado antes de los tipos es de Spotify."""
+        catalogo = self.catalogo_de(cuenta_id, nombre)
+        return None if catalogo is None else catalogo.get("tipo", "spotify")
+
+    def ids_de(self, cuenta_id: int, nombre: str) -> frozenset[str]:
+        """Los ids de los temas de una emisora MP3 guardada; vacío si no está o no es MP3."""
+        catalogo = self.catalogo_de(cuenta_id, nombre)
+        if catalogo is None or catalogo.get("tipo") != "mp3":
+            return frozenset()
+        return frozenset(t["id"] for t in catalogo["temas"])
+
     def catalogo_de(self, cuenta_id: int, nombre: str) -> dict | None:
-        """`{"dj", "temas"}` de la emisora guardada (no se modifica); None si no está."""
+        """`{"tipo", "dj", "temas"}` de la emisora guardada (no se modifica); None si no está."""
         emisora = self._emisoras.get(cuenta_id, {}).get(nombre)
         return emisora.catalogo if emisora is not None else None
 
@@ -245,6 +263,8 @@ class Cadenas:
         agenda = {"corrimiento": limpia["corrimiento"], "pedidos": limpia["pedidos"]}
         async with self._lock(cuenta_id):
             if not self._existe(cuenta_id) or nombre not in self._emisoras.get(cuenta_id, {}):
+                return False
+            if limpia["pedidos"] and self.tipo_de(cuenta_id, nombre) == "mp3":      # las de carpetas no tienen pedidos
                 return False
             if not await self._escribir(
                     cuenta_id, self._almacen.guardar_agenda(cuenta_id, nombre, agenda, limpia["version"])):

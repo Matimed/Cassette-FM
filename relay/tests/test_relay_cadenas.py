@@ -9,7 +9,7 @@ import pytest
 from cassette_relay.almacen import AlmacenMemoria
 from cassette_relay.cadenas import Cadenas, validar_agenda, validar_cadena
 from cassette_relay.config import Ajustes
-from ayudas_relay import URI, agenda, cadena, emisora, tema  # noqa: F401  (los usan los tests)
+from ayudas_relay import ID_MP3, URI, agenda, cadena, emisora, emisora_mp3, tema, tema_mp3  # noqa: F401  (los usan los tests)
 from test_relay_receptores import AJUSTES, PNG, Mundo, correr, esperar, recibir, se_cierra
 
 def nueva(almacen=None, existe=None):
@@ -33,10 +33,46 @@ def test_validar_cadena_deja_solo_lo_conocido():
     sucio["basura"] = 1
     [e] = validar_cadena(sucio)
     assert e["nombre"] == "Rock"
+    assert e["catalogo"]["tipo"] == "spotify"
     assert e["catalogo"]["dj"] == {"voz": "v", "idioma": "es"}
     assert e["catalogo"]["temas"][0] == tema()
     assert e["catalogo"]["temas"][1]["isrc"] is None and e["catalogo"]["temas"][1]["artista"] is None
     assert set(e) == {"nombre", "catalogo"}
+
+
+def test_validar_cadena_mp3_se_guarda_con_tipo_e_ids():
+    mp3 = emisora_mp3(temas=[tema_mp3(otro=1), tema_mp3("b" * 32, artista=None, cancion=None, album=None, isrc=None)])
+    [e] = validar_cadena(cadena("v1", mp3))
+    assert e["catalogo"]["tipo"] == "mp3"
+    assert e["catalogo"]["temas"][0] == tema_mp3()
+    assert e["catalogo"]["temas"][1] == tema_mp3("b" * 32, artista=None, cancion=None, album=None, isrc=None)
+    assert all("uri" not in t for t in e["catalogo"]["temas"])
+
+
+def test_validar_cadena_mezcla_spotify_y_mp3():
+    [a, b] = validar_cadena(cadena("v1", emisora("Spot"), emisora_mp3("Carpeta")))
+    assert (a["catalogo"]["tipo"], b["catalogo"]["tipo"]) == ("spotify", "mp3")
+
+
+@pytest.mark.parametrize("mala", [
+    {"version": "v", "emisoras": [emisora_mp3(temas=[tema_mp3("A" * 32)])]},                    # mayúsculas
+    {"version": "v", "emisoras": [emisora_mp3(temas=[tema_mp3("a" * 31)])]},                    # 31 caracteres
+    {"version": "v", "emisoras": [emisora_mp3(temas=[tema_mp3("a" * 33)])]},
+    {"version": "v", "emisoras": [emisora_mp3(temas=[tema_mp3("g" * 32)])]},                    # no es hex
+    {"version": "v", "emisoras": [emisora_mp3(temas=[tema_mp3(ID_MP3 + "\n")])]},
+    {"version": "v", "emisoras": [emisora_mp3(temas=[tema_mp3(3)])]},
+    {"version": "v", "emisoras": [emisora_mp3(temas=[tema_mp3(uri=URI)])]},                     # con uri además
+    {"version": "v", "emisoras": [emisora_mp3(temas=[{k: v for k, v in tema_mp3().items() if k != "id"}])]},
+    {"version": "v", "emisoras": [emisora_mp3(temas=[tema(uri=URI)])]},                         # uri en una MP3
+    {"version": "v", "emisoras": [emisora_mp3(temas=[tema_mp3("a" * 32), tema_mp3("a" * 32)])]},  # ids repetidos
+    {"version": "v", "emisoras": [emisora_mp3(temas=[tema_mp3(duracion=0)])]},
+    {"version": "v", "emisoras": [emisora_mp3(temas=[tema_mp3(titulo=None)])]},
+    {"version": "v", "emisoras": [emisora_mp3(temas=[tema_mp3(f"{i:032x}") for i in range(10001)])]},
+    {"version": "v", "emisoras": [emisora("Bien"), emisora_mp3("Mal", temas=[tema_mp3("A" * 32)])]},   # una mala tira todo
+], ids=["mayusculas", "31", "33", "no-hex", "salto", "no-str", "con-uri", "sin-id", "uri-en-mp3", "repetidos",
+        "duracion-cero", "sin-titulo", "10001-temas", "una-mala-tira-todo"])
+def test_validar_cadena_mp3_rechaza(mala):
+    assert validar_cadena(mala) is None
 
 
 def test_validar_cadena_admite_cadena_vacia():
@@ -64,6 +100,11 @@ def test_validar_cadena_admite_cadena_vacia():
     {"version": "v", "emisoras": [emisora(temas="no")]},
     {"version": "v", "emisoras": [emisora(temas=[tema()] * 10001)]},
     {"version": "v", "emisoras": [emisora(temas=["no"])]},
+    {"version": "v", "emisoras": [{k: v for k, v in emisora().items() if k != "tipo"}]},      # sin tipo: protocolo 3
+    {"version": "v", "emisoras": [emisora(tipo="otro")]},
+    {"version": "v", "emisoras": [emisora(tipo=None)]},
+    {"version": "v", "emisoras": [emisora(tipo=3)]},
+    {"version": "v", "emisoras": [emisora(temas=[tema_mp3()])]},                                 # id en una de Spotify
     {"version": "v", "emisoras": [emisora(temas=[tema(uri="spotify:episode:" + "a" * 22)])]},
     {"version": "v", "emisoras": [emisora(temas=[tema(uri="http://x.com/" + "a" * 22)])]},
     {"version": "v", "emisoras": [emisora(temas=[tema(uri=URI + "\n")])]},
@@ -115,6 +156,13 @@ def test_validar_agenda_rechaza(mala):
     assert validar_agenda(mala) is None
 
 
+def test_validar_no_modifica_lo_que_recibe_mp3():
+    mensaje = cadena("v1", emisora_mp3(extra="x"))
+    antes = copy.deepcopy(mensaje)
+    validar_cadena(mensaje)
+    assert mensaje == antes
+
+
 def test_validar_no_modifica_lo_que_recibe():
     mensaje = cadena("v1", emisora(extra="x"))
     antes = copy.deepcopy(mensaje)
@@ -147,7 +195,7 @@ def test_publicar_guarda_y_sobrevive_a_un_cargar_nuevo():
         assert otra.emisoras_de(1) == antes
         jazz = otra.emisoras_de(1)[1]
         assert jazz.agenda == {"corrimiento": 12.5, "pedidos": [{"inicio": 30, "tema": tema()}]}
-        assert jazz.catalogo == {"dj": {"voz": "es-AR-TomasNeural", "idioma": "es"}, "temas": [tema()]}
+        assert jazz.catalogo == {"tipo": "spotify", "dj": {"voz": "es-AR-TomasNeural", "idioma": "es"}, "temas": [tema()]}
     asyncio.run(escenario())
 
 
@@ -384,7 +432,7 @@ def test_catalogo_y_agenda_de():
     async def escenario(almacen, cadenas):
         assert cadenas.catalogo_de(1, "Rock") is None and cadenas.agenda_de(1, "Rock") is None
         assert await cadenas.publicar(1, cadena("v1", emisora("Rock"), emisora("Jazz")))
-        assert cadenas.catalogo_de(1, "Rock") == {"dj": {"voz": "es-AR-TomasNeural", "idioma": "es"},
+        assert cadenas.catalogo_de(1, "Rock") == {"tipo": "spotify", "dj": {"voz": "es-AR-TomasNeural", "idioma": "es"},
                                                   "temas": [tema()]}
         assert cadenas.agenda_de(1, "Rock") is None                       # sin agenda todavía
         assert await cadenas.agenda(1, agenda("Rock", "a1"))
@@ -572,3 +620,35 @@ def test_logo_de_emisora_de_la_cadena_por_los_receptores():
             assert r.status == 400
         assert m.cadenas.icono(cuenta.id, "Rock") == ("i1", "image/png", PNG)
     correr(escenario, con_cadenas)
+
+
+def test_ids_de_y_tipo_de():
+    async def escenario(almacen, cadenas):
+        await almacen.crear_cuenta("ana", "Ana")
+        mp3 = emisora_mp3("Carpeta", temas=[tema_mp3("a" * 32), tema_mp3("b" * 32)])
+        assert await cadenas.publicar(1, cadena("v1", emisora("Spot"), mp3))
+        assert cadenas.ids_de(1, "Carpeta") == frozenset({"a" * 32, "b" * 32})
+        assert cadenas.tipo_de(1, "Carpeta") == "mp3" and cadenas.tipo_de(1, "Spot") == "spotify"
+        assert cadenas.ids_de(1, "Spot") == frozenset()           # no es MP3
+        assert cadenas.ids_de(1, "No existe") == frozenset() and cadenas.tipo_de(1, "No existe") is None
+        assert cadenas.ids_de(2, "Carpeta") == frozenset() and cadenas.tipo_de(2, "Carpeta") is None
+        # sobrevive a recargar
+        otra = Cadenas(almacen)
+        await otra.cargar()
+        assert otra.tipo_de(1, "Carpeta") == "mp3" and otra.ids_de(1, "Carpeta") == cadenas.ids_de(1, "Carpeta")
+        # y una cadena nueva cambia el conjunto
+        assert await cadenas.publicar(1, cadena("v2", emisora_mp3("Carpeta", temas=[tema_mp3("c" * 32)])))
+        assert cadenas.ids_de(1, "Carpeta") == frozenset({"c" * 32})
+    correr_cadenas(escenario)
+
+
+def test_la_agenda_de_una_emisora_mp3_no_lleva_pedidos():
+    async def escenario(almacen, cadenas):
+        await almacen.crear_cuenta("ana", "Ana")
+        assert await cadenas.publicar(1, cadena("v1", emisora("Spot"), emisora_mp3("Carpeta")))
+        assert not await cadenas.agenda(1, agenda("Carpeta", "a1"))                 # con un pedido
+        assert cadenas.agenda_de(1, "Carpeta") is None
+        assert await cadenas.agenda(1, agenda("Carpeta", "a2", pedidos=[]))
+        assert cadenas.agenda_de(1, "Carpeta") == {"version": "a2", "corrimiento": 12.5, "pedidos": []}
+        assert await cadenas.agenda(1, agenda("Spot", "a1"))                        # las de Spotify, como siempre
+    correr_cadenas(escenario)

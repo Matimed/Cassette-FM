@@ -26,7 +26,22 @@ def tema(uri=URI, **cambios):
 
 
 def emisora(nombre="Rock", **cambios):
-    return {"nombre": nombre, "dj": {"voz": "es-AR-TomasNeural", "idioma": "es"}, "temas": [tema()], **cambios}
+    return {"nombre": nombre, "tipo": "spotify", "dj": {"voz": "es-AR-TomasNeural", "idioma": "es"},
+            "temas": [tema()], **cambios}
+
+
+ID_MP3 = "a" * 32
+
+
+def tema_mp3(id=ID_MP3, **cambios):
+    """Un tema de una emisora de carpetas: un id (HMAC de la ruta) en vez de la URI."""
+    return {"id": id, "duracion": 200.5, "titulo": "Artista - Canción", "artista": "Artista", "cancion": "Canción",
+            "album": "Álbum", "isrc": "USRC17607839", **cambios}
+
+
+def emisora_mp3(nombre="Rock", **cambios):
+    return {"nombre": nombre, "tipo": "mp3", "dj": {"voz": "es-AR-TomasNeural", "idioma": "es"},
+            "temas": [tema_mp3()], **cambios}
 
 
 def cadena(version="v1", *emisoras):

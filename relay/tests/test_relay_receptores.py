@@ -736,7 +736,7 @@ def test_pedir_emisora_devuelve_catalogo_y_agenda():
         respuesta = await pedir(ws, "ana", "Rock")
         assert respuesta == {
             "tipo": "emisora", "id": "p1", "ok": True, "usuario": "ana", "emisora": "Rock",
-            "catalogo": {"dj": {"voz": "es-AR-TomasNeural", "idioma": "es"}, "temas": [tema()]},
+            "catalogo": {"tipo": "spotify", "dj": {"voz": "es-AR-TomasNeural", "idioma": "es"}, "temas": [tema()]},
             "agenda": {"version": "a1", "corrimiento": 12.5, "pedidos": [{"inicio": 30, "tema": tema()}]},
             "desfase_dueno": 2.5}
         sin_agenda = await pedir(ws, "ana", "Jazz", "p2")

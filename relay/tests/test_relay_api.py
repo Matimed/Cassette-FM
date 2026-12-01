@@ -92,7 +92,7 @@ def _escuchar(relay, sesion, calidad=64, extra=""):
 
 def _publicar(ws, relay, usuario, nombres):
     ws.send(json.dumps({"tipo": "cadena", "version": "v1", "emisoras": [
-        {"nombre": n, "dj": {"voz": "dora", "idioma": "es"}, "temas": []} for n in nombres]}))
+        {"nombre": n, "tipo": "spotify", "dj": {"voz": "dora", "idioma": "es"}, "temas": []} for n in nombres]}))
     cuenta_id = _cuenta_id(relay, usuario)
     assert esperar(lambda: relay.en_loop(lambda: relay.app[CADENAS].nombres_de(cuenta_id)) == list(nombres))
 
