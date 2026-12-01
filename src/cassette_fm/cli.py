@@ -357,7 +357,8 @@ def _avisar_en_el_escritorio(mensaje: str) -> None:
 
 def _dial_en_ventana(args, puerto: int) -> None:
     """`cassette dial --ventana`: si el dial de la ventana ya está abierto lo cierra (como el atajo del dial de
-    Cinnamon); si no, abre una terminal nueva con `cassette dial --en-ventana`, sin atarse a ella."""
+    Cinnamon); si no, abre el dial de logos (dial_gtk.py, con el Python del sistema si tiene GTK3) o, si no se puede,
+    una terminal nueva con `cassette dial --en-ventana`; en los dos casos sin atarse."""
     import signal
     from cassette_fm import ventana_dial
     archivo = ventana_dial.ruta_pid(os.environ.get("XDG_RUNTIME_DIR"))
@@ -377,6 +378,18 @@ def _dial_en_ventana(args, puerto: int) -> None:
     except _ErrorCli as e:
         _avisar_en_el_escritorio(str(e))
         raise
+    # el dial de logos (GTK3) si el Python del sistema lo puede correr; si no, el de la terminal
+    script = Path(__file__).resolve().parent / "dial_gtk.py"
+    for python in ventana_dial.pythons_del_sistema(shutil.which, sys.prefix):
+        try:
+            con_gtk = subprocess.run([python, "-c", ventana_dial.PRUEBA_GTK], capture_output=True,
+                                     timeout=5).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            con_gtk = False
+        if con_gtk:
+            subprocess.Popen(ventana_dial.comando_dial_gtk(python, str(script), puerto), start_new_session=True,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return
     dial = [shutil.which("cassette") or os.path.abspath(sys.argv[0]), "dial", "--en-ventana"]
     if hasattr(args, "puerto"):
         dial += ["--puerto", str(args.puerto)]

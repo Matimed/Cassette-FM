@@ -77,5 +77,29 @@ def dial_abierto(texto_pid: str | None, cmdline: Callable[[int], bytes | None]) 
     if argumentos is None:
         return None
     partes = argumentos.split(b"\0")
-    es_nuestro = any(p.endswith(b"cassette") for p in partes) and b"--en-ventana" in partes
+    # el de la terminal (`cassette dial --en-ventana`) o el de logos (`python3 …/dial_gtk.py --en-ventana`)
+    es_nuestro = (any(p.endswith(b"cassette") or p.endswith(b"dial_gtk.py") for p in partes)
+                  and b"--en-ventana" in partes)
     return pid if es_nuestro else None
+
+
+def pythons_del_sistema(quien: Callable[[str], str | None], venv: str | None,
+                        existe: Callable[[str], bool] = os.path.exists) -> list[str]:
+    """Los Python que pueden correr el dial de logos: el del sistema y el `python3` del PATH, salvo el del .venv
+    (`venv`, el sys.prefix de cassette), que no tiene PyGObject. Sin repetidos."""
+    candidatos = ["/usr/bin/python3"] if existe("/usr/bin/python3") else []
+    del_path = quien("python3")
+    if del_path and venv:
+        dentro = os.path.abspath(del_path).startswith(os.path.abspath(venv) + os.sep)
+        del_path = None if dentro else del_path
+    if del_path and del_path not in candidatos:
+        candidatos.append(del_path)
+    return candidatos
+
+
+def comando_dial_gtk(python: str, script: str, puerto: int | None) -> list[str]:
+    """El dial de logos: siempre con el puerto (no lee config.toml) y con la marca para que el atajo lo cierre."""
+    argv = [python, script, "--en-ventana"]
+    if puerto is not None:
+        argv += ["--puerto", str(puerto)]
+    return argv

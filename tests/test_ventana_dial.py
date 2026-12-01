@@ -98,8 +98,16 @@ def ventana(monkeypatch, tmp_path):
         hecho["pedidos"].append(ruta)
         return {"encendida": False}
     monkeypatch.setattr(cli, "_llamar", llamar)
+    hecho["pythons"] = []                     # los Python del sistema que hay (ninguno: el dial de la terminal)
+    hecho["gtk"] = False                      # si esos Python tienen GTK3
+    monkeypatch.setattr(v, "pythons_del_sistema", lambda quien, venv: list(hecho["pythons"]))
     monkeypatch.setattr(subprocess, "Popen", lambda argv, **k: hecho["lanzados"].append((argv, k)))
-    monkeypatch.setattr(subprocess, "run", lambda argv, **k: hecho["corridos"].append(argv))
+
+    def correr(argv, **k):
+        hecho["corridos"].append(argv)
+        prueba = argv[1:2] == ["-c"]
+        return subprocess.CompletedProcess(argv, 0 if not prueba or hecho["gtk"] else 1)
+    monkeypatch.setattr(subprocess, "run", correr)
     monkeypatch.setattr(cli.os, "kill", lambda pid, senal: hecho["matados"].append((pid, senal)))
     hecho["pid"] = tmp_path / "cassette-fm" / "dial-ventana.pid"
     return hecho
@@ -145,3 +153,59 @@ def test_ventana_sin_terminal_lo_dice(ventana, monkeypatch, capsys):
     monkeypatch.setattr(shutil, "which", _hay("cassette"))
     assert cli.main(["dial", "--ventana"]) == 1
     assert ventana["lanzados"] == [] and "terminal" in capsys.readouterr().err
+
+
+# --- el dial de logos (GTK3), si el Python del sistema lo puede correr ---
+
+def test_ventana_con_gtk_abre_el_dial_de_logos(ventana):
+    ventana["pythons"] = ["/usr/bin/python3"]
+    ventana["gtk"] = True
+    assert cli.main(["dial", "--ventana", "--puerto", "1"]) == 0
+    [(argv, opciones)] = ventana["lanzados"]
+    assert argv[0] == "/usr/bin/python3" and argv[1].endswith("/cassette_fm/dial_gtk.py")
+    assert argv[2:] == ["--en-ventana", "--puerto", "1"]
+    assert opciones["start_new_session"] is True
+    assert ventana["corridos"] == [["/usr/bin/python3", "-c", v.PRUEBA_GTK]]
+
+
+def test_ventana_sin_gtk_abre_la_terminal(ventana):
+    ventana["pythons"] = ["/usr/bin/python3", "/usr/local/bin/python3"]
+    assert cli.main(["dial", "--ventana", "--puerto", "1"]) == 0
+    [(argv, _)] = ventana["lanzados"]
+    assert argv[:3] == ["/usr/bin/kitty", "--class", "cassette-fm.dial"]
+    assert [a[0] for a in ventana["corridos"]] == ["/usr/bin/python3", "/usr/local/bin/python3"]   # probó los dos
+
+
+def test_ventana_prueba_el_segundo_python_si_el_primero_no_tiene_gtk(ventana, monkeypatch):
+    ventana["pythons"] = ["/usr/bin/python3", "/opt/python3"]
+    original = subprocess.run
+
+    def correr(argv, **k):
+        r = original(argv, **k)
+        return subprocess.CompletedProcess(argv, 0 if argv[0] == "/opt/python3" else 1)
+    monkeypatch.setattr(subprocess, "run", correr)
+    assert cli.main(["dial", "--ventana", "--puerto", "1"]) == 0
+    assert ventana["lanzados"][0][0][0] == "/opt/python3"
+
+
+def test_dial_abierto_reconoce_el_de_gtk():
+    gtk = b"/usr/bin/python3\0/x/src/cassette_fm/dial_gtk.py\0--en-ventana\0--puerto\0" + b"7710\0"
+    assert v.dial_abierto("77", lambda pid: gtk) == 77
+    sin_marca = b"/usr/bin/python3\0/x/src/cassette_fm/dial_gtk.py\0--captura\0x.png\0"
+    assert v.dial_abierto("77", lambda pid: sin_marca) is None
+
+
+def test_pythons_del_sistema():
+    venv = "/home/ana/cassette-fm/.venv"
+    quien = lambda n: f"{venv}/bin/python3" if n == "python3" else None          # noqa: E731
+    assert v.pythons_del_sistema(quien, venv, existe=lambda r: r == "/usr/bin/python3") == ["/usr/bin/python3"]
+    quien = lambda n: "/usr/local/bin/python3"                                    # noqa: E731
+    assert v.pythons_del_sistema(quien, venv, existe=lambda r: True) == ["/usr/bin/python3", "/usr/local/bin/python3"]
+    quien = lambda n: "/usr/bin/python3"                                          # noqa: E731
+    assert v.pythons_del_sistema(quien, venv, existe=lambda r: True) == ["/usr/bin/python3"]
+    assert v.pythons_del_sistema(lambda n: None, venv, existe=lambda r: False) == []
+
+
+def test_comando_dial_gtk():
+    assert v.comando_dial_gtk("/usr/bin/python3", "/x/dial_gtk.py", 7710) == \
+        ["/usr/bin/python3", "/x/dial_gtk.py", "--en-ventana", "--puerto", "7710"]
