@@ -1098,6 +1098,20 @@ def test_cuenta_muestra_sitio_usuario_pcs_y_puente(tmp_path, monkeypatch, capsys
     assert "tok-de-la-pc" not in salida
 
 
+@pytest.mark.parametrize("piezas, texto", [(True, "guarda las piezas"), (False, "no tiene almacenamiento de piezas"),
+                                           (None, "no tiene almacenamiento de piezas")])
+def test_cuenta_dice_si_el_sitio_tiene_piezas(tmp_path, monkeypatch, capsys, piezas, texto):
+    from cassette_fm import cuenta
+    r = _rutas_lan(tmp_path, monkeypatch)
+    _escribir_cuenta(r)
+    monkeypatch.setattr(cuenta, "datos", lambda *a, **k: {"usuario": "mati", "nombre": "Mati", "pc": 1,
+                                                          "publica": True, "pcs": []})
+    sitio = {"conectado": True} if piezas is None else {"conectado": True, "piezas": piezas}
+    monkeypatch.setattr(cli, "_llamar", lambda *a, **k: {"sitio": sitio})
+    assert main(["cuenta"]) == 0
+    assert texto in capsys.readouterr().out
+
+
 def test_cuenta_con_la_radio_parada_lo_dice(tmp_path, monkeypatch, capsys):
     from cassette_fm import cuenta
     r = _rutas_lan(tmp_path, monkeypatch)

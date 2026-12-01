@@ -36,7 +36,7 @@ def esperar(condicion, timeout=3.0):
 
 
 class RelayFalso:
-    """El lado sitio del protocolo 2, en 127.0.0.1: contesta el `hola` con una `bienvenida`, guarda lo que llega por
+    """El lado sitio del protocolo 3, en 127.0.0.1: contesta el `hola` con una `bienvenida`, guarda lo que llega por
     cada conexión y puede mandar, cortar y rechazar con 401."""
 
     def __init__(self, buffer_recepcion: int | None = None):
@@ -187,7 +187,7 @@ def test_al_conectar_manda_hola_y_estado(relay, armar):
     c = relay.control()
     assert c.headers["Authorization"] == f"Bearer {CLAVE}"
     hola = relay.recibir(c)
-    assert hola == {"tipo": "hola", "protocolo": PROTOCOLO, "calidades": list(CALIDADES)} and PROTOCOLO == 2
+    assert hola == {"tipo": "hola", "protocolo": PROTOCOLO, "calidades": list(CALIDADES)} and PROTOCOLO == 3
     assert CALIDADES == (32, 64, 96, 160)             # 32: ahorro de datos (mono a 22,05 kHz)
     estado = relay.recibir(c)
     assert estado["tipo"] == "estado" and estado["seq"] == 1 and estado["estacion"] == "A"
@@ -1429,6 +1429,7 @@ def test_la_cadena_del_puente_incluye_las_de_carpetas_si_hay_secreto():
     secreto = b"s" * 32
     rock = Estacion("Rock", (Pista(ruta=Path("/m/Rock/a.mp3"), duracion=100.0, titulo="A"),))
     con = PuenteSitio(RadioFalsa(), None, "https://x.test", lambda: CLAVE, True, lambda n: ConfigDJ(), secreto=secreto)
+    con.hay_piezas = True                                           # el sitio lo dijo en la bienvenida
     cadena = con._cadena([rock])
     assert [(e["nombre"], e["tipo"]) for e in cadena["emisoras"]] == [("Rock", "mp3")]
     assert cadena["emisoras"][0]["temas"][0]["id"] == piezas.id_de(secreto, Path("/m/Rock/a.mp3"))
@@ -1445,8 +1446,173 @@ def test_la_cadena_del_puente_se_rearma_si_cambian_las_de_carpetas():
     uno = Estacion("Rock", (Pista(ruta=Path("/m/Rock/a.mp3"), duracion=100.0, titulo="A"),))
     dos = Estacion("Rock", (Pista(ruta=Path("/m/Rock/a.mp3"), duracion=100.0, titulo="A"),
                             Pista(ruta=Path("/m/Rock/b.mp3"), duracion=90.0, titulo="B")))
+    p.hay_piezas = True
     privada = Estacion("Rock", dos.pistas, publicar=False)
     assert len(p._cadena([uno])["emisoras"][0]["temas"]) == 1
     assert len(p._cadena([dos])["emisoras"][0]["temas"]) == 2
     assert p._cadena([privada])["emisoras"] == []
     assert p._cadena([dos]) is p._cadena([dos])                    # sin cambios, la misma cadena
+
+
+# --- protocolo 3: piezas ---
+
+def _rock_mp3(*nombres):
+    from pathlib import Path
+
+    from cassette_fm.biblioteca import Pista
+    return Estacion("Rock", tuple(Pista(ruta=Path(f"/m/Rock/{n}.mp3"), duracion=100.0, titulo=n) for n in nombres))
+
+
+def test_la_bienvenida_dice_si_el_sitio_tiene_piezas(relay, armar):
+    p = armar()
+    relay.recibir_tipo(relay.control(), "estado")
+    assert p.hay_piezas is False and p.info()["piezas"] is False
+    relay.bienvenida["piezas"] = True
+    p2 = armar()
+    assert esperar(lambda: p2.hay_piezas is True) and p2.info()["piezas"] is True
+
+
+def test_sin_piezas_en_el_sitio_las_de_carpetas_no_se_publican_y_el_log_lo_dice_una_vez(relay, armar, caplog,
+                                                                                         monkeypatch):
+    from cassette_fm import publicacion
+    monkeypatch.setattr(publicacion, "_avisados", set())      # el aviso es de una vez por proceso
+    relay.bienvenida.update(publica=True, piezas=False)
+    radio = RadioFalsa()
+    radio.estaciones = lambda: [_rock_mp3("a", "b")]
+    armar(radio, publica=True, secreto=b"s" * 32, intervalo_publicacion=0.05)
+    c = relay.control()
+    assert relay.recibir_tipo(c, "cadena")["emisoras"] == []
+    time.sleep(0.4)                                        # varias revisiones: el aviso sale una sola vez
+    assert caplog.text.count("el sitio no tiene almacenamiento de piezas") == 1
+
+
+def test_con_piezas_en_el_sitio_las_de_carpetas_se_publican_sin_rutas(relay, armar):
+    from cassette_fm import piezas
+    from pathlib import Path
+    relay.bienvenida.update(publica=True, piezas=True)
+    radio = RadioFalsa()
+    radio.estaciones = lambda: [_rock_mp3("a", "b")]
+    armar(radio, publica=True, secreto=b"s" * 32)
+    cadena = relay.recibir_tipo(relay.control(), "cadena")
+    assert [(e["nombre"], e["tipo"]) for e in cadena["emisoras"]] == [("Rock", "mp3")]
+    assert cadena["emisoras"][0]["temas"][0]["id"] == piezas.id_de(b"s" * 32, Path("/m/Rock/a.mp3"))
+    assert "/m/" not in json.dumps(cadena)
+    assert relay.recibir_tipo(relay.control(), "agenda")["emisora"] == "Rock"
+
+
+def test_la_cadena_cambia_si_el_sitio_pasa_a_tener_piezas(relay, armar):
+    """Una reconexión a un sitio que ahora sí tiene piezas publica las de carpetas sin reiniciar la radio."""
+    relay.bienvenida.update(publica=True, piezas=False)
+    radio = RadioFalsa()
+    radio.estaciones = lambda: [_rock_mp3("a")]
+    armar(radio, publica=True, secreto=b"s" * 32, intervalo_publicacion=0.05, entre_cadenas=0.1)
+    c = relay.control()
+    assert relay.recibir_tipo(c, "cadena")["emisoras"] == []
+    relay.bienvenida["piezas"] = True
+    c.ws.close()
+    assert esperar(lambda: len([x for x in relay.conexiones if x.ruta == "/casa/control"]) >= 2)
+    c2 = relay.control()
+    assert [e["nombre"] for e in relay.recibir_tipo(c2, "cadena", timeout=5)["emisoras"]] == ["Rock"]
+
+
+def test_consultar_ida_y_vuelta(relay, armar):
+    p = armar()
+    c = relay.control()
+    relay.recibir_tipo(c, "estado")
+    resultado = {}
+    hilo = threading.Thread(target=lambda: resultado.update(r=p.consultar(
+        {"tipo": "consultar_piezas", "ids": ["a" * 32]}, "piezas_estado")), daemon=True)
+    hilo.start()
+    pedido = relay.recibir_tipo(c, "consultar_piezas")
+    assert pedido["ids"] == ["a" * 32] and isinstance(pedido["id"], str)
+    relay.mandar(c, {"tipo": "piezas_estado", "id": "otro", "estados": {}})                 # otro id: no es para este
+    relay.mandar(c, {"tipo": "reserva", "id": pedido["id"], "estado": "subila"})            # otro tipo: tampoco
+    relay.mandar(c, {"tipo": "piezas_estado", "id": pedido["id"], "estados": {"a" * 32: "lista"}})
+    hilo.join(3)
+    assert resultado["r"] == {"tipo": "piezas_estado", "id": pedido["id"], "estados": {"a" * 32: "lista"}}
+    assert p._esperas == {}
+
+
+def test_consultar_sin_control_o_sin_respuesta_es_sin_sitio(relay, armar):
+    sin = PuenteSitio(RadioFalsa(), None, relay.sitio, lambda: CLAVE, False, lambda n: ConfigDJ())     # sin iniciar
+    with pytest.raises(SinSitio):
+        sin.consultar({"tipo": "reservar_pieza", "pieza": "a" * 32, "tamano": 4}, "reserva")
+    p = armar()
+    relay.recibir_tipo(relay.control(), "estado")
+    inicio = time.monotonic()
+    with pytest.raises(SinSitio):
+        p.consultar({"tipo": "reservar_pieza", "pieza": "a" * 32, "tamano": 4}, "reserva", timeout=0.2)
+    assert time.monotonic() - inicio < 2 and p._esperas == {}
+
+
+def test_consultar_se_corta_si_cae_el_control(relay, armar):
+    p = armar()
+    c = relay.control()
+    relay.recibir_tipo(c, "estado")
+    resultado = {}
+
+    def pedir():
+        try:
+            p.consultar({"tipo": "pieza_subida", "pieza": "a" * 32}, "pieza_verificada", timeout=10)
+        except Exception as e:
+            resultado["e"] = e
+    hilo = threading.Thread(target=pedir, daemon=True)
+    hilo.start()
+    relay.recibir_tipo(c, "pieza_subida")
+    c.ws.close()
+    hilo.join(5)
+    assert isinstance(resultado.get("e"), SinSitio)
+
+
+def test_oyentes_mp3_llega_a_quien_lo_espera(relay, armar):
+    recibidos = queue.Queue()
+    p = armar()
+    p.al_oyentes_mp3 = recibidos.put
+    c = relay.control()
+    relay.recibir_tipo(c, "estado")
+    relay.mandar(c, {"tipo": "oyentes_mp3", "emisoras": ["Rock", "Jazz"]})
+    assert recibidos.get(timeout=3) == frozenset({"Rock", "Jazz"})
+    relay.mandar(c, {"tipo": "oyentes_mp3", "emisoras": "Rock"})            # mal formado: se ignora
+    relay.mandar(c, {"tipo": "oyentes_mp3", "emisoras": ["Rock", 3]})
+    relay.mandar(c, {"tipo": "oyentes_mp3", "emisoras": []})
+    assert recibidos.get(timeout=3) == frozenset() and recibidos.empty()
+
+
+def test_al_perder_el_control_se_dan_por_idos_los_oyentes_mp3(relay, armar):
+    """El sitio no vuelve a mandar una lista vacía al reconectar: si la PC se quedara con la vieja, subiría para nadie."""
+    recibidos = queue.Queue()
+    p = armar()
+    p.al_oyentes_mp3 = recibidos.put
+    c = relay.control()
+    relay.recibir_tipo(c, "estado")
+    relay.mandar(c, {"tipo": "oyentes_mp3", "emisoras": ["Rock"]})
+    assert recibidos.get(timeout=3) == frozenset({"Rock"})
+    c.ws.close()
+    assert recibidos.get(timeout=3) == frozenset()
+
+
+def test_un_empuje_de_piezas_llega_a_al_piezas_y_uno_con_id_no(relay, armar):
+    recibidos = queue.Queue()
+    p = armar()
+    p.al_piezas = recibidos.put
+    c = relay.control()
+    relay.recibir_tipo(c, "estado")
+    empuje = {"tipo": "piezas", "usuario": "juan", "emisora": "Rock", "piezas": [{"id": "a" * 32, "estado": "lista"}]}
+    relay.mandar(c, {"tipo": "piezas", "id": "nadie-lo-espera", "piezas": []})       # la respuesta a un pedido que no está
+    relay.mandar(c, empuje)
+    assert recibidos.get(timeout=3) == empuje and recibidos.empty()
+
+
+def test_un_empuje_mal_formado_o_sin_quien_lo_escuche_se_ignora(relay, armar, caplog):
+    p = armar()
+    c = relay.control()
+    relay.recibir_tipo(c, "estado")
+    relay.mandar(c, {"tipo": "piezas", "usuario": "juan", "emisora": "Rock", "piezas": []})   # nadie escucha: nada pasa
+    time.sleep(0.3)
+    recibidos = queue.Queue()
+    p.al_piezas = recibidos.put
+    relay.mandar(c, {"tipo": "piezas", "usuario": "juan", "emisora": "Rock", "piezas": "no"})
+    relay.mandar(c, {"tipo": "piezas", "usuario": 3, "emisora": "Rock", "piezas": []})
+    relay.mandar(c, {"tipo": "piezas", "usuario": "juan", "emisora": "Rock", "piezas": [{"id": "x"}, 3]})
+    time.sleep(0.3)
+    assert recibidos.empty()

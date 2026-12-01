@@ -3,8 +3,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
-CALIDADES = (32, 64, 96, 160)      # kbps que sube la PC (protocolo del puente, versión 2)
-PROTOCOLO = 2
+CALIDADES = (32, 64, 96, 160)      # kbps que sube la PC (protocolo del puente, versión 3)
+PROTOCOLO = 3
 
 _MIN_CLAVE = 8
 _GB = 1_000_000_000

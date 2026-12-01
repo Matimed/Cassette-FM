@@ -176,7 +176,7 @@ def iniciar_sitio(config: Config, rutas: Rutas, radio, router, difusores, dj_de:
     def info() -> dict:
         datos = puente.info()
         return {clave: datos[clave] for clave in ("conectado", "conectado_hace", "error", "subiendo", "usuario",
-                                                   "publica")}
+                                                   "publica", "piezas")}
 
     return puente.cerrar, info, ajenas
 

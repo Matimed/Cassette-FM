@@ -691,7 +691,9 @@ def _estado_del_puente(puerto: int) -> str:
     if sitio is None:
         return "el servicio corre sin el puente (reinicialo para que se conecte)"
     if sitio.get("conectado"):
-        return "conectado"
+        if sitio.get("piezas"):
+            return "conectado (el sitio guarda las piezas de las emisoras de carpetas)"
+        return "conectado (el sitio no tiene almacenamiento de piezas: las emisoras de carpetas no se comparten)"
     return "sin conexión con el sitio (se reintenta solo)" + (f": {sitio['error']}" if sitio.get("error") else "")
 
 

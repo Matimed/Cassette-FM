@@ -1067,7 +1067,7 @@ class PuenteFalso:
 
     def info(self):
         return {"conectado": True, "conectado_hace": 12.0, "error": None, "subiendo": [96], "usuario": "ana",
-                "publica": True, "otra": "cosa"}
+                "publica": True, "piezas": True, "otra": "cosa"}
 
 
 def _con_cuenta(rutas, publica=True):
@@ -1099,7 +1099,7 @@ def test_con_cuenta_arranca_el_puente_y_cierra(tmp_path):
     assert p.iniciado and p.radio is radio and p.difusores is difusores and p.dj_de is _dj_de
     assert (p.sitio, p.token(), p.publica, p.usuario) == ("https://radio.ejemplo.com", "token-de-la-pc", False, "ana")
     assert info() == {"conectado": True, "conectado_hace": 12.0, "error": None, "subiendo": [96], "usuario": "ana",
-                      "publica": True}
+                      "publica": True, "piezas": True}
     cerrar()
     assert p.cerrado
 

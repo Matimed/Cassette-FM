@@ -3,9 +3,11 @@ y la agenda de cada emisora (si es la PC que publica), reporta su estado de rece
 del bus.
 
 Un WebSocket de control permanente (`/casa/control`) y, mientras el sitio pida una calidad, uno de audio por calidad
-(`/casa/audio?calidad=<kbps>`). Todo con `Authorization: Bearer <token de la PC>`; se reconecta solo. Es el protocolo 2
+(`/casa/audio?calidad=<kbps>`). Todo con `Authorization: Bearer <token de la PC>`; se reconecta solo. Es el protocolo 3
 (el lado del sitio está en relay/cassette_relay/receptores.py): `hola` → `bienvenida` (con las versiones que el sitio
-ya tiene) → `cadena` y `agenda` de lo que cambió → `estado`."""
+ya tiene y si tiene almacenamiento de piezas) → `cadena` y `agenda` de lo que cambió → `estado`. Las piezas de las
+emisoras MP3 viajan por consultas (`consultar`: se manda un mensaje con `id` y se espera la respuesta con ese `id`) y por
+dos avisos del sitio: `oyentes_mp3` (a quién se le tiene que subir) y `piezas` (una pieza pedida ya está lista)."""
 import json
 import logging
 import math
@@ -38,7 +40,7 @@ _log = logging.getLogger("cassette_fm")
 _log_ws = logging.getLogger("cassette_fm.puente_sitio.websocket")
 _log_ws.setLevel(logging.INFO)
 
-PROTOCOLO = 2
+PROTOCOLO = 3
 CALIDADES = (32, 64, 96, 160)
 # lo que se espera la respuesta a un `pedir_emisora` de una orden `sintonizar` del sitio: menos que los 10 s que el sitio
 # espera el resultado de la orden, así el error llega como error y no como "no respondió"
@@ -52,6 +54,8 @@ _VUELTA_AUDIO = 0.2            # cada cuánto una conexión de audio mira si sig
 _BUFFER_ENVIO_BYTES = 8192     # como en la LAN: que el atraso no se esconda en el kernel
 # lo que el sitio empuja sobre emisoras de otras cadenas y sobre quién escucha: se le pasa a `PuenteSitio.al_mensaje`
 _EMPUJES = ("directorio", "presencia", "agenda_ajena", "emisora_quitada")
+# las respuestas a una `consulta` (llevan el `id` del mensaje que contestan); `emisora` y `piezas` sin `id` son empujes
+_RESPUESTAS = ("emisora", "piezas_estado", "reserva", "pieza_verificada", "piezas")
 
 
 def mensaje_estado(estado: dict, seq: int, propio: str | None = None, desfase: float | None = None) -> dict:
@@ -79,6 +83,13 @@ def subir_icono(url: str, token: str, datos: bytes, tipo: str) -> None:
                                     headers={"Authorization": f"Bearer {token}", "Content-Type": tipo})
     with _abrir_sin_redireccion(pedido, timeout=15) as respuesta:
         respuesta.read()
+
+
+def _empuje_de_piezas_valido(mensaje: dict) -> bool:
+    """Un `piezas` sin `id`: de qué emisora de quién y una lista de piezas, cada una con su `id`."""
+    piezas = mensaje.get("piezas")
+    return (isinstance(mensaje.get("usuario"), str) and isinstance(mensaje.get("emisora"), str)
+            and isinstance(piezas, list) and all(isinstance(p, dict) and isinstance(p.get("id"), str) for p in piezas))
 
 
 class Espera:
@@ -135,6 +146,7 @@ class PuenteSitio:
                  secreto: bytes | None = None):
         self._radio = radio
         self._secreto = secreto                    # el de los ids de los temas (piezas.py); None: sin emisoras MP3
+        self.hay_piezas = False                    # el sitio tiene almacenamiento de piezas (de la bienvenida)
         self._difusores = difusores
         self._sitio = sitio.rstrip("/")
         self._url = url_puente(self._sitio)
@@ -184,8 +196,13 @@ class PuenteSitio:
         # emisoras ajenas: lo conecta el servicio
         self.al_mensaje: Callable[[dict], None] | None = None   # recibe lo que el sitio empuja (`_EMPUJES` y `emisora`)
         self.ajenas = None                                       # `Ajenas`: las órdenes de sintonizar emisoras de otros
+        # piezas (los conecta el servicio): a quién le tiene que subir (las emisoras MP3 propias con oyentes en otra PC) y
+        # las piezas pedidas que el sitio dice que ya están listas; los dos corren en el hilo de las órdenes
+        self.al_oyentes_mp3: Callable[[frozenset[str]], None] | None = None
+        self.al_piezas: Callable[[dict], None] | None = None
         self._ws_sesion = None                   # el control, ya con la bienvenida (antes no se le pide nada al sitio)
-        self._esperas: dict[str, tuple[threading.Event, list]] = {}   # pedir_emisora en curso, por id (bajo `_lock`)
+        # consultas en curso por id: (se espera, dónde queda la respuesta, el tipo de respuesta) (bajo `_lock`)
+        self._esperas: dict[str, tuple[threading.Event, list, str]] = {}
         # orden de llegada al control (solo su hilo lo usa): un empuje de la agenda de una emisora que llegó antes que
         # la respuesta a su último `pedir_emisora` es más viejo que lo que esa respuesta trajo y no se aplica
         self._llegadas = count()
@@ -227,7 +244,8 @@ class PuenteSitio:
             subiendo = sorted(k for k, a in self._audios.items() if a.ws is not None)
             hace = self._reloj() - self._desde if self._desde is not None else None
             return {"conectado": self._ws is not None, "conectado_hace": hace, "error": self._error,
-                    "subiendo": subiendo, "usuario": self._usuario, "publica": self._publica}
+                    "subiendo": subiendo, "usuario": self._usuario, "publica": self._publica,
+                    "piezas": self.hay_piezas}
 
     def _al_cambiar(self) -> None:
         self._cambio.set()
@@ -286,7 +304,7 @@ class PuenteSitio:
                 with self._lock:
                     self._ws = self._ws_sesion = self._desde = None
                     self._control_caido_desde = self._reloj()
-                    for evento, _ in self._esperas.values():       # los pedidos en curso no esperan una respuesta que no viene
+                    for evento, *_ in self._esperas.values():       # los pedidos en curso no esperan una respuesta que no viene
                         evento.set()
                 self._sin_control()
                 ws.close()
@@ -300,6 +318,7 @@ class PuenteSitio:
                 self._esperar(self._espera.siguiente())
 
     def _sin_control(self) -> None:
+        self._entregar_oyentes_mp3(frozenset())        # el sitio no repite una lista vacía al reconectar: se da por idos
         ajenas = self.ajenas
         if ajenas is not None:
             try:
@@ -407,6 +426,7 @@ class PuenteSitio:
         if isinstance(hora, (int, float)) and not isinstance(hora, bool) and math.isfinite(hora):
             self.desfase_reloj = hora - (antes + llegada) / 2
         usuario, publica = bienvenida.get("usuario"), bienvenida.get("publica")
+        self.hay_piezas = bienvenida.get("piezas") is True
         with self._lock:
             if isinstance(usuario, str):
                 self._usuario = usuario
@@ -455,7 +475,7 @@ class PuenteSitio:
             self._sitio_agendas = {n: v for n, v in self._sitio_agendas.items() if n in nombres}
             nueva = True
             _log.info("puente al sitio: se publicó la cadena (%d emisoras)", len(nombres))
-        for nombre, agenda in publicacion.agendas(estaciones, self._secreto).items():
+        for nombre, agenda in publicacion.agendas(estaciones, self._secreto_de_piezas()).items():
             if self._sitio_agendas.get(nombre) != agenda["version"]:
                 self._mandar(ws, {"tipo": "agenda", "emisora": nombre, **agenda})
                 self._sitio_agendas[nombre] = agenda["version"]
@@ -477,11 +497,18 @@ class PuenteSitio:
     def _cadena(self, estaciones) -> dict:
         """La cadena de estas estaciones; la anterior si nada de lo que la define cambió (armarla y su versión cuestan
         con playlists largas, y se revisa seguido). Las tuplas de temas se comparan primero por identidad."""
-        clave = tuple((e.nombre, e.pistas, (dj := self._dj_de(e.nombre)).voz, dj.idioma, e.publicar)
-                      for e in estaciones if e.fuente in ("spotify", "carpeta"))
+        secreto = self._secreto_de_piezas()
+        clave = (secreto is not None,
+                 *((e.nombre, e.pistas, (dj := self._dj_de(e.nombre)).voz, dj.idioma, e.publicar)
+                   for e in estaciones if e.fuente in ("spotify", "carpeta")))
         if self._cadena_cache is None or self._cadena_cache[0] != clave:
-            self._cadena_cache = (clave, publicacion.cadena(estaciones, self._dj_de, self._secreto))
+            self._cadena_cache = (clave, publicacion.cadena(estaciones, self._dj_de, secreto))
         return self._cadena_cache[1]
+
+    def _secreto_de_piezas(self) -> bytes | None:
+        """El secreto de los ids solo si el sitio tiene dónde guardar las piezas: sin él las emisoras de carpetas no se
+        publican (`publicacion` lo avisa en el log una vez)."""
+        return self._secreto if self.hay_piezas else None
 
     def _mandar(self, ws, mensaje: dict) -> None:
         self._mandar_texto(ws, json.dumps(mensaje, ensure_ascii=False))
@@ -514,8 +541,10 @@ class PuenteSitio:
                 self._logos.put(nombre)
         elif tipo == "demanda":
             self._demanda(mensaje)
-        elif tipo == "emisora":
-            self._emisora(ws, mensaje)
+        elif tipo in _RESPUESTAS:
+            self._respuesta(ws, mensaje)
+        elif tipo == "oyentes_mp3":
+            self._ordenes.put((ws, mensaje, next(self._llegadas)))
         elif tipo in _EMPUJES:
             self._ordenes.put((ws, mensaje, next(self._llegadas)))    # a su hilo: actualizar la radio puede tardar
         else:
@@ -532,8 +561,14 @@ class PuenteSitio:
         """Le pide al sitio el catálogo y la agenda de una emisora de la cadena de `usuario` y espera su `emisora`.
         `SinSitio` si no hay control o el sitio no contesta a tiempo. No desde el hilo del control (que es el que
         entrega la respuesta)."""
+        return self.consultar({"tipo": "pedir_emisora", "usuario": usuario, "emisora": nombre}, "emisora", timeout)
+
+    def consultar(self, mensaje: dict, respuesta: str, timeout: float = 10.0) -> dict:
+        """Le manda `mensaje` al sitio con un `id` nuevo y espera el mensaje de tipo `respuesta` con ese `id`. `SinSitio`
+        si no hay control (o se corta mientras se espera) o el sitio no contesta a tiempo. No desde el hilo del control
+        (que es el que entrega la respuesta)."""
         ident = uuid.uuid4().hex
-        espera: tuple[threading.Event, list] = (threading.Event(), [])
+        espera: tuple[threading.Event, list, str] = (threading.Event(), [], respuesta)
         with self._lock:
             ws = self._ws_sesion
             if ws is None:
@@ -541,7 +576,7 @@ class PuenteSitio:
             self._esperas[ident] = espera
         try:
             try:
-                self._mandar(ws, {"tipo": "pedir_emisora", "id": ident, "usuario": usuario, "emisora": nombre})
+                self._mandar(ws, {**mensaje, "id": ident})
             except (ConnectionClosed, OSError):
                 raise SinSitio() from None
             if not espera[0].wait(timeout) or not espera[1]:
@@ -551,32 +586,55 @@ class PuenteSitio:
             with self._lock:
                 self._esperas.pop(ident, None)
 
-    def _emisora(self, ws, mensaje: dict) -> None:
-        """Una `emisora`: con `id`, la respuesta a un `pedir_emisora` (quien espera la recibe; si nadie, se ignora); sin
-        `id`, la emisora sintonizada que cambió de catálogo."""
-        ident = mensaje.get("id")
+    def _respuesta(self, ws, mensaje: dict) -> None:
+        """`emisora`, `piezas_estado`, `reserva`, `pieza_verificada` y `piezas`: con `id` son la respuesta a una consulta
+        (quien espera la recibe; si nadie, o es de otro tipo del que espera, se ignora); sin `id`, un empuje del sitio:
+        la emisora sintonizada que cambió de catálogo, o piezas pedidas que ya están listas."""
+        ident, tipo = mensaje.get("id"), mensaje["tipo"]
         if ident is None:
-            self._ordenes.put((ws, mensaje, next(self._llegadas)))
+            if tipo in ("emisora", "piezas"):
+                self._ordenes.put((ws, mensaje, next(self._llegadas)))
             return
-        self._ultima_respuesta = ((mensaje.get("usuario"), mensaje.get("emisora")), next(self._llegadas))
+        if tipo == "emisora":
+            self._ultima_respuesta = ((mensaje.get("usuario"), mensaje.get("emisora")), next(self._llegadas))
         with self._lock:
             espera = self._esperas.get(ident) if isinstance(ident, str) else None
-            if espera is not None:
+            if espera is not None and espera[2] == tipo:
                 espera[1].append(mensaje)
                 espera[0].set()
 
     def _entregar(self, mensaje: dict, llegada: int) -> None:
+        tipo = mensaje["tipo"]
+        if tipo == "oyentes_mp3":
+            emisoras = mensaje.get("emisoras")
+            if isinstance(emisoras, list) and all(isinstance(e, str) for e in emisoras):
+                self._entregar_oyentes_mp3(frozenset(emisoras))
+            else:
+                _log.warning("puente al sitio: oyentes_mp3 mal formado; se ignora")
+            return
+        if tipo == "piezas":
+            if self.al_piezas is not None and _empuje_de_piezas_valido(mensaje):
+                self._llamar("piezas", self.al_piezas, mensaje)
+            return
         al_mensaje = self.al_mensaje
         if al_mensaje is None:
             return
         respuesta = self._ultima_respuesta
-        if (mensaje["tipo"] in ("agenda_ajena", "emisora") and respuesta is not None
+        if (tipo in ("agenda_ajena", "emisora") and respuesta is not None
                 and respuesta[0] == (mensaje.get("usuario"), mensaje.get("emisora")) and llegada < respuesta[1]):
             return                  # más viejo que lo que trajo la respuesta de un pedir_emisora (de esa misma emisora)
+        self._llamar(str(tipo), al_mensaje, mensaje)
+
+    def _entregar_oyentes_mp3(self, emisoras: frozenset[str]) -> None:
+        if self.al_oyentes_mp3 is not None:
+            self._llamar("oyentes_mp3", self.al_oyentes_mp3, emisoras)
+
+    @staticmethod
+    def _llamar(que: str, funcion: Callable, argumento) -> None:
         try:
-            al_mensaje(mensaje)
+            funcion(argumento)
         except Exception:
-            _log.exception("puente al sitio: error al atender un %r del sitio", str(mensaje.get("tipo"))[:40])
+            _log.exception("puente al sitio: error al atender un %r del sitio", que[:40])
 
     # --- audio ---
 

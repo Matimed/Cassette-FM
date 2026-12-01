@@ -1,5 +1,5 @@
 """El lado de las PC: un receptor por cada PC conectada (su WebSocket de control, uno de audio por calidad y sus
-oyentes) y la subida de logos (protocolo versión 2, docs/superpowers/specs/2026-11-19-puente-nube-design.md).
+oyentes) y la subida de logos (protocolo versión 3, docs/superpowers/specs/2026-11-19-puente-nube-design.md).
 
 Cada PC entra con su propio token. Lo que sabe el sitio de la cadena y los logos lo guarda `cadenas` (otro módulo, que
 se le inyecta): acá solo se atiende el protocolo."""
