@@ -1,6 +1,6 @@
 """Configuración del sitio central: todo por variables de entorno (Render las carga como secretos)."""
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 CALIDADES = (32, 64, 96, 160)      # kbps que sube la PC (protocolo del puente, versión 2)
 PROTOCOLO = 2
@@ -11,6 +11,16 @@ _GB = 1_000_000_000
 
 class ErrorConfig(Exception):
     """Falta una variable o tiene un valor inválido. El mensaje nunca incluye el valor."""
+
+
+@dataclass(frozen=True)
+class ConfigS3:
+    """El almacenamiento S3 de las piezas. La clave y el secreto no salen de acá ni se muestran."""
+    endpoint: str
+    region: str
+    bucket: str
+    clave_id: str = field(repr=False)
+    secreto: str = field(repr=False)
 
 
 @dataclass(frozen=True)
@@ -34,6 +44,14 @@ class Ajustes:
     entre_difusiones: float = 1.0  # s mínimos entre dos repartos del directorio (y dos de la presencia) a las PCs
     max_pedidos_emisora: int = 30  # `pedir_emisora` por minuto y por PC; los de más se contestan con un error
     max_bytes_emisora_hora: int = 30_000_000  # bytes de respuestas a `pedir_emisora` por hora y por PC
+    s3: ConfigS3 | None = None    # el almacenamiento de las piezas; sin él, el sitio no ofrece piezas
+    piezas_max_bytes: int = 9_000_000_000  # tope de lo que guarda el sitio en el bucket (PIEZAS_MAX_GB)
+    piezas_links_hora: int = 240  # links de bajada por hora y por cuenta
+    piezas_limite_a: int = 1_000_000      # operaciones clase A por mes del plan gratuito
+    piezas_limite_b: int = 10_000_000     # operaciones clase B por mes del plan gratuito
+    piezas_limite_salida: int | None = None  # bytes de salida por mes del plan (None: sin límite)
+    piezas_corte: float = 0.80    # fracción de cualquier rubro del plan a la que se deja de firmar
+    piezas_guardar_cada: float = 600.0  # s entre dos guardados del índice en la base (si cambió)
 
 
 def _clave(env: Mapping[str, str], nombre: str, que_es: str) -> str:
@@ -59,6 +77,32 @@ def _fraccion(env: Mapping[str, str], nombre: str, por_defecto: str) -> float:
     return valor
 
 
+_VARIABLES_S3 = ("S3_ENDPOINT", "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY", "S3_BUCKET")
+
+
+def _s3(env: Mapping[str, str]) -> ConfigS3 | None:
+    valores = {n: (env.get(n) or "").strip() for n in _VARIABLES_S3}
+    if not any(valores.values()):
+        return None
+    faltan = [n for n, v in valores.items() if not v]
+    if faltan:
+        raise ErrorConfig("el almacenamiento S3 pide las 4 variables juntas; falta " + ", ".join(faltan))
+    return ConfigS3(endpoint=valores["S3_ENDPOINT"], region=(env.get("S3_REGION") or "").strip() or "auto",
+                    bucket=valores["S3_BUCKET"], clave_id=valores["S3_ACCESS_KEY_ID"],
+                    secreto=valores["S3_SECRET_ACCESS_KEY"])
+
+
+def _entero(env: Mapping[str, str], nombre: str, por_defecto: str) -> int:
+    crudo = (env.get(nombre) or por_defecto).strip()
+    try:
+        valor = int(crudo)
+    except ValueError:
+        raise ErrorConfig(f"{nombre} tiene que ser un número entero mayor que 0") from None
+    if valor <= 0:
+        raise ErrorConfig(f"{nombre} tiene que ser un número entero mayor que 0")
+    return valor
+
+
 def desde_entorno(env: Mapping[str, str]) -> Ajustes:
     codigo = _clave(env, "CODIGO_GRUPO", "el código que da acceso al grupo para registrarse")
     admin = _clave(env, "ADMIN_PASSWORD", "la clave de la administración del sitio")
@@ -76,6 +120,17 @@ def desde_entorno(env: Mapping[str, str]) -> Ajustes:
     aviso = _fraccion(env, "AVISO_TRAFICO", "0.80")
     if aviso >= corte:
         raise ErrorConfig("AVISO_TRAFICO tiene que ser menor que CORTE_TRAFICO")
+    max_gb = _numero(env, "PIEZAS_MAX_GB", "9")
+    if not 0 < max_gb < 1e6:
+        raise ErrorConfig("PIEZAS_MAX_GB tiene que ser mayor que 0 (y razonable)")
+    salida = None
+    if (env.get("PIEZAS_LIMITE_SALIDA_GB") or "").strip():
+        gb_salida = _numero(env, "PIEZAS_LIMITE_SALIDA_GB", "0")
+        if not 0 < gb_salida < 1e6:
+            raise ErrorConfig("PIEZAS_LIMITE_SALIDA_GB tiene que ser mayor que 0 (y razonable)")
+        salida = round(gb_salida * _GB)
     base = (env.get("DATABASE_URL") or "").strip() or None
     return Ajustes(codigo_grupo=codigo, clave_admin=admin, base_datos=base, puerto=puerto,
-                   limite_trafico=round(gb * _GB), corte_trafico=corte, aviso_trafico=aviso)
+                   limite_trafico=round(gb * _GB), corte_trafico=corte, aviso_trafico=aviso,
+                   s3=_s3(env), piezas_max_bytes=round(max_gb * _GB),
+                   piezas_links_hora=_entero(env, "PIEZAS_LINKS_HORA", "240"), piezas_limite_salida=salida)

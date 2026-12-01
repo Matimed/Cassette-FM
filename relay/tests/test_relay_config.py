@@ -83,3 +83,52 @@ def test_puerto_invalido(puerto):
 def test_variables_viejas_no_existen():
     with pytest.raises(ErrorConfig, match="CODIGO_GRUPO"):
         desde_entorno({"INGEST_TOKEN": "t" * 40, "MASTER_PASSWORD": "clave-larga"})
+
+
+S3_COMPLETO = {"S3_ENDPOINT": "https://s3.ejemplo.com", "S3_ACCESS_KEY_ID": "id-de-la-clave",
+               "S3_SECRET_ACCESS_KEY": "secreto-de-la-clave", "S3_BUCKET": "cubo"}
+
+
+def test_sin_variables_s3_no_hay_almacenamiento():
+    a = desde_entorno(BASE)
+    assert a.s3 is None
+    assert (a.piezas_max_bytes, a.piezas_links_hora, a.piezas_limite_a, a.piezas_limite_b) == (
+        9_000_000_000, 240, 1_000_000, 10_000_000)
+    assert (a.piezas_limite_salida, a.piezas_corte, a.piezas_guardar_cada) == (None, 0.80, 600.0)
+
+
+def test_lee_el_almacenamiento_s3():
+    a = desde_entorno({**BASE, **S3_COMPLETO})
+    assert a.s3 is not None
+    assert (a.s3.endpoint, a.s3.region, a.s3.bucket) == ("https://s3.ejemplo.com", "auto", "cubo")
+    assert (a.s3.clave_id, a.s3.secreto) == ("id-de-la-clave", "secreto-de-la-clave")
+    assert desde_entorno({**BASE, **S3_COMPLETO, "S3_REGION": "us-west-004"}).s3.region == "us-west-004"
+
+
+@pytest.mark.parametrize("falta", sorted(S3_COMPLETO))
+def test_con_una_sola_variable_s3_de_menos_es_error_sin_el_valor(falta):
+    env = {**BASE, **S3_COMPLETO}
+    del env[falta]
+    with pytest.raises(ErrorConfig, match=falta) as e:
+        desde_entorno(env)
+    for valor in S3_COMPLETO.values():
+        assert valor not in str(e.value)
+
+
+@pytest.mark.parametrize("variable", sorted(S3_COMPLETO))
+def test_con_una_sola_variable_s3_es_error_sin_el_valor(variable):
+    with pytest.raises(ErrorConfig, match="S3_") as e:
+        desde_entorno({**BASE, variable: S3_COMPLETO[variable]})
+    assert S3_COMPLETO[variable] not in str(e.value)
+
+
+def test_limites_de_las_piezas():
+    a = desde_entorno({**BASE, "PIEZAS_MAX_GB": "2.5", "PIEZAS_LINKS_HORA": "100", "PIEZAS_LIMITE_SALIDA_GB": "30"})
+    assert (a.piezas_max_bytes, a.piezas_links_hora, a.piezas_limite_salida) == (2_500_000_000, 100, 30_000_000_000)
+
+
+@pytest.mark.parametrize("extra", [{"PIEZAS_MAX_GB": "0"}, {"PIEZAS_MAX_GB": "mucho"}, {"PIEZAS_LINKS_HORA": "0"},
+                                   {"PIEZAS_LINKS_HORA": "1.5"}, {"PIEZAS_LIMITE_SALIDA_GB": "-1"}])
+def test_limites_de_las_piezas_invalidos(extra):
+    with pytest.raises(ErrorConfig, match=next(iter(extra))):
+        desde_entorno({**BASE, **extra})
