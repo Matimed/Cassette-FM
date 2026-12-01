@@ -113,10 +113,20 @@ def _publicables(estaciones: list[Estacion], secreto: bytes | None = None) -> li
     return elegidas
 
 
+SIN_TITULO = "Sin título"
+
+
+def _titulo_mp3(p) -> str:
+    """El título de un tema de carpeta: sin tag de título el escaneo usa el nombre del archivo, y ese no sale de la PC."""
+    if p.cancion is None and p.ruta is not None and p.titulo == p.ruta.stem:
+        return SIN_TITULO
+    return p.titulo
+
+
 def _temas_de(e: Estacion, secreto: bytes | None) -> list[dict | None]:
     if e.fuente == "carpeta":
         # el orden base de la agenda: el oyente arma su emisora con estos temas, en este orden
-        return [_tema_mp3({"id": piezas.id_de(secreto, p.ruta), "duracion": p.duracion, "titulo": p.titulo,
+        return [_tema_mp3({"id": piezas.id_de(secreto, p.ruta), "duracion": p.duracion, "titulo": _titulo_mp3(p),
                            "artista": p.artista, "cancion": p.cancion, "album": p.album, "isrc": p.isrc}, e.nombre)
                 for p in sorted(e.pistas, key=lambda p: p.clave)]
     return [_tema({"uri": p.uri, "duracion": p.duracion, "titulo": p.titulo, "artista": p.artista,

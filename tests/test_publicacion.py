@@ -154,6 +154,15 @@ def test_cadena_publica_las_de_carpetas_sin_rutas():
     assert c["emisoras"][1]["tipo"] == "spotify" and "uri" in c["emisoras"][1]["temas"][0]
 
 
+def test_cadena_no_publica_el_nombre_del_archivo_de_un_tema_sin_tag_de_titulo():
+    # sin tag de título, el escaneo deja el nombre del archivo (sin extensión) como título
+    sin_tag = mp3("Mi Secreto - pista 01", titulo="Mi Secreto - pista 01", artista=None, cancion=None)
+    c = publicacion.cadena([carpeta("Rock", sin_tag, mp3("b"))], dj_de, SECRETO)
+    texto = json.dumps(c, ensure_ascii=False)
+    assert "Mi Secreto" not in texto and "pista 01" not in texto
+    assert {t["titulo"] for t in c["emisoras"][0]["temas"]} == {publicacion.SIN_TITULO, "Artista - b"}
+
+
 def test_cadena_ordena_los_temas_por_clave_aunque_lleguen_desordenados():
     c = publicacion.cadena([carpeta("Rock", mp3("b"), mp3("c"), mp3("a"))], dj_de, SECRETO)
     ids = [t["id"] for t in c["emisoras"][0]["temas"]]

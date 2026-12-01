@@ -19,21 +19,37 @@ def publicable(duracion: float) -> bool:
 
 
 def leer_secreto(ruta: Path) -> bytes:
-    """El secreto local de los ids; lo crea (32 bytes al azar, modo 600) la primera vez."""
+    """El secreto local de los ids; lo crea (32 bytes al azar, modo 600) la primera vez. Dos procesos a la vez terminan
+    con el mismo secreto: el archivo aparece ya completo y el que llega segundo usa el que encuentra."""
     ruta = Path(ruta)
     try:
         existente = ruta.read_bytes()
     except FileNotFoundError:
         existente = b""
     if existente:
+        try:
+            os.chmod(ruta, 0o600)
+        except OSError:
+            pass
         return existente
     secreto = secrets.token_bytes(_BYTES_SECRETO)
     ruta.parent.mkdir(parents=True, exist_ok=True)
-    tmp = ruta.with_name(ruta.name + ".tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "wb") as f:
-        f.write(secreto)
-    os.replace(tmp, ruta)
+    tmp = ruta.with_name(f"{ruta.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(secreto)
+        try:
+            os.link(tmp, ruta)                 # falla si otro lo creó entre la lectura y ahora
+        except FileExistsError:
+            ganador = ruta.read_bytes()
+            if ganador:
+                return ganador
+            os.replace(tmp, ruta)              # existía vacío (restos de un fallo): se completa
+        except OSError:                        # el sistema de archivos no tiene links duros
+            os.replace(tmp, ruta)
+    finally:
+        tmp.unlink(missing_ok=True)
     return secreto
 
 
