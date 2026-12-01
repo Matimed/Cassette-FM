@@ -354,3 +354,26 @@ def test_piezas_sobreviven_a_reconectar():
         finally:
             await b.cerrar()
     asyncio.run(principal())
+
+
+def test_guardar_piezas_es_atomico_en_postgres():
+    """Si una pieza de la tanda no se puede guardar (su cuenta no existe), no queda guardada ninguna de la tanda, ni se
+    borra nada de lo que había."""
+    dsn = os.environ.get("CASSETTE_TEST_PG")
+    if not dsn:
+        pytest.skip("sin CASSETTE_TEST_PG: correr scripts/postgres-de-prueba.sh")
+
+    async def principal():
+        await _vaciar_postgres(dsn)
+        a = await AlmacenPostgres.conectar(dsn)
+        try:
+            ana = await a.crear_cuenta("ana", "Ana")
+            vieja = Pieza(ana.id, "a" * 32, 5, "lista", 1.5, 2.5, None)
+            await a.guardar_piezas([vieja], [])
+            with pytest.raises(Exception):
+                await a.guardar_piezas([Pieza(ana.id, "b" * 32, 7, "lista", 1.0, 1.0, None),
+                                        Pieza(9999, "c" * 32, 7, "lista", 1.0, 1.0, None)], [(ana.id, "a" * 32)])
+            assert await a.piezas() == [vieja]
+        finally:
+            await a.cerrar()
+    asyncio.run(principal())
