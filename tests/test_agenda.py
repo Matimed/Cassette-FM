@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 import sys
@@ -292,3 +293,37 @@ def test_transiciones_incluyen_el_pedido():
 def test_corrimiento_total_cuenta_los_pedidos_en_curso():
     e = _replace(E, corrimiento=12.0, pedidos=(Pedido(PEDIDO, T0), Pedido(OTRO, T0 + 180)))
     assert corrimiento_total(e) == pytest.approx(12.0 + 180 + 90)
+
+
+def test_orden_fijo_da_la_misma_secuencia_que_el_dueno():
+    # rutas cuyo orden alfabético difiere del de los ids, y duraciones sin representación exacta
+    pistas = [Pista(ruta=Path(f"/m/{c}.mp3"), duracion=d, titulo=c)
+              for c, d in [("b", 181.1), ("a", 203.37), ("d", 99.99), ("c", 240.0001), ("e", 3.3)]]
+    dueno = Estacion("Rock", tuple(pistas))
+    base = sorted(pistas, key=lambda p: p.clave)
+    ids = ["ff", "00", "7a", "c3", "11"]              # otro orden si se ordenara por clave
+    oyente = Estacion("Rock", tuple(Pista(ruta=None, duracion=json.loads(json.dumps(p.duracion)), titulo=p.titulo,
+                                          fuente="pieza", id_pieza=i) for p, i in zip(base, ids)), orden_fijo=True)
+    for t in (EPOCA + 1, EPOCA + 12_345.6, EPOCA + 9e6 + 0.5):
+        a, b = islice(secuencia(dueno, t), 12), islice(secuencia(oyente, t), 12)
+        assert [(p.titulo, round(s, 6)) for p, s in a] == [(p.titulo, round(s, 6)) for p, s in b]
+
+
+def test_la_clave_de_una_pieza_es_su_id():
+    assert Pista(ruta=None, duracion=1.0, titulo="x", fuente="pieza", id_pieza="ab" * 16).clave == "ab" * 16
+
+
+def test_orden_fijo_no_cambia_la_emisora_local():
+    # la salida de la versión anterior al cambio (calculada antes de tocar agenda.py) en tres instantes
+    pistas = [Pista(ruta=Path(f"/m/{c}.mp3"), duracion=d, titulo=c)
+              for c, d in [("b", 181.1), ("a", 203.37), ("d", 99.99), ("c", 240.0001), ("e", 3.3)]]
+    e = Estacion("Rock", tuple(pistas))
+    esperado = [
+        (EPOCA + 1, [('a', 1.0), ('d', 0.0), ('b', 0.0), ('c', 0.0), ('e', 0.0), ('d', 0.0), ('e', 0.0), ('a', 0.0)]),
+        (EPOCA + 12_345.6, [('d', 76.9683), ('e', 0.0), ('a', 0.0), ('e', 0.0), ('d', 0.0), ('c', 0.0), ('b', 0.0),
+                            ('c', 0.0)]),
+        (EPOCA + 9e6 + 0.5, [('c', 31.3434), ('e', 0.0), ('b', 0.0), ('a', 0.0), ('d', 0.0), ('c', 0.0), ('a', 0.0),
+                             ('b', 0.0)]),
+    ]
+    for t, salida in esperado:
+        assert [(p.titulo, round(s, 6)) for p, s in islice(secuencia(e, t), 8)] == salida

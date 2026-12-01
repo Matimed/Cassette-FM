@@ -24,12 +24,17 @@ class Pista:
     album: str | None = None
     isrc: str | None = None
     uri: str | None = None     # spotify:track:… (solo las de Spotify)
+    id_pieza: str | None = None   # el id del tema en el catálogo de otra PC (solo las piezas de emisoras MP3 ajenas)
 
     @property
     def clave(self) -> str:
-        """Identidad de la pista en la agenda, el planificador y el locutor: la URI en las de Spotify, la ruta en
-        las locales."""
-        return self.uri if self.fuente == "spotify" and self.uri else str(self.ruta)
+        """Identidad de la pista en la agenda, el planificador y el locutor: la URI en las de Spotify, el id en las
+        piezas ajenas, la ruta en las locales."""
+        if self.fuente == "spotify" and self.uri:
+            return self.uri
+        if self.fuente == "pieza" and self.id_pieza:
+            return self.id_pieza
+        return str(self.ruta)
 
 
 @dataclass(frozen=True)
@@ -46,6 +51,7 @@ class Estacion:
     fuente: str = "carpeta"   # "carpeta" o "spotify": define qué reproductor la hace sonar
     corrimiento: float = 0.0  # segundos que se corrió la agenda: + por los pedidos que sonaron, − por los salteos
     pedidos: tuple[Pedido, ...] = ()   # pedidos en curso, en orden (ver agenda.secuencia)
+    orden_fijo: bool = False  # `pistas` ya está en el orden base (el del dueño): la agenda no lo reordena por `clave`
 
 
 def _tag(tags, clave: str) -> str | None:

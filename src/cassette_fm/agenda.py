@@ -21,7 +21,7 @@ def _mezcla(base: list[Pista], nombre: str, k: int) -> list[Pista]:
 
 
 def orden_ciclo(estacion: Estacion, k: int) -> list[Pista]:
-    base = sorted(estacion.pistas, key=lambda p: p.clave)
+    base = list(estacion.pistas) if estacion.orden_fijo else sorted(estacion.pistas, key=lambda p: p.clave)
     if len(base) <= 2:
         return base
     orden = _mezcla(base, estacion.nombre, k)
@@ -127,7 +127,7 @@ def _base(estacion: Estacion, instante: float) -> Iterator[tuple[Pista, float]]:
     """La agenda determinista sin pedidos ni corrimiento."""
     if not estacion.pistas:
         raise ValueError(f"la estación {estacion.nombre!r} no tiene pistas")
-    ciclo = sum(p.duracion for p in estacion.pistas)
+    ciclo = math.fsum(p.duracion for p in estacion.pistas)   # exacta: no depende del orden de las pistas
     t = instante - EPOCA
     k = math.floor(t / ciclo)
     resto = max(0.0, t - k * ciclo)  # puede salir -ε por redondeo justo en un borde
