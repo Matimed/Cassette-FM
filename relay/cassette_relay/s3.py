@@ -3,8 +3,10 @@
 Firmar un link es una cuenta local (no sale nada a la red). `HEAD`, `DELETE` y `ListObjectsV2` van con el encabezado
 `Authorization`, con el mismo derivado de clave. Estilo path: `<endpoint>/<bucket>/<clave>`. Ninguna credencial aparece
 en un mensaje de error ni en el log."""
+import calendar
 import hashlib
 import hmac
+import re
 import time
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
@@ -16,6 +18,20 @@ from yarl import URL
 _ALGORITMO = "AWS4-HMAC-SHA256"
 _SIN_CUERPO = hashlib.sha256(b"").hexdigest()
 TIPO_PIEZA = "audio/ogg"
+
+
+_FECHA = re.compile(r"(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(\.\d+)?(Z|[+-]00:?00)")
+
+
+def _epoch(texto: str) -> float:
+    """El `LastModified` de un listado (ISO 8601 en UTC) en segundos desde la época."""
+    m = _FECHA.fullmatch(texto.strip())
+    if m is None:
+        raise ErrorS3("LIST contestó una fecha de modificación que no se entiende")
+    try:
+        return calendar.timegm(tuple(int(g) for g in m.groups()[:6])) + float(m.group(7) or 0)
+    except (ValueError, OverflowError):
+        raise ErrorS3("LIST contestó una fecha de modificación que no se entiende") from None
 
 
 class ErrorS3(Exception):
@@ -137,9 +153,11 @@ class S3:
             if r.status not in (200, 204, 404):
                 raise ErrorS3(f"DELETE falló con {r.status}")
 
-    async def listar(self, prefijo: str) -> list[tuple[str, int]]:
-        """`(clave, tamaño)` de todo lo que empieza con `prefijo` (ListObjectsV2, de a páginas)."""
-        salida: list[tuple[str, int]] = []
+    async def listar(self, prefijo: str) -> list[tuple[str, int, float]]:
+        """`(clave, tamaño, modificado)` de todo lo que empieza con `prefijo` (ListObjectsV2, de a páginas); `modificado`
+        es el `LastModified` en segundos desde la época. Sin una fecha que se entienda no se sabe cuán nuevo es un
+        objeto, así que lanza `ErrorS3`."""
+        salida: list[tuple[str, int, float]] = []
         token = None
         while True:
             query = [("list-type", "2"), ("prefix", prefijo)] + ([("continuation-token", token)] if token else [])
@@ -156,7 +174,7 @@ class S3:
                 nombre = hijo.tag.rsplit("}", 1)[-1]
                 if nombre == "Contents":
                     campos = {c.tag.rsplit("}", 1)[-1]: (c.text or "") for c in hijo}
-                    salida.append((campos["Key"], int(campos.get("Size", "0"))))
+                    salida.append((campos["Key"], int(campos.get("Size", "0")), _epoch(campos.get("LastModified", ""))))
                 elif nombre == "NextContinuationToken":
                     token = hijo.text or None
             if not token:

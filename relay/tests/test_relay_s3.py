@@ -69,6 +69,8 @@ class ServidorS3:
     def __init__(self):
         self.pedidos = []
         self.objetos = {"temas/1/a.opus": 10, "temas/1/b.opus": 20, "temas/2/c.opus": 30}
+        self.modificados = {"temas/1/a.opus": "2026-12-01T12:00:00.000Z", "temas/1/b.opus": "2026-12-01T12:30:15.500Z",
+                            "temas/2/c.opus": "2026-11-20T00:00:00+00:00"}
 
     async def manejar(self, request: web.Request) -> web.Response:
         self.pedidos.append((request.method, request.path_qs, request.headers.get("Authorization", "")))
@@ -92,7 +94,8 @@ class ServidorS3:
             cuerpo = ('<?xml version="1.0" encoding="UTF-8"?><ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">'
                       f"<IsTruncated>{'true' if sigue else 'false'}</IsTruncated>"
                       + (f"<NextContinuationToken>{inicio + 2}</NextContinuationToken>" if sigue else "")
-                      + "".join(f"<Contents><Key>{k}</Key><Size>{self.objetos[k]}</Size></Contents>" for k in pagina)
+                      + "".join(f"<Contents><Key>{k}</Key><LastModified>{self.modificados[k]}</LastModified>"
+                                f"<Size>{self.objetos[k]}</Size></Contents>" for k in pagina)
                       + "</ListBucketResult>")
             return web.Response(text=cuerpo, content_type="application/xml")
         return web.Response(status=400)
@@ -136,11 +139,22 @@ def test_borrar_borra_y_borrar_lo_que_no_esta_no_falla():
 
 def test_listar_pagina_con_continuation_token():
     async def escenario(s3, servidor):
-        assert await s3.listar("temas/") == [("temas/1/a.opus", 10), ("temas/1/b.opus", 20), ("temas/2/c.opus", 30)]
+        a = calendar.timegm((2026, 12, 1, 12, 0, 0))
+        assert await s3.listar("temas/") == [("temas/1/a.opus", 10, a), ("temas/1/b.opus", 20, a + 1815.5),
+                                             ("temas/2/c.opus", 30, calendar.timegm((2026, 11, 20, 0, 0, 0)))]
         assert len(servidor.pedidos) == 2
         assert "continuation-token=2" in servidor.pedidos[1][1]
         assert all(a.startswith("AWS4-HMAC-SHA256 ") for _, _, a in servidor.pedidos)
-        assert await s3.listar("temas/2/") == [("temas/2/c.opus", 30)]
+        assert await s3.listar("temas/2/") == [("temas/2/c.opus", 30, calendar.timegm((2026, 11, 20, 0, 0, 0)))]
+    _con_servidor(escenario)
+
+
+def test_listar_sin_fecha_de_modificacion_levanta_porque_no_se_sabe_la_edad():
+    async def escenario(s3, servidor):
+        servidor.modificados["temas/1/a.opus"] = "ayer"
+        with pytest.raises(ErrorS3) as e:
+            await s3.listar("temas/")
+        assert "ayer" not in str(e.value)
     _con_servidor(escenario)
 
 
@@ -210,9 +224,9 @@ def _servidor_verificador(escenario):
                 return web.Response(status=200)
             if request.method == "GET" and request.path == "/cubo":
                 if request.query.get("continuation-token") == "a+b/c==&x":
-                    cuerpo = "<ListBucketResult><Contents><Key>fin</Key><Size>2</Size></Contents></ListBucketResult>"
+                    cuerpo = "<ListBucketResult><Contents><Key>fin</Key><LastModified>2026-12-01T00:00:02Z</LastModified><Size>2</Size></Contents></ListBucketResult>"
                 else:
-                    cuerpo = ("<ListBucketResult><Contents><Key>ini</Key><Size>1</Size></Contents>"
+                    cuerpo = ("<ListBucketResult><Contents><Key>ini</Key><LastModified>2026-12-01T00:00:01Z</LastModified><Size>1</Size></Contents>"
                               "<NextContinuationToken>a+b/c==&amp;x</NextContinuationToken></ListBucketResult>")
                 return web.Response(text=cuerpo, content_type="application/xml")
             return web.Response(headers={"Content-Length": "7"})
@@ -237,7 +251,8 @@ def test_el_servidor_acepta_la_firma_de_los_pedidos_con_claves_raras():
         for clave in CLAVES_RARAS:
             assert await s3.head(clave) == 7
             await s3.borrar(clave)
-        assert await s3.listar("temas/a b+ñ?#%41~=&;'\"/") == [("ini", 1), ("fin", 2)]
+        assert await s3.listar("temas/a b+ñ?#%41~=&;'\"/") == [("ini", 1, calendar.timegm((2026, 12, 1, 0, 0, 1))),
+                                                              ("fin", 2, calendar.timegm((2026, 12, 1, 0, 0, 2)))]
         assert [m for _, _, m in recibidos if m] == []
     _servidor_verificador(escenario)
 

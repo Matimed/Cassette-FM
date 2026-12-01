@@ -33,6 +33,7 @@ if TYPE_CHECKING:
 _log = logging.getLogger("cassette_relay.piezas")
 
 MAX_BYTES = 50_000_000      # tope por pieza
+JOVEN = 1800.0              # s: la reconciliación nunca borra un objeto modificado hace menos que esto
 RESERVA = 900.0             # s que vale una reserva si la PC no avisa `pieza_subida`
 VIGENCIA_SUBIDA = 300       # s que vale el link de subida (lo firma `S3.url_subida`)
 PROTEGIDA = 600.0           # s que una pieza no se borra después de usarse (subida o link de bajada)
@@ -86,6 +87,7 @@ class Piezas:
         self._cambiadas: set[tuple[int, str]] = set()       # piezas listas nuevas o con otro uso desde el último guardado
         self._borradas: set[tuple[int, str]] = set()        # piezas listas que salieron desde el último guardado
         self._corte_cambiado = False
+        self._cargada = False                               # `cargar` ya pudo leer la base
 
     # --- el mes y los contadores ---
 
@@ -311,44 +313,52 @@ class Piezas:
 
     # --- el almacén (Neon) y el bucket ---
 
-    async def cargar(self, almacen: "Almacen") -> None:
-        """Trae de la base el índice, los contadores del mes y el corte. Si la base no contesta, arranca vacío (no
-        lanza): la reconciliación con el bucket, que manda, deja todo en orden."""
+    async def cargar(self, almacen: "Almacen") -> bool:
+        """Trae de la base el índice, los contadores del mes y el corte, y dice si pudo. Si la base no contesta no
+        lanza: el sitio sigue con el índice vacío y da False, y quien llama NO tiene que reconciliar (con el índice
+        vacío se borraría todo lo del bucket) sino reintentar. Se puede volver a llamar después de una falla: lo que
+        se hizo mientras tanto (piezas, uso, un corte a mano) se suma a lo de la base, no se pierde."""
+        if self._cargada:
+            return True
         mes = self._mes()
         try:
             guardadas = await almacen.piezas()
             uso = await almacen.uso(mes)
             corte = await almacen.corte_piezas()
         except Exception as e:
-            _log.warning("no se pudo leer el índice de piezas (%s): se arranca vacío", type(e).__name__)
-            return
-        self._piezas.clear()
-        self._bytes = 0
+            _log.warning("no se pudo leer el índice de piezas (%s): se sigue con el índice vacío", type(e).__name__)
+            return False
         for p in guardadas:
-            if p.estado == "lista":
-                self._piezas[(p.cuenta_id, p.id)] = p
+            clave = (p.cuenta_id, p.id)
+            if p.estado == "lista" and clave not in self._piezas and clave not in self._borradas:
+                self._piezas[clave] = p                     # lo hecho mientras la base no contestaba es más nuevo
                 self._bytes += p.tamano
         por_rubro = self._uso.setdefault(mes, {})
         for rubro, valor in uso.items():
-            por_rubro[rubro] = max(por_rubro.get(rubro, 0), valor)
-        self._corte = corte
-        self._cambiadas.clear()
-        self._borradas.clear()
-        self._corte_cambiado = False
+            por_rubro[rubro] = por_rubro.get(rubro, 0) + valor      # lo de la base más lo contado desde que arrancó
+        if not self._corte_cambiado:
+            self._corte = corte
+        self._cargada = True
+        return True
 
     async def reconciliar(self) -> None:
         """Deja el índice y el bucket iguales, y manda el bucket: se borra de él lo que no está en el índice como lista
         (huérfanos de una caída antes de guardar, o de una base que no cargó) y se saca del índice lo que ya no está en el
-        bucket. Lo reservado no se toca, ni lo que se subió mientras se listaba. Una falla del almacenamiento lanza."""
+        bucket. Lo reservado no se toca, ni lo que se subió mientras se listaba, ni NUNCA un objeto modificado hace menos
+        de `JOVEN` s (lo subido mientras el índice guardado estaba atrasado, las subidas en vuelo y lo de otra instancia
+        del sitio). Una falla del almacenamiento lanza. Solo se llama con el índice cargado de la base (`cargar` dio
+        True): con el índice vacío por una base caída, esto vaciaría el bucket."""
         async with self._lock:
             inicio = self._reloj()
             objetos = await self._s3.listar("temas/")
             self._sumar("clase_a", max(1, -(-len(objetos) // 1000)))        # una página cada mil objetos
             en_bucket: dict[tuple[int, str], int] = {}
-            for clave, tamano in objetos:
+            for clave, tamano, modificado in objetos:
                 dueno = _de_clave(clave)
                 if dueno in self._piezas:
                     en_bucket[dueno] = tamano
+                elif modificado > inicio - JOVEN:
+                    continue                            # joven: puede ser de una subida que el índice todavía no conoce
                 else:
                     try:
                         await self._s3.borrar(clave)

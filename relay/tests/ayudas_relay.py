@@ -234,6 +234,7 @@ class S3Falso:
 
     def __init__(self):
         self.objetos: dict[str, int] = {}
+        self.modificados: dict[str, float] = {}         # clave -> `LastModified` (época); lo que no está es viejísimo
         self.borradas: list[str] = []
         self.subidas: list[tuple[str, int]] = []       # (clave, tamaño) de cada link de subida firmado
         self.bajadas: list[str] = []
@@ -262,7 +263,7 @@ class S3Falso:
 
     async def listar(self, prefijo):
         self.listados += 1
-        return sorted((k, n) for k, n in self.objetos.items() if k.startswith(prefijo))
+        return sorted((k, n, self.modificados.get(k, 0.0)) for k, n in self.objetos.items() if k.startswith(prefijo))
 
     def subir(self, clave, tamano=None):
         """La PC sube la pieza: lo reservado (o `tamano`, para probar una subida con otro tamaño)."""

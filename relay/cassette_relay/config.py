@@ -52,6 +52,7 @@ class Ajustes:
     piezas_limite_salida: int | None = None  # bytes de salida por mes del plan (None: sin límite)
     piezas_corte: float = 0.80    # fracción de cualquier rubro del plan a la que se deja de firmar
     piezas_guardar_cada: float = 600.0  # s entre dos guardados del índice en la base (si cambió)
+    piezas_reintento: float = 300.0  # s entre dos intentos de cargar el índice de la base y reconciliarlo con el bucket
 
 
 def _clave(env: Mapping[str, str], nombre: str, que_es: str) -> str:

@@ -59,11 +59,19 @@ def crear_app(ajustes: Ajustes, almacen: Almacen, web_dir: Path | None = None, s
         app[PIEZAS] = piezas
     tareas: list[asyncio.Task] = []     # referencias fuertes: el loop solo guarda referencias débiles
 
-    async def reconciliar() -> None:
-        try:
-            await piezas.reconciliar()
-        except Exception as e:          # el bucket no contesta: se sigue, y se reintenta al próximo arranque
-            _log.warning("no se pudo reconciliar el índice de piezas con el almacenamiento (%s)", type(e).__name__)
+    async def cargar_y_reconciliar() -> None:
+        """Carga el índice de la base y lo reconcilia con el bucket, y si algo no contesta reintenta cada
+        `piezas_reintento` s hasta que salga. Con la base caída NO se reconcilia: con el índice vacío se borraría todo
+        el bucket; mientras tanto el sitio funciona con el índice vacío."""
+        while True:
+            if await piezas.cargar(almacen):
+                try:
+                    await piezas.reconciliar()
+                    return
+                except Exception as e:  # el bucket no contesta
+                    _log.warning("no se pudo reconciliar el índice de piezas con el almacenamiento (%s)",
+                                 type(e).__name__)
+            await asyncio.sleep(ajustes.piezas_reintento)
 
     async def al_arrancar(app: web.Application) -> None:
         await cuentas.cargar()
@@ -72,8 +80,8 @@ def crear_app(ajustes: Ajustes, almacen: Almacen, web_dir: Path | None = None, s
         if piezas is not None:
             if s3_propio is not None:
                 s3_propio.sesion = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30))
-            await piezas.cargar(almacen)        # tampoco lanza: si la base no contesta, arranca vacío
-            tareas.append(asyncio.create_task(reconciliar(), name="piezas-reconciliar"))
+            await piezas.cargar(almacen)        # no lanza; si la base no contesta, la tarea reintenta (ya cargada, no hace nada)
+            tareas.append(asyncio.create_task(cargar_y_reconciliar(), name="piezas-reconciliar"))
             tareas.append(asyncio.create_task(piezas.guardar_periodico(almacen), name="piezas-guardar"))
     app.on_startup.append(al_arrancar)
 

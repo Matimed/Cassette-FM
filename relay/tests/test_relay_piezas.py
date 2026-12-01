@@ -1,6 +1,7 @@
 import asyncio
 import calendar
 import dataclasses
+import time
 
 import pytest
 
@@ -514,15 +515,34 @@ def test_si_la_base_falla_al_guardar_se_reintenta_con_todo():
     con_almacen(escenario)
 
 
-def test_si_la_base_falla_al_cargar_arranca_vacio_y_reconcilia(caplog):
+def test_si_la_base_falla_al_cargar_arranca_vacio_y_avisa(caplog):
     async def escenario(piezas, s3, reloj, almacen):
-        s3.objetos[clave(1, A)] = 4                            # lo que el bucket tiene de antes
         almacen.falla_al_cargar = True
-        await piezas.cargar(almacen)                           # no lanza
+        assert await piezas.cargar(almacen) is False           # no lanza: el sitio funciona con el índice vacío
         assert piezas.usado() == 0 and piezas.consultar(1, [A]) == {A: "falta"}
-        await piezas.reconciliar()
-        assert s3.objetos == {} and s3.borradas == [clave(1, A)]               # el bucket queda como el índice
+        almacen.falla_al_cargar = False
+        assert await piezas.cargar(almacen) is True
         assert "secreta" not in caplog.text
+    con_almacen(escenario)
+
+
+def test_volver_a_cargar_no_pierde_lo_hecho_con_la_base_caida():
+    async def escenario(piezas, s3, reloj, almacen):
+        await subir(piezas, s3, 1, A, 4)
+        await piezas.guardar(almacen)
+        otra = Piezas(s3, piezas._ajustes, reloj=reloj)
+        almacen.falla_al_cargar = True
+        assert await otra.cargar(almacen) is False
+        await subir(otra, s3, 2, B, 3)                         # el sitio siguió andando con el índice vacío
+        otra.bajada(1, 2, B)
+        almacen.falla_al_cargar = False
+        assert await otra.cargar(almacen) is True
+        assert otra.consultar(1, [A]) == {A: "lista"} and otra.consultar(2, [B]) == {B: "lista"}
+        assert otra.usado() == 7
+        assert otra.uso_del_mes()["clase_a"] == 2          # la reserva de A (en la base) y la de B
+        await otra.guardar(almacen)
+        assert sorted((p.cuenta_id, p.id) for p in await almacen.piezas()) == [(1, A), (2, B)]
+        assert (await almacen.uso("2026-12"))["clase_b"] == 3   # 1 de antes (head de A) + 1 (head de B) + 1 (bajada)
     con_almacen(escenario)
 
 
@@ -543,6 +563,29 @@ def test_reconciliar_borra_huerfanos_y_olvida_perdidos():
         await piezas.guardar(almacen)
         assert [p.id for p in await almacen.piezas()] == [A]
     con_almacen(escenario, piezas_max_bytes=100)
+
+
+def test_reconciliar_no_borra_lo_modificado_hace_menos_de_30_minutos():
+    async def escenario(piezas, s3, reloj, almacen):
+        s3.objetos[clave(1, A)] = 4
+        s3.objetos[clave(1, B)] = 4
+        s3.modificados[clave(1, A)] = reloj.t - 29 * 60        # subido mientras el índice persistido estaba atrasado
+        s3.modificados[clave(1, B)] = reloj.t - 31 * 60
+        await piezas.reconciliar()
+        assert s3.borradas == [clave(1, B)] and clave(1, A) in s3.objetos
+        reloj.t += 2 * 60
+        await piezas.reconciliar()
+        assert s3.borradas == [clave(1, B), clave(1, A)] and s3.objetos == {}
+    con_almacen(escenario)
+
+
+def test_reconciliar_no_borra_lo_joven_aunque_el_reloj_del_proveedor_este_adelantado():
+    async def escenario(piezas, s3, reloj, almacen):
+        s3.objetos[clave(1, A)] = 4
+        s3.modificados[clave(1, A)] = reloj.t + 3600           # el reloj del proveedor adelantado: sigue siendo joven
+        await piezas.reconciliar()
+        assert s3.borradas == []
+    con_almacen(escenario)
 
 
 def test_reconciliar_respeta_las_reservas_y_cuenta_las_paginas():
@@ -664,6 +707,23 @@ def test_el_sitio_reconcilia_con_el_bucket_al_arrancar():
     r = RelayEnHilo(**AJUSTES_RAPIDOS, s3=s3)
     try:
         assert esperar(lambda: s3.objetos == {})
+    finally:
+        r.cerrar()
+
+
+def test_con_la_base_caida_al_arrancar_no_se_reconcilia_hasta_que_vuelva():
+    s3 = S3Falso()
+    s3.objetos[clave(7, C)] = 9                                  # una pieza de antes, que el índice guardado conoce
+    almacen = AlmacenContado()
+    almacen.falla_al_cargar = True
+    r = RelayEnHilo(**AJUSTES_RAPIDOS, s3=s3, almacen=almacen, piezas_reintento=0.1)
+    try:
+        assert r.pedir("GET", "/salud")[0] == 200                # el sitio funciona con el índice vacío
+        time.sleep(0.5)                                          # varios reintentos con la base caída
+        assert s3.listados == 0 and s3.borradas == [] and s3.objetos == {clave(7, C): 9}
+        almacen.falla_al_cargar = False
+        assert esperar(lambda: s3.listados > 0)                  # volvió: se carga y se reconcilia
+        assert esperar(lambda: s3.objetos == {})                 # (el huérfano de verdad, como en un bucket sin índice)
     finally:
         r.cerrar()
 
