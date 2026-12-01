@@ -127,6 +127,7 @@ class Cadenas:
         self._versiones: dict[int, str] = {}
         self._emisoras: dict[int, dict[str, EmisoraGuardada]] = {}      # cuenta -> nombre -> emisora, en orden
         self._locks: dict[int, asyncio.Lock] = {}
+        self._ids_mp3: dict[int, tuple[dict, frozenset[str]]] = {}      # cuenta -> (las emisoras de las que sale, ids)
         self._oyentes: list[Callable[[int, str, str | None], None]] = []
         self._oyentes_de_quitadas: list[Callable[[int, list[str], str | None], None]] = []
 
@@ -148,6 +149,7 @@ class Cadenas:
         self._versiones.pop(cuenta_id, None)
         nombres = list(self._emisoras.pop(cuenta_id, {}))
         self._locks.pop(cuenta_id, None)
+        self._ids_mp3.pop(cuenta_id, None)
         self._avisar(cuenta_id, "olvidada", None)
         if nombres:
             self._avisar_quitadas(cuenta_id, nombres, usuario)
@@ -203,6 +205,19 @@ class Cadenas:
         if catalogo is None or catalogo.get("tipo") != "mp3":
             return frozenset()
         return frozenset(t["id"] for t in catalogo["temas"])
+
+    def ids_mp3_de(self, cuenta_id: int) -> frozenset[str]:
+        """Los ids de los temas de todas las emisoras MP3 guardadas de la cuenta (lo que su PC puede subir). Se arma una
+        vez por cadena guardada: publicar una cadena nueva reemplaza el dict de emisoras y con él la memoria."""
+        por_nombre = self._emisoras.get(cuenta_id)
+        if not por_nombre:
+            return frozenset()
+        guardado = self._ids_mp3.get(cuenta_id)
+        if guardado is None or guardado[0] is not por_nombre:
+            ids = frozenset(t["id"] for e in por_nombre.values() if tipo_del_catalogo(e.catalogo) == "mp3"
+                            for t in e.catalogo["temas"])
+            guardado = self._ids_mp3[cuenta_id] = (por_nombre, ids)
+        return guardado[1]
 
     def catalogo_de(self, cuenta_id: int, nombre: str) -> dict | None:
         """`{"tipo", "dj", "temas"}` de la emisora guardada (no se modifica); None si no está."""

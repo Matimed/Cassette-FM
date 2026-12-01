@@ -41,14 +41,6 @@ def crear_app(ajustes: Ajustes, almacen: Almacen, web_dir: Path | None = None, s
     cuentas = Cuentas(almacen, ajustes)
     cadenas = Cadenas(almacen, lambda cuenta_id: cuentas.cuenta(cuenta_id) is not None)
     trafico = Trafico(almacen, ajustes)
-    receptores = Receptores(ajustes, cuentas, cadenas, contar=trafico.sumar)     # lo que se manda a las PCs también cuenta
-    app[AJUSTES] = ajustes
-    app[ALMACEN] = almacen
-    app[CUENTAS] = cuentas
-    app[CADENAS] = cadenas
-    app[RECEPTORES] = receptores
-    app[TRAFICO] = trafico
-
     piezas = None
     s3_propio = None                    # el que arma el sitio: su sesión HTTP se abre al arrancar y se cierra al terminar
     if ajustes.s3 is not None:
@@ -57,6 +49,15 @@ def crear_app(ajustes: Ajustes, almacen: Almacen, web_dir: Path | None = None, s
             s3 = s3_propio = S3(c.endpoint, c.region, c.bucket, c.clave_id, c.secreto, sesion=None)
         piezas = Piezas(s3, ajustes)
         app[PIEZAS] = piezas
+    receptores = Receptores(ajustes, cuentas, cadenas, contar=trafico.sumar,    # lo que se manda a las PCs también cuenta
+                            piezas=piezas)
+    app[AJUSTES] = ajustes
+    app[ALMACEN] = almacen
+    app[CUENTAS] = cuentas
+    app[CADENAS] = cadenas
+    app[RECEPTORES] = receptores
+    app[TRAFICO] = trafico
+
     tareas: list[asyncio.Task] = []     # referencias fuertes: el loop solo guarda referencias débiles
 
     async def cargar_y_reconciliar() -> None:

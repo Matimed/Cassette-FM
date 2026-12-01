@@ -21,6 +21,7 @@ from .almacen import Pc
 from .config import CALIDADES, PROTOCOLO, Ajustes
 from .cuentas import Cuentas
 from .oyentes import Oyentes
+from .piezas import Piezas
 from .presencia import directorio, escuchando, sintonia_de, sintonia_valida, version
 
 _log = logging.getLogger("cassette_relay.receptores")
@@ -33,6 +34,11 @@ _MAX_MENSAJE = 16 * 1024 * 1024
 _MAX_AUDIO = 4 * 1024 * 1024         # audio: son trozos de MP3, chicos
 _MAX_DESFASE = 86400                 # s: un desfase de reloj de un día o más no es creíble
 _MAX_ID = 40
+_MAX_CONSULTA = 100                  # ids por `consultar_piezas`
+_MAX_PEDIDO = 5                      # ids por `pedir_piezas`
+_MAX_PIEZA = 50_000_000              # bytes por pieza (`piezas.MAX_BYTES`)
+_RESPUESTA_PIEZAS = {"consultar_piezas": "piezas_estado", "reservar_pieza": "reserva", "pieza_subida": "pieza_verificada",
+                     "pedir_piezas": "piezas"}
 _MAX_NOMBRE = 100
 DURACION_AVISO = 120                 # s: cuánto dura el aviso de falla de la PC (igual que `radio.DURACION_AVISO` en la PC)
 _MAX_AVISO = 200                     # caracteres del texto del aviso de la PC que se muestra en la web
@@ -74,6 +80,15 @@ class Cadenas(Protocol):
 
     def agenda_de(self, cuenta_id: int, nombre: str) -> dict | None:
         """`{"version", "corrimiento", "pedidos"}` de su última agenda; None si no tiene."""
+
+    def tipo_de(self, cuenta_id: int, nombre: str) -> str | None:
+        """`"spotify"` o `"mp3"`; None si la emisora no está."""
+
+    def ids_de(self, cuenta_id: int, nombre: str) -> frozenset[str]:
+        """Los ids de los temas de una emisora MP3; vacío si no está o no es MP3."""
+
+    def ids_mp3_de(self, cuenta_id: int) -> frozenset[str]:
+        """Los ids de los temas de todas las emisoras MP3 de la cuenta."""
 
     def escuchar_cambios(self, funcion: Callable[[int, str, str | None], None]) -> None:
         """`funcion(cuenta_id, "agenda" | "cadena" | "icono" | "olvidada", emisora o None)` tras cada cambio."""
@@ -152,6 +167,7 @@ class _Control:
         self.ultimo_seq = 0
         self.version_directorio: str | None = None    # lo último que se le mandó de cada cosa
         self.version_presencia: str | None = None
+        self.oyentes_mp3: list[str] = []              # lo último que se le dijo de sus oyentes de emisoras MP3
         self._salida: asyncio.Queue = asyncio.Queue()
         self._envio = asyncio.create_task(self._enviar())
 
@@ -185,6 +201,8 @@ class Receptor:
         self.estado: dict | None = None
         # `((usuario, emisora), catálogo, versión de la agenda)` de la última ajena que pidió (o que se le avisó)
         self.servida: tuple[tuple[str, str], dict, str | None] | None = None
+        # las piezas que pidió con `pedir_piezas` y todavía no están: `{"usuario", "emisora", "ids"}` (a lo sumo 5)
+        self.pendientes: dict | None = None
         self._aviso_desde: float | None = None       # cuándo (con `reloj`) empezó el aviso del último estado
         self.conectado_desde = 0.0                   # cuándo abrió el control vigente (con `reloj`)
         self.desconectado_desde: float | None = None  # cuándo se cortó su último control (con `reloj`)
@@ -279,6 +297,15 @@ class Receptor:
             conexion.version_presencia = presencia["version"]
             conexion.mandar(presencia)
 
+    def difundir_oyentes_mp3(self, emisoras: list[str]) -> None:
+        """Le manda cuáles de sus emisoras MP3 tienen oyentes en otra PC, si cambió desde lo último que se le dijo por
+        esta conexión (al conectar se da por sabido que no hay ninguna)."""
+        conexion = self._control
+        if conexion is None or not conexion.saludo or conexion.oyentes_mp3 == emisoras:
+            return
+        conexion.oyentes_mp3 = emisoras
+        conexion.mandar({"tipo": "oyentes_mp3", "emisoras": emisoras})
+
     def _avisar_poco(self, clave: str, texto: str) -> None:
         """Un aviso al log por minuto de cada clase: una PC con errores no lo llena."""
         ahora = self._reloj()
@@ -334,7 +361,9 @@ class Receptor:
                     _log.info("PC %d: se desconectó", self.pc.id)
                 self._control = None
                 self.desconectado_desde = self._reloj()
+                self.pendientes = None
                 self._fallar_ordenes()
+                self._grupo.pc_desconectada(self)
                 self._grupo.marcar_cambio()
 
     def _fallar_ordenes(self) -> None:
@@ -365,6 +394,8 @@ class Receptor:
             self._pedir_emisora(conexion, mensaje)
         elif tipo in ("cadena", "agenda"):
             await self._publicacion(conexion, tipo, mensaje)
+        elif tipo in _RESPUESTA_PIEZAS:
+            self._mensaje_de_piezas(conexion, tipo, mensaje)
         elif tipo == "latido":
             pass
         else:
@@ -415,7 +446,8 @@ class Receptor:
         _log.info("PC %d: se conectó", self.pc.id)
         versiones = self._cadenas.versiones(self.pc.cuenta_id)
         conexion.mandar({"tipo": "bienvenida", "usuario": cuenta.usuario, "publica": self.pc.publica,
-                         "hora": time.time(), "cadena": versiones["cadena"], "agendas": versiones["agendas"]})
+                         "hora": time.time(), "cadena": versiones["cadena"], "agendas": versiones["agendas"],
+                         "piezas": self._grupo.piezas is not None})
         conexion.mandar({"tipo": "demanda", "calidades": self.oyentes.pedidas()})
         self.difundir(*self._grupo.difusion())
         self._grupo.marcar_cambio()
@@ -455,6 +487,102 @@ class Receptor:
         gastados.append((ahora, _largo(enviado)))
         conexion.mandar(enviado)
 
+    # --- piezas ---
+
+    def _mensaje_de_piezas(self, conexion: _Control, tipo: str, mensaje: dict) -> None:
+        """`consultar_piezas`, `reservar_pieza` y `pieza_subida` (solo de la PC que publica, sobre ids de sus propias
+        emisoras MP3) y `pedir_piezas` (de cualquier PC, sobre ids de la emisora MP3 de otro o suya). Todo lo que no
+        tiene la forma o no es del catálogo guardado del dueño se ignora con un aviso, sin firmar nada y sin
+        contestar. Sin almacenamiento, lo bien formado contesta `sin_piezas`."""
+        ident = mensaje.get("id")
+        if not _texto(ident, _MAX_ID):
+            self._avisar_poco(f"{tipo} inválido", f"{tipo} sin un id de mensaje válido; se ignora")
+            return
+        if tipo != "pedir_piezas" and not self.pc.publica:
+            self._avisar_poco(f"{tipo} de una PC que no publica", f"manda {tipo} pero no publica; se ignora")
+            return
+        piezas = self._grupo.piezas
+        if piezas is None:
+            conexion.mandar({"tipo": _RESPUESTA_PIEZAS[tipo], "id": ident, "estado": "sin_piezas"})
+            return
+        if tipo == "pedir_piezas":
+            self._pedir_piezas(conexion, ident, mensaje, piezas)
+            return
+        permitidos = self._cadenas.ids_mp3_de(self.pc.cuenta_id)
+        pieza = mensaje.get("pieza")
+        if tipo == "consultar_piezas":
+            ids = mensaje.get("ids")
+            if (not isinstance(ids, list) or not 0 < len(ids) <= _MAX_CONSULTA
+                    or not all(isinstance(i, str) and i in permitidos for i in ids)):
+                self._avisar_poco("consultar_piezas inválido", "consultar_piezas inválido; se ignora")
+                return
+            conexion.mandar({"tipo": "piezas_estado", "id": ident, "estados": piezas.consultar(self.pc.cuenta_id, ids)})
+            return
+        if not isinstance(pieza, str) or pieza not in permitidos:
+            self._avisar_poco(f"{tipo} de otro id", f"{tipo} de una pieza que no es del catálogo; se ignora")
+            return
+        if tipo == "reservar_pieza":
+            tamano = mensaje.get("tamano")
+            if type(tamano) is not int or not 0 < tamano <= _MAX_PIEZA:
+                self._avisar_poco("reservar_pieza con tamaño inválido", "reservar_pieza con un tamaño inválido; se ignora")
+                return
+            self._grupo.correr(self._reservar(conexion, ident, pieza, tamano, piezas))
+        else:
+            self._grupo.correr(self._subida(conexion, ident, pieza, piezas))
+
+    async def _reservar(self, conexion: _Control, ident: str, pieza: str, tamano: int, piezas: Piezas) -> None:
+        try:
+            respuesta = await piezas.reservar(self.pc.cuenta_id, pieza, tamano)
+        except Exception:
+            _log.exception("PC %d: no se pudo reservar una pieza", self.pc.id)
+            return
+        conexion.mandar({"tipo": "reserva", "id": ident, **respuesta})
+
+    async def _subida(self, conexion: _Control, ident: str, pieza: str, piezas: Piezas) -> None:
+        try:
+            ok = await piezas.subida(self.pc.cuenta_id, pieza)
+        except Exception:
+            _log.exception("PC %d: no se pudo verificar una pieza", self.pc.id)
+            return
+        conexion.mandar({"tipo": "pieza_verificada", "id": ident, "ok": ok})
+        if ok:
+            self._grupo.pieza_lista(self.pc.cuenta_id, pieza)
+
+    def _pedir_piezas(self, conexion: _Control, ident: str, mensaje: dict, piezas: Piezas) -> None:
+        """Los links de bajada de hasta 5 piezas de una emisora MP3. Lo que todavía no está queda `pendiente` (la PC
+        que publica está en línea: se empuja cuando esté) o `fuera_del_aire` (no lo está); lo pendiente de un pedido
+        anterior se olvida, porque el oyente ya sigue con otras."""
+        usuario, emisora, ids = mensaje.get("usuario"), mensaje.get("emisora"), mensaje.get("ids")
+        dueno = self._cuentas.por_usuario(usuario) if _texto(usuario, _MAX_NOMBRE) and _texto(emisora, _MAX_NOMBRE) else None
+        permitidos = self._cadenas.ids_de(dueno.id, emisora) if dueno is not None else frozenset()
+        if (not permitidos or not isinstance(ids, list) or not 0 < len(ids) <= _MAX_PEDIDO
+                or not all(isinstance(i, str) and i in permitidos for i in ids)):
+            self._avisar_poco("pedir_piezas inválido", "pedir_piezas inválido; se ignora")
+            return
+        en_linea = self._grupo.publicadora_en_linea(dueno.id)
+        respuestas, pendientes = [], []
+        for id in dict.fromkeys(ids):
+            bajada = piezas.bajada(self.pc.cuenta_id, dueno.id, id)
+            if bajada["estado"] == "falta":
+                bajada = {"estado": "pendiente" if en_linea else "fuera_del_aire"}
+                if en_linea:
+                    pendientes.append(id)
+            respuestas.append({"id": id, **bajada})
+        self.pendientes = {"usuario": usuario, "emisora": emisora, "ids": pendientes} if pendientes else None
+        conexion.mandar({"tipo": "piezas", "id": ident, "piezas": respuestas})
+
+    def empujar_piezas(self, piezas: list[dict]) -> None:
+        """Le manda al oyente (sin `id`, es un empuje) las piezas pendientes que ya tienen respuesta."""
+        pendientes = self.pendientes
+        if pendientes is None or not piezas:
+            return
+        hechas = {p["id"] for p in piezas}
+        pendientes["ids"] = [i for i in pendientes["ids"] if i not in hechas]
+        if not pendientes["ids"]:
+            self.pendientes = None
+        self.avisar({"tipo": "piezas", "usuario": pendientes["usuario"], "emisora": pendientes["emisora"],
+                     "piezas": piezas})
+
     def _estado_nuevo(self, conexion: _Control, mensaje: dict) -> None:
         seq = mensaje.get("seq")
         if not isinstance(seq, int) or isinstance(seq, bool) or seq <= conexion.ultimo_seq:
@@ -471,7 +599,7 @@ class Receptor:
             nuevo["desfase_reloj"] = _desfase(nuevo["desfase_reloj"])
         anterior = self.estado or {}
         sintonia_anterior = sintonia_de(self)
-        cambio = any(anterior.get(k) != nuevo.get(k) for k in ("sintonia", "oyentes", "desfase_reloj"))
+        cambio = any(anterior.get(k) != nuevo.get(k) for k in ("sintonia", "oyentes", "desfase_reloj", "encendida"))
         self.estado = nuevo
         if cambio:
             self._grupo.marcar_cambio()
@@ -517,8 +645,10 @@ class Receptor:
 
 class Receptores:
     def __init__(self, ajustes: Ajustes, cuentas: Cuentas, cadenas: Cadenas,
-                 reloj: Callable[[], float] = time.monotonic, contar: Callable[[int], None] = lambda n: None):
+                 reloj: Callable[[], float] = time.monotonic, contar: Callable[[int], None] = lambda n: None,
+                 piezas: Piezas | None = None):
         self._a = ajustes
+        self.piezas = piezas                           # None: el sitio no tiene almacenamiento de piezas
         self._contar = contar
         self._cuentas = cuentas
         self._cadenas = cadenas
@@ -602,8 +732,62 @@ class Receptores:
             directorio_, presencia = self.difusion()
             for receptor in list(self._por_pc.values()):
                 receptor.difundir(directorio_, presencia)
+                if self.piezas is not None and receptor.pc.publica:
+                    receptor.difundir_oyentes_mp3(self.oyentes_mp3(receptor))
         except Exception:
             _log.exception("falló el reparto del directorio y la presencia")
+
+    # --- piezas ---
+
+    def oyentes_mp3(self, publicadora: Receptor) -> list[str]:
+        """Las emisoras MP3 de la cuenta de la PC que publica sintonizadas en algún receptor en línea y no apagado que no
+        es ella (otra PC de la misma cuenta cuenta como oyente: no tiene los archivos), ordenadas."""
+        dueno = self._cuentas.cuenta(publicadora.pc.cuenta_id)
+        if dueno is None:
+            return []
+        nombres: set[str] = set()
+        for r in self._por_pc.values():
+            sintonia = sintonia_de(r)
+            if (r.pc.id == publicadora.pc.id or not r.en_linea or _apagada(r) or sintonia is None
+                    or sintonia[0] != dueno.usuario or sintonia[1] in nombres):
+                continue
+            if self._cadenas.tipo_de(dueno.id, sintonia[1]) == "mp3":
+                nombres.add(sintonia[1])
+        return sorted(nombres)
+
+    def publicadora_en_linea(self, cuenta_id: int) -> bool:
+        """Si la PC que publica de la cuenta tiene el control en línea (la que sube las piezas)."""
+        return any(r.en_linea and r.pc.publica for r in self.de_cuenta(cuenta_id))
+
+    def correr(self, corrutina) -> None:
+        """Corre la corrutina en segundo plano (así un almacenamiento lento no frena el resto del control de la PC)."""
+        self._seguir(asyncio.get_running_loop().create_task(corrutina))
+
+    def pieza_lista(self, cuenta_id: int, id: str) -> None:
+        """La PC de `cuenta_id` terminó de subir la pieza `id`: a cada oyente que la esperaba, su link de bajada."""
+        dueno = self._cuentas.cuenta(cuenta_id)
+        if dueno is None or self.piezas is None:
+            return
+        for r in list(self._por_pc.values()):
+            pendientes = r.pendientes
+            if not r.en_linea or pendientes is None or pendientes["usuario"] != dueno.usuario or id not in pendientes["ids"]:
+                continue
+            bajada = self.piezas.bajada(r.pc.cuenta_id, cuenta_id, id)
+            if bajada["estado"] != "falta":
+                r.empujar_piezas([{"id": id, **bajada}])
+
+    def pc_desconectada(self, receptor: Receptor) -> None:
+        """Se cortó el control de una PC. Si era la que publica, a los oyentes que esperaban piezas suyas se les dice que
+        la emisora está fuera del aire (lo que ya está en el almacenamiento lo siguen pidiendo, y lo bajan)."""
+        if not receptor.pc.publica or self.publicadora_en_linea(receptor.pc.cuenta_id):
+            return
+        dueno = self._cuentas.cuenta(receptor.pc.cuenta_id)
+        if dueno is None:
+            return
+        for r in list(self._por_pc.values()):
+            pendientes = r.pendientes
+            if r.en_linea and pendientes is not None and pendientes["usuario"] == dueno.usuario:
+                r.empujar_piezas([{"id": i, "estado": "fuera_del_aire"} for i in pendientes["ids"]])
 
     # --- cambios en las cadenas ---
 

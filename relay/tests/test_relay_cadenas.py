@@ -659,6 +659,21 @@ def test_ids_de_y_tipo_de():
     correr_cadenas(escenario)
 
 
+def test_ids_mp3_de_junta_los_ids_de_todas_las_emisoras_mp3_de_la_cuenta():
+    async def escenario(almacen, cadenas):
+        await almacen.crear_cuenta("ana", "Ana")
+        assert cadenas.ids_mp3_de(1) == frozenset()
+        assert await cadenas.publicar(1, cadena("v1", emisora("Spot"), emisora_mp3("A", temas=[tema_mp3("a" * 32)]),
+                                                emisora_mp3("B", temas=[tema_mp3("a" * 32), tema_mp3("b" * 32)])))
+        assert cadenas.ids_mp3_de(1) == frozenset({"a" * 32, "b" * 32}) and cadenas.ids_mp3_de(2) == frozenset()
+        assert cadenas.ids_mp3_de(1) is cadenas.ids_mp3_de(1)                   # no se rearma por cada consulta
+        assert await cadenas.publicar(1, cadena("v2", emisora("Spot"), emisora_mp3("B", temas=[tema_mp3("c" * 32)])))
+        assert cadenas.ids_mp3_de(1) == frozenset({"c" * 32})
+        cadenas.olvidar(1)
+        assert cadenas.ids_mp3_de(1) == frozenset()
+    correr_cadenas(escenario)
+
+
 def test_la_agenda_de_una_emisora_mp3_no_lleva_pedidos():
     async def escenario(almacen, cadenas):
         await almacen.crear_cuenta("ana", "Ana")
