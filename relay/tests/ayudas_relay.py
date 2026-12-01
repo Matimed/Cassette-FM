@@ -217,3 +217,48 @@ def pc_en_linea(relay, token, **campos):
         r.estado is not None and r.en_linea for r in relay.app[RECEPTORES].de_cuenta(pc.cuenta_id)
         if r.pc.id == pc.id)))
     return ws
+
+
+# --- el almacenamiento S3 de las piezas ---
+
+class S3Falso:
+    """Lo mismo que `cassette_relay.s3.S3`, en memoria: `objetos` es lo que hay en el bucket (clave -> tamaño),
+    `subir(clave)` simula la subida de la PC con el link firmado, y `borradas`, `firmas_*` dejan ver lo que pasó."""
+
+    def __init__(self):
+        self.objetos: dict[str, int] = {}
+        self.borradas: list[str] = []
+        self.subidas: list[tuple[str, int]] = []       # (clave, tamaño) de cada link de subida firmado
+        self.bajadas: list[str] = []
+        self.heads = 0
+        self.listados = 0
+        self.falla_al_borrar = False
+
+    def url_subida(self, clave, tamano, vence=300):
+        self.subidas.append((clave, tamano))
+        return (f"https://s3.falso/{clave}?firma=sube&vence={vence}",
+                {"Content-Length": str(tamano), "Content-Type": "audio/ogg"})
+
+    def url_bajada(self, clave, vence=120):
+        self.bajadas.append(clave)
+        return f"https://s3.falso/{clave}?firma=baja&vence={vence}"
+
+    async def head(self, clave):
+        self.heads += 1
+        return self.objetos.get(clave)
+
+    async def borrar(self, clave):
+        if self.falla_al_borrar:
+            raise ConnectionError("el almacenamiento no contesta")
+        self.borradas.append(clave)
+        self.objetos.pop(clave, None)
+
+    async def listar(self, prefijo):
+        self.listados += 1
+        return sorted((k, n) for k, n in self.objetos.items() if k.startswith(prefijo))
+
+    def subir(self, clave, tamano=None):
+        """La PC sube la pieza: lo reservado (o `tamano`, para probar una subida con otro tamaño)."""
+        if tamano is None:
+            tamano = next(n for k, n in reversed(self.subidas) if k == clave)
+        self.objetos[clave] = tamano
