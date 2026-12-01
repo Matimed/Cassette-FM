@@ -13,8 +13,9 @@ al final.
 | [5](#5-escuchar-desde-cualquier-lado-opcional) | **Sitio central** (cuenta + web) | no | escuchar desde el celular o el navegador, y compartir tus emisoras de Spotify con el grupo | un sitio montado (Render + Neon, con Docker) y su código del grupo |
 
 > **Sobre el entorno.** cassette-fm se hizo y se probó en **Linux Mint (Cinnamon)** con PipeWire. El servicio y el
-> comando `cassette` no dependen de Cinnamon, pero el applet, el dial, los atajos y las teclas multimedia sí. En otra
-> distribución o escritorio no está probado.
+> comando `cassette` no dependen de Cinnamon, pero el applet, el dial de logos y los atajos sí. En otro escritorio
+> **Wayland** (Hyprland, Sway, GNOME, KDE…) hay un módulo para Waybar y el dial en una ventana: ver
+> [1.5](#15-hyprland-sway-y-otros-escritorios-wayland). Fuera de Cinnamon está menos probado.
 
 ---
 
@@ -36,7 +37,8 @@ Hacen dos cosas, una detrás de la otra:
 - **`instalar.sh`** (en la raíz del repo) comprueba primero que el Python sea 3.12 o más nuevo, detecta la distro y dice
   qué paquetes faltan y para qué, antes de pedir `sudo`.
   Comprueba los elementos de GStreamer que usa el stream a la web (si faltan, limpia la caché de GStreamer y reinstala
-  los plugins), avisa si la PC no es x86_64, instala la radio (y el applet y los atajos si la sesión es Cinnamon) y
+  los plugins), avisa si la PC no es x86_64, instala la radio (y el applet y los atajos si la sesión es Cinnamon; en otra sesión Wayland pregunta si suma el
+  módulo de Waybar y el atajo de Hyprland) y
   muestra cómo poner `~/.local/bin` en el `PATH`. Después sigue solo con `cassette setup`.
 - **`cassette setup`** dice antes qué hace falta: cuenta de Spotify Premium, una playlist creada por vos y el código del
   grupo que te pasa quien te invitó. Después recorre 6 pasos y saltea los que ya están hechos:
@@ -120,6 +122,7 @@ pueden instalar por separado:
 |---|---|---|
 | `scripts/instalar-radio.sh` | el entorno virtual `.venv` del proyecto, el comando `cassette` en `~/.local/bin` y el servicio de usuario `cassette-fm` (arranca con la sesión), ya levantado y comprobado | nada más |
 | `scripts/instalar-escritorio.sh` | los atajos de teclado y el applet del panel de Cinnamon | la radio |
+| `scripts/instalar-wayland.sh` | en lugar del anterior, fuera de Cinnamon: el módulo de Waybar y, en Hyprland, el atajo del dial (ver [1.5](#15-hyprland-sway-y-otros-escritorios-wayland)) | la radio |
 
 `instalar-base.sh` corre primero uno y después el otro. Si solo querés el servicio y el comando, sin el escritorio (por
 ejemplo, en un servidor), alcanza con `scripts/instalar-radio.sh`.
@@ -152,6 +155,50 @@ raiz_musica = "~/Música"   # de dónde salen las emisoras la primera vez
 avisos = false             # true: notificación de escritorio al cambiar de emisora
 normalizar = true          # parejiza el volumen entre temas
 ```
+
+### 1.5 Hyprland, Sway y otros escritorios Wayland
+
+El applet y el dial de logos son de Cinnamon. En otro escritorio Wayland está el **dial en una ventana**
+(`cassette dial --ventana`: el dial de la terminal en una terminal propia, que se cierra al elegir) y, si usás **Waybar**,
+un módulo con la emisora que suena. Lo instala `scripts/instalar-wayland.sh` (o `cassette wayland`), que `instalar.sh`
+ofrece solo, y **solo toca lo que encuentra**:
+
+- **Waybar** (si tenés `~/.config/waybar/config.jsonc` o `config`): suma `custom/cassette-fm` al principio de
+  `modules-right` y un bloque marcado a `style.css`, y deja una copia del original en `config.jsonc.cassette-fm.bak`. Si
+  tu configuración tiene varias barras o no la entiende, no la toca y te muestra qué pegar.
+- **Hyprland** (corrido desde una sesión de Hyprland): el atajo **Super+Alt+R** abre y cierra el dial, y su ventana
+  flota centrada. Queda en un archivo propio, `~/.config/hypr/cassette_fm.lua` (si usás `hyprland.lua`, Hyprland 0.55
+  en adelante) o `~/.config/hypr/cassette-fm.conf` (con `hyprland.conf`), incluido desde el principal. Si Super+Alt+R
+  ya lo usás, el atajo queda comentado para que elijas otra tecla. Después de escribir recarga Hyprland y, si aparece un
+  error de configuración nuevo, deja todo como estaba y te muestra el bloque para adaptar a mano.
+
+**El dial de logos.** Si el Python del sistema tiene GTK3, `cassette dial --ventana` abre el mismo dial de logos del
+applet de Cinnamon (la tira estilo GTA 4, con las mismas teclas); con **gtk-layer-shell** va por encima de todo
+(Hyprland, Sway, KDE, niri), y sin él (GNOME) es una ventana sin bordes. `instalar.sh` instala lo que hace falta al
+integrar el escritorio; a mano:
+
+| Distro | Paquetes |
+|---|---|
+| Debian, Ubuntu, Mint | `sudo apt install python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-gtklayershell-0.1` |
+| Arch y derivadas | `sudo pacman -S --needed python-gobject python-cairo gtk3 gtk-layer-shell` |
+| Fedora | `sudo dnf install python3-gobject python3-cairo gtk3 gtk-layer-shell` |
+
+Se usan con el Python del sistema (`/usr/bin/python3`), no con el `.venv` del proyecto.
+
+Sin esos paquetes, el dial se abre en una terminal: la de `$TERMINAL`, la de `xdg-terminal-exec` o la primera que
+encuentre (foot, kitty, alacritty, ghostty, wezterm, konsole, gnome-terminal), con la clase `cassette-fm.dial` cuando la
+terminal deja ponerla.
+
+En **otros compositores** se ata a mano un atajo a `cassette dial --ventana` (con la ruta completa si `~/.local/bin` no
+está en el PATH del compositor). Por ejemplo, en Sway:
+
+```
+bindsym $mod+Mod1+r exec ~/.local/bin/cassette dial --ventana
+for_window [app_id="cassette-fm.dial"] floating enable, resize set 875 600
+```
+
+En GNOME o KDE, un atajo personalizado en los ajustes de teclado con ese mismo comando. Las teclas multimedia andan en
+todos (la radio se anuncia por MPRIS).
 
 ---
 

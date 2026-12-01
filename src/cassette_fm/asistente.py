@@ -332,6 +332,13 @@ def _cierre(e: Entorno) -> None:
     if "cinnamon" in os.environ.get("XDG_CURRENT_DESKTOP", "").casefold():
         e.decir("  · El dial se abre con Super+Alt+Espacio. Para ver el applet en el panel, recargá Cinnamon "
                 "con Ctrl+Alt+Esc.")
+    elif os.environ.get("XDG_SESSION_TYPE") == "wayland":
+        hypr = e.rutas.config.parent.parent / "hypr"       # ~/.config/hypr: lo que dejó `cassette wayland`
+        if (hypr / "cassette-fm.conf").is_file() or (hypr / "cassette_fm.lua").is_file():
+            e.decir("  · El dial se abre y se cierra con Super+Alt+R (o con un clic en el módulo de la barra, si usás Waybar).")
+        else:
+            e.decir("  · `cassette dial --ventana` abre el dial en su propia ventana: atalo a un atajo de tu escritorio.")
+            e.decir("    Para el módulo de Waybar y, en Hyprland, el atajo Super+Alt+R: scripts/instalar-wayland.sh.")
     e.decir("  · Las voces del DJ se instalan aparte: están en docs/setup.md.")
 
 

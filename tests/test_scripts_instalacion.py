@@ -149,6 +149,21 @@ def test_el_escritorio_registra_atajos_y_applet(entorno):
     assert "Ctrl+Alt+Esc" in r.stdout
 
 
+# --- wayland: Waybar y Hyprland, lo que haya ---
+
+def test_wayland_pide_la_radio_y_no_toca_nada_sin_ella(entorno):
+    r = entorno.correr("instalar-wayland.sh")
+    assert r.returncode != 0 and "instalar-radio.sh" in r.stderr
+    assert entorno.llamadas() == []
+
+
+def test_wayland_corre_cassette_wayland(entorno):
+    entorno.con_radio()
+    r = entorno.correr("instalar-wayland.sh")
+    assert r.returncode == 0, r.stderr
+    assert entorno.llamadas() == ["cassette wayland"]
+
+
 # --- base: la radio y el escritorio juntos ---
 
 def test_la_base_son_la_radio_y_el_escritorio_en_ese_orden(entorno):

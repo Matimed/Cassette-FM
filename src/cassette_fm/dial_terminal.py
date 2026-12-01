@@ -141,9 +141,11 @@ def _dibujar(ventana, filas: list[Fila], cursor: int, desde: int, abajo: str) ->
     return desde
 
 
-def correr(llamar: Callable, linea_estado: Callable[[dict], str], error: type[Exception]) -> int:
+def correr(llamar: Callable, linea_estado: Callable[[dict], str], error: type[Exception],
+           cerrar_al_elegir: bool = False) -> int:
     """El bucle de `cassette dial`. `llamar(metodo, ruta, cuerpo=None, timeout=10)` habla con la API local; `error` es
-    la excepción que lanza (su mensaje se muestra abajo)."""
+    la excepción que lanza (su mensaje se muestra abajo). Con `cerrar_al_elegir` (el dial de `--ventana`), Enter
+    sintoniza y cierra, como el dial de Cinnamon; si falla, queda abierto mostrando el error."""
     locale.setlocale(locale.LC_ALL, "")
 
     def leer() -> tuple[list[Fila], dict]:
@@ -170,6 +172,8 @@ def correr(llamar: Callable, linea_estado: Callable[[dict], str], error: type[Ex
                 elif accion == "sintonizar" and cursor < len(filas) and filas[cursor].emisora is not None:
                     _dibujar(ventana, filas, cursor, desde, f"sintonizando {filas[cursor].emisora}…")
                     estado = elegir(filas[cursor], estado, llamar)
+                    if cerrar_al_elegir:
+                        return 0
                     abajo = linea_estado(estado)
                     ultimo = 0.0                        # que la lista muestre enseguida la ▶ nueva
                 elif accion in ("subir", "bajar"):

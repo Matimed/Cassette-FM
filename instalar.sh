@@ -65,12 +65,53 @@ if [ "$(uname -m)" != x86_64 ]; then
     echo "Ojo: esta máquina no es x86_64, así que Spotify (Soloist) no va a andar. Sigo igual con lo demás."
 fi
 
-# 4. La radio (ya comprueba Python 3.12) y, en Cinnamon, la integración con el escritorio
+# Los paquetes del dial de logos (GTK3 para el Python del sistema). Si fallan, sigue: queda el dial de la terminal.
+instalar_paquetes_del_dial() {
+    local faltan
+    if [ "$familia" = otra ]; then
+        echo "Para el dial de logos hacen falta PyGObject, pycairo, GTK3 y gtk-layer-shell (en apt: $paquetes_dial_apt)."
+        return 0
+    fi
+    faltan="$(paquetes_dial_faltantes "$familia" | tr '\n' ' ')"
+    [ -n "${faltan// /}" ] || return 0
+    echo "Para el dial de logos faltan estos paquetes: $faltan"
+    echo "Te voy a pedir la contraseña (sudo) para instalarlos."
+    # shellcheck disable=SC2086
+    case "$familia" in
+        apt) { [ "$sincronizado" = si ] || sudo apt update; } && sudo apt install -y $faltan ;;
+        pacman)
+            if [ "$sincronizado" = si ]; then
+                sudo pacman -S --needed --noconfirm $faltan
+            else
+                sudo pacman -Syu --needed --noconfirm $faltan       # nunca -Sy: con la base vieja da 404
+            fi
+            ;;
+    esac || echo "No se pudieron instalar los paquetes del dial de logos; sigo igual y queda el dial de la terminal. Para instalarlos a mano: $faltan"
+}
+
+# 4. La radio (ya comprueba Python 3.12) y la integración con el escritorio: el applet en Cinnamon; en otra sesión Wayland, lo que
+# haya (el módulo de Waybar y, en Hyprland, el atajo del dial), preguntando antes porque toca su configuración
 CASSETTE_SIN_AVISO_PATH=1 "$repo/scripts/instalar-radio.sh"      # el aviso del PATH lo da este script, una sola vez
 case "${XDG_CURRENT_DESKTOP:-}" in
     *Cinnamon*)
         if command -v gsettings >/dev/null 2>&1; then
             "$repo/scripts/instalar-escritorio.sh"
+        fi
+        ;;
+    *)
+        if [ "${XDG_SESSION_TYPE:-}" = wayland ] || [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then
+            echo
+            echo "¿Integro cassette-fm con tu escritorio? Instala lo que necesita el dial de logos (GTK3), suma el módulo a Waybar"
+            echo "(si lo usás) y, en Hyprland, el dial con Super+Alt+R."
+            printf "Solo toca lo que encuentra y deja una copia de lo que cambia. [S/n] "
+            read -r respuesta || respuesta=n
+            case "$respuesta" in
+                [nN]*) echo "Cuando quieras: scripts/instalar-wayland.sh" ;;
+                *)
+                    instalar_paquetes_del_dial
+                    "$repo/scripts/instalar-wayland.sh" ||
+                    echo "No se pudo integrar con el escritorio; sigo igual. Lo podés reintentar con scripts/instalar-wayland.sh." ;;
+            esac
         fi
         ;;
 esac

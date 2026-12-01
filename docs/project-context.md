@@ -97,6 +97,14 @@ la duerme; abrir un stream o elegir emisora con cero oyentes la despierta (y te 
 plan en [`superpowers/plans/2026-11-20-radio-por-oyentes.md`](superpowers/plans/2026-11-20-radio-por-oyentes.md).
 Logo automático (30/11, CASSETTE-FM-ysc0): una emisora de Spotify sin `"icono"` usa la imagen de su playlist recortada en
 círculo, en la caché (no en `estaciones.json`, así el manual siempre manda); ver [`uso.md`](uso.md#logos).
+Wayland fase 1 (CASSETTE-FM-cm0m, 30/11, rama `escritorio-wayland`): fuera de Cinnamon, `cassette dial --ventana` (el dial de la
+terminal en su ventana; el atajo lo abre y lo cierra), el módulo `cassette waybar` (las barritas del applet en Braille, el casete
+apagado) y `cassette wayland`, que suma el módulo a Waybar y en Hyprland (Lua o hyprlang) el atajo Super+Alt+R, verificando con
+`hyprctl configerrors` y deshaciendo si hay error. Solo asume Wayland: lo demás se usa si está.
+[`superpowers/specs/2026-11-30-wayland-fase-1-design.md`](superpowers/specs/2026-11-30-wayland-fase-1-design.md). Fase 2 (30/11,
+misma rama): el dial de logos del applet en GTK3 (`dial_gtk.py`, con el Python del sistema; gtk-layer-shell si está) que abre
+`dial --ventana`; la lógica en `dial_logos.py` (logic.js y la clase `Dial` en Python); GTK3 y no GTK4 porque gtk4-layer-shell
+no está en Mint 22/Ubuntu 24.04. [`superpowers/specs/2026-11-30-wayland-fase-2-dial-de-logos-design.md`](superpowers/specs/2026-11-30-wayland-fase-2-dial-de-logos-design.md).
 Prender desde volumen 0 sube a 50. Ojo al tocar el applet: `ReloadXlet` recarga `applet.js` pero no `logic.js` (queda en caché hasta reiniciar Cinnamon).
 
 ## Documentación del proyecto

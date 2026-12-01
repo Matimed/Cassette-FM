@@ -22,6 +22,7 @@ dejar de escuchar en todos lados es apagarla, y `cassette stop` la baja del todo
 | `cassette list` | emisoras y cantidad de temas |
 | `cassette cadenas` | tu cadena y las de los demás, con sus emisoras y quién escucha cada una (`▶` la que suena) |
 | `cassette dial` (o `cassette sintonizar`) | **el comando para empezar**: lo mismo que `cassette cadenas`, pero para elegir: ↑ ↓ emisora, ← → cadena, Enter sintoniza (también una ajena) y prende la radio para oírla acá si no sonaba, + − volumen, Espacio escuchar/parar, q sale. La lista se refresca sola cada 5 s |
+| `cassette dial --ventana` | para un atajo o el clic del módulo de Waybar: abre el dial de logos (el del applet de Cinnamon, si el sistema tiene GTK3) o, si no, este mismo dial en su propia terminal, donde Enter sintoniza y la cierra; si ya está abierto, lo cierra (ver [Waybar y Hyprland](#waybar-y-hyprland)) |
 | `cassette rescan` | vuelve a leer `estaciones.json` y la música de cada emisora |
 | `cassette stop` / `start` | apaga o levanta todo (radio, Soloist, DJ y el contenedor de Ollama); `stop` libera la memoria, sobre todo la del DJ |
 | `cassette serve` | levanta el servicio a mano (sin systemd) |
@@ -110,6 +111,28 @@ emisora:
 
 Mientras la radio corre, otros reproductores (un video en el navegador, por ejemplo) no reciben esas teclas: Cinnamon se
 las da al último programa que las pidió.
+
+## Waybar y Hyprland
+
+Fuera de Cinnamon, en Wayland (lo instala `scripts/instalar-wayland.sh`, ver
+[`setup.md`](setup.md#15-hyprland-sway-y-otros-escritorios-wayland)):
+
+- **El módulo de Waybar** se ve como el ícono del applet: mientras suena y se oye, las barritas de puntos que suben y
+  bajan y el nombre de la emisora (`Emisora · @usuario` si es de otra cadena); si suena pero no se oye en esta PC, solo
+  el nombre; apagada, el casete (el de Nerd Fonts si tenés una; si no, 📼 o la palabra). Al pasar el mouse, el tema, el
+  volumen y los oyentes.
+
+  | En el módulo | Acción |
+  |---|---|
+  | Clic | abre o cierra el dial en una ventana |
+  | Clic derecho | escuchar / parar (`cassette toggle`) |
+  | Rueda | emisora siguiente / anterior |
+
+  Las clases CSS (`sonando`, `muda`, `apagada`, `caida`) van en `#custom-cassette-fm` para cambiarle el estilo.
+- **El dial** es el mismo de logos del applet ([El dial](#el-dial)): la tira arriba de la pantalla, ← → emisora, ↑ ↓
+  cadena, + − volumen, Espacio mutea, Esc o Enter cierran, y se cierra solo a los 8 s. Con gtk-layer-shell va por encima
+  de todo; en GNOME es una ventana sin bordes. Sin GTK3 en el sistema, se abre el dial de la terminal.
+- **En Hyprland**, `Super+Alt+R` lo abre y lo cierra. En otro compositor, atale un atajo a `cassette dial --ventana`.
 
 ## Emisoras
 

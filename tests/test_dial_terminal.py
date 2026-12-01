@@ -140,3 +140,66 @@ def test_dial_sin_terminal_lo_dice(capsys, monkeypatch):
     monkeypatch.setattr(cli, "_llamar", lambda *a, **k: {"encendida": False})
     assert cli.main(["sintonizar"]) == 1
     assert "terminal" in capsys.readouterr().err
+
+
+# --- el bucle con una pantalla de curses falsa: `cerrar_al_elegir` (el dial de `--ventana`) ---
+
+class PantallaFalsa:
+    def __init__(self, teclas):
+        self.teclas = list(teclas)
+
+    def keypad(self, si):
+        pass
+
+    def timeout(self, ms):
+        pass
+
+    def getmaxyx(self):
+        return (24, 80)
+
+    def erase(self):
+        pass
+
+    def refresh(self):
+        pass
+
+    def addnstr(self, *args):
+        pass
+
+    def getch(self):
+        return self.teclas.pop(0) if self.teclas else -1
+
+
+def _correr_dial(monkeypatch, cerrar, falla=False):
+    pantalla = PantallaFalsa([10, ord("q")])          # Enter y después q
+    monkeypatch.setattr(d.curses, "wrapper", lambda funcion: funcion(pantalla))
+    monkeypatch.setattr(d.curses, "curs_set", lambda n: None)
+    pedidos = []
+
+    def llamar(metodo, ruta, cuerpo=None, timeout=10):
+        pedidos.append(ruta)
+        if ruta == "/api/cadenas":
+            return {"cadenas": CADENAS}
+        if ruta == "/sintonizar":
+            if falla:
+                raise RuntimeError("no se pudo")
+            return {"encendida": True, "monitor_local": True, "estacion": "Rock", "usuario": None}
+        return {"encendida": False}
+    codigo = d.correr(llamar, lambda estado: "", RuntimeError, cerrar_al_elegir=cerrar)
+    return codigo, pantalla, pedidos
+
+
+def test_en_ventana_enter_sintoniza_y_cierra(monkeypatch):
+    codigo, pantalla, pedidos = _correr_dial(monkeypatch, cerrar=True)
+    assert codigo == 0 and "/sintonizar" in pedidos
+    assert pantalla.teclas == [ord("q")]                # no llegó a leer la q: ya había cerrado
+
+
+def test_en_la_terminal_enter_deja_la_lista_abierta(monkeypatch):
+    codigo, pantalla, pedidos = _correr_dial(monkeypatch, cerrar=False)
+    assert codigo == 0 and "/sintonizar" in pedidos and pantalla.teclas == []
+
+
+def test_en_ventana_si_falla_queda_abierto(monkeypatch):
+    codigo, pantalla, _ = _correr_dial(monkeypatch, cerrar=True, falla=True)
+    assert codigo == 0 and pantalla.teclas == []        # mostró el error y siguió hasta la q

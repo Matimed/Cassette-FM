@@ -149,6 +149,8 @@ def _armar_parser() -> argparse.ArgumentParser:
     sub.add_parser("start", help="levanta todo lo que apagó `cassette stop`")
     sub.add_parser("atajos", help="registra los atajos de teclado en Cinnamon")
     sub.add_parser("applet", help="instala el applet del panel de Cinnamon")
+    sub.add_parser("wayland", help="integra cassette-fm con Waybar (el módulo de la barra) y, en Hyprland, el atajo "
+                                   "Super+Alt+R del dial; solo toca lo que encuentra")
     for nombre in ACCIONES:
         sub.add_parser(nombre, parents=[comun])
     sub.add_parser("status", parents=[comun], help="qué está sonando")
@@ -157,9 +159,15 @@ def _armar_parser() -> argparse.ArgumentParser:
     tune.add_argument("nombre", nargs="+")
     sub.add_parser("cadenas", parents=[comun], help="las cadenas (la tuya y las de otros) con sus emisoras y quién las "
                                                     "escucha; `cassette tune usuario/emisora` sintoniza una ajena")
-    sub.add_parser("dial", aliases=["sintonizar"], parents=[comun],
-                   help="el dial en la terminal (también `cassette sintonizar`): las cadenas con sus emisoras; ↑↓ emisora, "
-                                                 "←→ cadena, Enter sintoniza, +− volumen, Espacio escuchar/parar, q sale")
+    dial = sub.add_parser("dial", aliases=["sintonizar"], parents=[comun],
+                          help="el dial en la terminal (también `cassette sintonizar`): las cadenas con sus emisoras; "
+                               "↑↓ emisora, ←→ cadena, Enter sintoniza, +− volumen, Espacio escuchar/parar, q sale")
+    dial.add_argument("--ventana", action="store_true",
+                      help="lo abre en una terminal nueva (para un atajo o el clic de Waybar); si ya está abierto, lo cierra")
+    dial.add_argument("--en-ventana", action="store_true",
+                      help="el dial que abre --ventana: Enter sintoniza y cierra")
+    sub.add_parser("waybar", parents=[comun],
+                   help="el módulo de Waybar: escribe una línea JSON cada vez que cambia lo que suena (lo corre Waybar)")
     vol = sub.add_parser("vol", parents=[comun], help="volumen: N, +N o -N")
     vol.add_argument("valor")
     nueva = sub.add_parser("nueva", parents=[comun],
@@ -319,6 +327,105 @@ def _imprimir_cadenas(datos: dict, estado: dict) -> None:
             print(f"  {'▶' if suena else ' '} {e['nombre']}{f'  🎧 {oyentes}' if oyentes else ''}")
 
 
+def _modulo_waybar(puerto: int) -> None:
+    """`cassette waybar`: no termina (Waybar lo corre y lee su salida). Si la radio no responde, el módulo lo muestra y
+    sigue intentando."""
+    from cassette_fm import waybar
+
+    def leer() -> dict | None:
+        # cualquier respuesta rara (otra cosa en el puerto) cuenta como "no responde": el módulo no se muere
+        try:
+            estado = _llamar(puerto, "GET", "/estado", timeout=2)
+        except (_ErrorCli, ValueError, OSError):
+            return None
+        return estado if isinstance(estado, dict) else None
+
+    try:
+        waybar.correr(leer, lambda linea: print(linea, flush=True), glifos=waybar.elegir_glifos(waybar.familias_fc))
+    except KeyboardInterrupt:
+        pass
+
+
+def _avisar_en_el_escritorio(mensaje: str) -> None:
+    """Una notificación (si hay `notify-send`): `--ventana` lo lanza un atajo o un clic, y nadie ve la terminal."""
+    notificar = shutil.which("notify-send")
+    if notificar:
+        try:
+            subprocess.run([notificar, "cassette-fm", mensaje], timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+
+def _dial_en_ventana(args, puerto: int) -> None:
+    """`cassette dial --ventana`: si el dial de la ventana ya está abierto lo cierra (como el atajo del dial de
+    Cinnamon); si no, abre el dial de logos (dial_gtk.py, con el Python del sistema si tiene GTK3) o, si no se puede,
+    una terminal nueva con `cassette dial --en-ventana`; en los dos casos sin atarse."""
+    import signal
+    from cassette_fm import ventana_dial
+    archivo = ventana_dial.ruta_pid(os.environ.get("XDG_RUNTIME_DIR"))
+    try:
+        texto = archivo.read_text()
+    except OSError:
+        texto = None
+    abierto = ventana_dial.dial_abierto(texto, ventana_dial.leer_cmdline)
+    if abierto is not None:
+        try:
+            os.kill(abierto, signal.SIGTERM)
+        except OSError:
+            pass
+        return
+    try:
+        _llamar(puerto, "GET", "/estado", timeout=3)
+    except _ErrorCli as e:
+        _avisar_en_el_escritorio(str(e))
+        raise
+    # el dial de logos (GTK3) si el Python del sistema lo puede correr; si no, el de la terminal
+    script = Path(__file__).resolve().parent / "dial_gtk.py"
+    for python in ventana_dial.pythons_del_sistema(shutil.which, sys.prefix):
+        try:
+            con_gtk = subprocess.run([python, "-c", ventana_dial.PRUEBA_GTK], capture_output=True,
+                                     timeout=5).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            con_gtk = False
+        if con_gtk:
+            subprocess.Popen(ventana_dial.comando_dial_gtk(python, str(script), puerto), start_new_session=True,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return
+    dial = [shutil.which("cassette") or os.path.abspath(sys.argv[0]), "dial", "--en-ventana"]
+    if hasattr(args, "puerto"):
+        dial += ["--puerto", str(args.puerto)]
+    argv = ventana_dial.comando_terminal(dial, shutil.which, os.environ.get("TERMINAL"))
+    if argv is None:
+        mensaje = "no encontré una terminal para abrir el dial: abrí una y corré `cassette dial`"
+        _avisar_en_el_escritorio(mensaje)
+        raise _ErrorCli(mensaje)
+    subprocess.Popen(argv, start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL)
+
+
+def _registrar_dial_en_ventana() -> Path:
+    """El dial de la ventana deja su PID (para que `--ventana` lo cierre) y sale limpio con SIGTERM: curses devuelve la
+    terminal a su estado y la ventana se cierra porque su comando terminó."""
+    import signal
+    from cassette_fm import ventana_dial
+    archivo = ventana_dial.ruta_pid(os.environ.get("XDG_RUNTIME_DIR"))
+    try:
+        archivo.parent.mkdir(parents=True, exist_ok=True)
+        archivo.write_text(f"{os.getpid()}\n")
+    except OSError:
+        pass                                            # sin el archivo, el atajo abre otro en vez de cerrar este
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    return archivo
+
+
+def _borrar_dial_en_ventana(archivo: Path) -> None:
+    try:
+        if archivo.read_text().strip() == str(os.getpid()):        # no borrar el de otro dial que se abrió después
+            archivo.unlink()
+    except OSError:
+        pass
+
+
 def _ejecutar(args, puerto: int) -> None:
     if args.comando == "status":
         print(_linea_estado(_llamar(puerto, "GET", "/estado")))
@@ -336,15 +443,25 @@ def _ejecutar(args, puerto: int) -> None:
                                         {"usuario": ajena[0], "estacion": ajena[1]}, timeout=20)))
         else:
             print(_linea_estado(_llamar(puerto, "POST", "/sintonizar", {"estacion": texto})))
+    elif args.comando in ("dial", "sintonizar") and args.ventana:
+        _dial_en_ventana(args, puerto)
     elif args.comando in ("dial", "sintonizar"):
         if not (sys.stdin.isatty() and sys.stdout.isatty()):
             raise _ErrorCli("`cassette dial` necesita una terminal")
         from cassette_fm import dial_terminal
         _llamar(puerto, "GET", "/estado")               # si el servicio no corre, el error de siempre antes de la pantalla
-        dial_terminal.correr(lambda metodo, ruta, cuerpo=None, timeout=10: _llamar(puerto, metodo, ruta, cuerpo, timeout),
-                             _linea_estado, _ErrorCli)
+        archivo_pid = _registrar_dial_en_ventana() if args.en_ventana else None
+        try:
+            dial_terminal.correr(
+                lambda metodo, ruta, cuerpo=None, timeout=10: _llamar(puerto, metodo, ruta, cuerpo, timeout),
+                _linea_estado, _ErrorCli, cerrar_al_elegir=args.en_ventana)
+        finally:
+            if archivo_pid is not None:
+                _borrar_dial_en_ventana(archivo_pid)
     elif args.comando == "cadenas":
         _imprimir_cadenas(_llamar(puerto, "GET", "/api/cadenas"), _llamar(puerto, "GET", "/estado"))
+    elif args.comando == "waybar":
+        _modulo_waybar(puerto)
     elif args.comando == "dj":
         _ejecutar_dj(args, puerto)
     elif args.comando == "vol":
@@ -371,6 +488,25 @@ def _instalar_atajos() -> int:
     except (OSError, subprocess.CalledProcessError) as e:
         print(f"no se pudo configurar Cinnamon con gsettings: {e}", file=sys.stderr)
         return 1
+    return 0
+
+
+def _integrar_wayland() -> int:
+    ejecutable = shutil.which("cassette")
+    if ejecutable is None:
+        print("instalá cassette en el PATH primero (scripts/instalar-radio.sh)", file=sys.stderr)
+        return 1
+    from cassette_fm import integracion_wayland
+    config_dir = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    try:
+        mensajes = integracion_wayland.instalar(ejecutable, config_dir, dict(os.environ), _ejecutar_comando)
+    except OSError as e:
+        print(f"no se pudo escribir la configuración: {e}", file=sys.stderr)
+        return 1
+    for mensaje in mensajes:
+        print(mensaje)
+    print("En cualquier escritorio, `cassette dial --ventana` abre el dial (y lo cierra si ya está abierto): "
+          "podés atarlo a un atajo.")
     return 0
 
 
@@ -924,6 +1060,8 @@ def main(argv: list[str] | None = None) -> int:
         return _instalar_atajos()
     if args.comando == "applet":
         return _instalar_applet()
+    if args.comando == "wayland":
+        return _integrar_wayland()
     rutas = config.rutas()
     # los comandos de la cuenta andan aunque config.toml todavía tenga la sección [nube] vieja (que pide registrar la PC)
     if args.comando == "registrar":

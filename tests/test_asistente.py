@@ -545,3 +545,31 @@ def test_el_cierre_dice_que_recargue_cinnamon_para_ver_el_applet(todo_hecho, mon
     monkeypatch.setenv("XDG_CURRENT_DESKTOP", "GNOME")
     correr_asistente(todo_hecho)
     assert not any("Ctrl+Alt+Esc" in l for l in todo_hecho.dobles.dicho)
+
+
+def test_el_cierre_en_wayland_con_hyprland_integrado_nombra_el_atajo(todo_hecho, monkeypatch):
+    monkeypatch.setenv("XDG_SESSION_TYPE", "wayland")
+    monkeypatch.setenv("XDG_CURRENT_DESKTOP", "Hyprland")
+    hypr = todo_hecho.rutas.config.parent.parent / "hypr"
+    hypr.mkdir(parents=True)
+    (hypr / "cassette_fm.lua").write_text("-- cassette-fm\n")
+    correr_asistente(todo_hecho)
+    assert any("Super+Alt+R" in l for l in todo_hecho.dobles.dicho)
+    assert not any("instalar-wayland.sh" in l for l in todo_hecho.dobles.dicho)
+
+
+def test_el_cierre_en_wayland_sin_integrar_dice_como(todo_hecho, monkeypatch):
+    monkeypatch.setenv("XDG_SESSION_TYPE", "wayland")
+    monkeypatch.setenv("XDG_CURRENT_DESKTOP", "sway")
+    correr_asistente(todo_hecho)
+    dicho = todo_hecho.dobles.dicho
+    assert any("cassette dial --ventana" in l for l in dicho)
+    assert any("scripts/instalar-wayland.sh" in l for l in dicho)
+    assert not any("se abre y se cierra con Super+Alt+R" in l for l in dicho)     # no está: no prometerlo
+
+
+def test_el_cierre_en_x11_no_habla_de_wayland(todo_hecho, monkeypatch):
+    monkeypatch.setenv("XDG_SESSION_TYPE", "x11")
+    monkeypatch.setenv("XDG_CURRENT_DESKTOP", "GNOME")
+    correr_asistente(todo_hecho)
+    assert not any("--ventana" in l or "instalar-wayland" in l for l in todo_hecho.dobles.dicho)
