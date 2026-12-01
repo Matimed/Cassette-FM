@@ -151,6 +151,8 @@ def test_endpoint_s3_se_normaliza(crudo, esperado):
     "https://s3.ejemplo.com/cubo", "https://s3.ejemplo.com/a/", "https://s3.ejemplo.com?x=1",
     "https://s3.ejemplo.com#f", "https://usuario:clave-secreta@s3.ejemplo.com", "https://s3.ejemplo.com:abc",
     "https://s3.ejemplo.com:0", "https://s3.ejemplo.com:99999", "https://s3 ejemplo.com",
+    "https://s3.ejemplo.com\\cubo", "https://s3.ejemplo.com%2Fcubo", "https://s3.ejemplo.com,x", "https://s3.ejemplo.com;x",
+    "https://-s3.ejemplo.com", "https://s3.ejemplo.com.", "https://s3_ejemplo.com",
 ])
 def test_endpoint_s3_invalido_es_error_sin_el_valor(crudo):
     with pytest.raises(ErrorConfig, match="S3_ENDPOINT") as e:

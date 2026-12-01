@@ -1,4 +1,5 @@
 """Configuración del sitio central: todo por variables de entorno (Render las carga como secretos)."""
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
@@ -82,6 +83,9 @@ def _fraccion(env: Mapping[str, str], nombre: str, por_defecto: str) -> float:
 _VARIABLES_S3 = ("S3_ENDPOINT", "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY", "S3_BUCKET")
 
 
+_HOST = re.compile(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?")
+
+
 def _endpoint(crudo: str) -> str:
     """`https://host[:puerto]` en minúsculas y sin el `:443` (aiohttp no lo manda en el `Host`, y lo firmado tiene que
     ser lo mismo que llega). Sin `https://`, con camino, query, usuario o un puerto que no vale: `ErrorConfig` sin el
@@ -96,7 +100,10 @@ def _endpoint(crudo: str) -> str:
             or partes.username is not None or partes.password is not None or any(c.isspace() for c in host)
             or (puerto is not None and puerto == 0)):
         raise malo
-    host = f"[{host}]" if ":" in host else host
+    if ":" in host:
+        host = f"[{host}]"
+    elif not _HOST.fullmatch(host):                 # `\`, `%`, `,`, `;`... no son parte de un host: lo firmado no coincidiría
+        raise malo
     return f"https://{host}" + (f":{puerto}" if puerto not in (None, 443) else "")
 
 
