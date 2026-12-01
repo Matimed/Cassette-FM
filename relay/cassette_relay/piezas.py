@@ -33,6 +33,7 @@ if TYPE_CHECKING:
 _log = logging.getLogger("cassette_relay.piezas")
 
 MAX_BYTES = 50_000_000      # tope por pieza
+MAX_RESERVAS = 100          # reservas vigentes por cuenta (la ventana por defecto es 20; una PC no acapara el almacenamiento)
 JOVEN = 1800.0              # s: la reconciliación nunca borra un objeto modificado hace menos que esto
 RESERVA = 900.0             # s que vale una reserva si la PC no avisa `pieza_subida`
 VIGENCIA_SUBIDA = 300       # s que vale el link de subida (lo firma `S3.url_subida`)
@@ -239,6 +240,8 @@ class Piezas:
                     p.uso = self._reloj()
                     self._cambiadas.add((cuenta_id, id))
                 return {"estado": "ya_esta"}
+            if sum(1 for q in self._piezas.values() if q.cuenta_id == cuenta_id and q.estado == "reservada") >= MAX_RESERVAS:
+                return {"estado": "sin_lugar"}
             if not await self._hacer_lugar(tamano):
                 return {"estado": "sin_lugar"}
             ahora = self._reloj()

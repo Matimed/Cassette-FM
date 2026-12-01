@@ -9,7 +9,7 @@ from ayudas_relay import AJUSTES_RAPIDOS, CUENTAS, PIEZAS, RelayEnHilo, S3Falso,
 from cassette_relay.almacen import AlmacenMemoria
 from cassette_relay.config import Ajustes, ConfigS3
 from cassette_relay.s3 import S3
-from cassette_relay.piezas import MAX_BYTES, Piezas
+from cassette_relay.piezas import MAX_BYTES, MAX_RESERVAS, Piezas
 
 A, B, C = ("a" * 32), ("b" * 32), ("c" * 32)
 
@@ -759,3 +759,17 @@ def test_borrar_cuenta_desde_la_api_borra_sus_piezas():
         assert r.en_loop(lambda: r.app[PIEZAS].consultar(beto, [A])) == {A: "lista"}
     finally:
         r.cerrar()
+
+
+def test_una_cuenta_no_pasa_de_100_reservas_vigentes():
+    async def escenario(piezas, s3, reloj):
+        for n in range(MAX_RESERVAS):
+            assert (await piezas.reservar(1, f"{n:032x}", 1))["estado"] == "subila"
+        assert await piezas.reservar(1, f"{MAX_RESERVAS:032x}", 1) == {"estado": "sin_lugar"}
+        assert piezas.consultar(1, [f"{MAX_RESERVAS:032x}"]) == {f"{MAX_RESERVAS:032x}": "falta"}
+        assert (await piezas.reservar(2, A, 1))["estado"] == "subila"          # el tope es por cuenta
+        assert (await piezas.reservar(1, f"{0:032x}", 1))["estado"] == "ya_esta"   # lo ya reservado no cuenta de nuevo
+        s3.subir(clave(1, f"{0:032x}"))
+        assert await piezas.subida(1, f"{0:032x}")                              # una lista ya no es una reserva
+        assert (await piezas.reservar(1, f"{MAX_RESERVAS:032x}", 1))["estado"] == "subila"
+    correr(escenario, piezas_max_bytes=10_000)
