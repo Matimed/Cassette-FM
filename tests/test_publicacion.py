@@ -74,7 +74,7 @@ def test_cadena_saltea_temas_que_el_sitio_no_acepta(caplog):
     malos = [tema(1, uri="spotify:local:abc"), tema(2, uri=None), tema(3, duracion=0.0), tema(4, duracion=float("nan"))]
     c = publicacion.cadena([spotify("Mezcla", *malos, tema(5))], dj_de)
     assert [t["uri"] for t in c["emisoras"][0]["temas"]] == [uri(5)]
-    assert validar_cadena(c) is not None and "Mezcla" in caplog.text
+    assert validar_cadena(c) is not None and "Mezcla" in caplog.text and "URI" in caplog.text
 
 
 def test_cadena_respeta_los_topes_del_sitio(caplog):
@@ -198,6 +198,19 @@ def test_cadena_mp3_con_mas_de_10000_temas_no_se_publica(caplog):
     assert [e["nombre"] for e in c["emisoras"]] == ["Justo"] and len(c["emisoras"][0]["temas"]) == publicacion.MAX_TEMAS
     assert "Enorme" in caplog.text
     assert list(publicacion.agendas([enorme, justo], SECRETO)) == ["Justo"]
+
+
+@pytest.mark.parametrize("mala", [0.0, -3.0, float("nan"), float("inf")])
+def test_cadena_mp3_con_un_tema_sin_duracion_valida_no_publica_la_emisora_entera(caplog, mala):
+    caplog.set_level(logging.WARNING, logger="cassette_fm")
+    rota = carpeta("Rota", mp3("a"), mp3("b", mala), mp3("c"))          # sacar el tema desfasaría al oyente
+    c = publicacion.cadena([rota, carpeta("Sana", mp3("a")), spotify("Jazz", tema(3))], dj_de, SECRETO)
+    assert [e["nombre"] for e in c["emisoras"]] == ["Sana", "Jazz"]
+    assert "Rota" in caplog.text and "duración" in caplog.text and "URI" not in caplog.text
+    assert "/m/" not in caplog.text and "b.mp3" not in caplog.text                  # el aviso no dice qué archivo es
+    assert set(publicacion.agendas([rota, carpeta("Sana", mp3("a"))], SECRETO)) == {"Sana"}
+    assert caplog.text.count("Rota") == 1                                           # un aviso, no uno por llamada
+    assert validar_cadena(c) is not None
 
 
 def test_cadena_cuenta_las_dos_fuentes_juntas_contra_el_tope():

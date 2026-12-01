@@ -55,24 +55,26 @@ def _recortar(valor, maximo: int, emisora: str):
     return valor
 
 
+def _duracion_valida(duracion) -> bool:
+    return (isinstance(duracion, (int, float)) and not isinstance(duracion, bool) and math.isfinite(duracion)
+            and duracion > 0)
+
+
 def _tema(d: dict, emisora: str) -> dict | None:
     """Un tema como lo guarda el sitio, o None si no se puede publicar (sin URI de Spotify o sin duración)."""
-    uri, duracion = d.get("uri"), d.get("duracion")
-    if (not isinstance(uri, str) or not _URI.fullmatch(uri) or not isinstance(duracion, (int, float))
-            or isinstance(duracion, bool) or not math.isfinite(duracion) or duracion <= 0):
+    uri = d.get("uri")
+    if not isinstance(uri, str) or not _URI.fullmatch(uri) or not _duracion_valida(d.get("duracion")):
         return None
-    return {"uri": uri, "duracion": duracion, "titulo": _recortar(d.get("titulo") or "", _MAX_TEXTO, emisora),
+    return {"uri": uri, "duracion": d["duracion"], "titulo": _recortar(d.get("titulo") or "", _MAX_TEXTO, emisora),
             **{campo: _recortar(d.get(campo), _MAX_TEXTO, emisora) for campo in ("artista", "cancion", "album")},
             "isrc": _recortar(d.get("isrc"), _MAX_ISRC, emisora)}
 
 
 def _tema_mp3(d: dict, emisora: str) -> dict | None:
     """Un tema de una emisora MP3 como lo guarda el sitio (con `id` en vez de `uri`), o None sin duración válida."""
-    duracion = d.get("duracion")
-    if (not isinstance(duracion, (int, float)) or isinstance(duracion, bool) or not math.isfinite(duracion)
-            or duracion <= 0):
+    if not _duracion_valida(d.get("duracion")):
         return None
-    return {"id": d["id"], "duracion": duracion, "titulo": _recortar(d.get("titulo") or "", _MAX_TEXTO, emisora),
+    return {"id": d["id"], "duracion": d["duracion"], "titulo": _recortar(d.get("titulo") or "", _MAX_TEXTO, emisora),
             **{campo: _recortar(d.get(campo), _MAX_TEXTO, emisora) for campo in ("artista", "cancion", "album")},
             "isrc": _recortar(d.get("isrc"), _MAX_ISRC, emisora)}
 
@@ -83,8 +85,8 @@ def _tipo(e: Estacion) -> str:
 
 def _publicables(estaciones: list[Estacion], secreto: bytes | None = None) -> list[Estacion]:
     """Las emisoras que entran en la cadena, en orden: las de Spotify y, si hay `secreto`, las de carpetas que no
-    dicen `publicar: false` y no tienen más temas de los que acepta el sitio (ninguno se saca: sacar uno desfasaría
-    al oyente, que no sabría que falta)."""
+    dicen `publicar: false`, no tienen más temas de los que acepta el sitio ni alguno sin duración válida (ninguno se
+    saca: sacar uno desfasaría al oyente, que no sabría que falta; la emisora entera se queda sin publicar)."""
     elegidas = []
     for e in estaciones:
         if e.fuente not in ("spotify", "carpeta"):
@@ -100,6 +102,12 @@ def _publicables(estaciones: list[Estacion], secreto: bytes | None = None) -> li
                 _avisar((e.nombre, "muchos"), "la emisora %r tiene %d temas: el sitio acepta hasta %d y una emisora "
                         "de carpeta no se publica a medias; dividila en carpetas más chicas (o poné "
                         '"publicar": false)', e.nombre, len(e.pistas), MAX_TEMAS)
+                continue
+            malos = sum(not _duracion_valida(p.duracion) for p in e.pistas)
+            if malos:
+                _avisar((e.nombre, "duracion"), "la emisora %r no se publica: %d de sus temas no tienen una duración "
+                        "válida (cero, negativa o infinita) y sacarlos desfasaría a los oyentes; arreglá o sacá esos "
+                        "archivos de la carpeta", e.nombre, malos)
                 continue
         if not e.nombre or len(e.nombre) > _MAX_NOMBRE:
             _avisar((e.nombre, "nombre"), "la emisora %r no se publica: el nombre tiene que tener entre 1 y %d "
