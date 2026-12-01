@@ -1616,3 +1616,18 @@ def test_un_empuje_mal_formado_o_sin_quien_lo_escuche_se_ignora(relay, armar, ca
     relay.mandar(c, {"tipo": "piezas", "usuario": "juan", "emisora": "Rock", "piezas": [{"id": "x"}, 3]})
     time.sleep(0.3)
     assert recibidos.empty()
+
+
+def test_un_oyentes_mp3_de_una_conexion_que_ya_se_cayo_no_se_aplica(relay, armar):
+    """El hilo de las órdenes puede estar ocupado (sintonizar una ajena) cuando el control se cae: un `oyentes_mp3`
+    que quedó en la cola es de la conexión muerta y, aplicado después del vacío de `_sin_control`, dejaría a la PC
+    subiendo para nadie (el sitio no repite una lista vacía al reconectar)."""
+    recibidos = queue.Queue()
+    p = armar()
+    p.al_oyentes_mp3 = recibidos.put
+    c = relay.control()
+    relay.recibir_tipo(c, "estado")
+    viejo = object()                                                   # el `ws` de otra conexión
+    p._ordenes.put((viejo, {"tipo": "oyentes_mp3", "emisoras": ["Rock"]}, next(p._llegadas)))
+    relay.mandar(c, {"tipo": "oyentes_mp3", "emisoras": ["Jazz"]})     # de la conexión vigente: sí
+    assert recibidos.get(timeout=3) == frozenset({"Jazz"}) and recibidos.empty()

@@ -752,6 +752,8 @@ class PuenteSitio:
                 return
             ws, mensaje, *llegada = item
             if llegada:
+                if mensaje.get("tipo") == "oyentes_mp3" and ws is not self._ws:
+                    continue            # de una conexión que ya se cayó: `_sin_control` dio por idos a los oyentes
                 self._entregar(mensaje, llegada[0])
                 continue
             respuesta = self._ejecutar(mensaje)
