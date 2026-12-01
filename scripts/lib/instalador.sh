@@ -6,8 +6,8 @@ paquetes_pacman="git python mpv libpulse curl gstreamer gst-plugins-base gst-plu
 # los del dial de logos fuera de Cinnamon (en Wayland): PyGObject, pycairo, GTK3 y gtk-layer-shell, para el Python del sistema
 paquetes_dial_apt="python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-gtklayershell-0.1"
 paquetes_dial_pacman="python-gobject python-cairo gtk3 gtk-layer-shell"
-# los elementos que usa el stream a la web
-elementos_gst="pulsesrc lamemp3enc audiotestsrc audioconvert audioresample"
+# los elementos que usa el stream a la web y la recodificación de las piezas (subida_piezas.py)
+elementos_gst="pulsesrc lamemp3enc audiotestsrc audioconvert audioresample opusenc oggmux decodebin filesrc filesink"
 
 # familia_distro [ARCHIVO_OS_RELEASE]: apt, pacman u otra, según ID e ID_LIKE.
 familia_distro() {

@@ -326,3 +326,11 @@ def test_instalar_sh_en_arch_instala_los_paquetes_del_dial_con_syu(tmp_path):
                               distro="arch")
     assert instalacion.correr().returncode == 0
     assert f"sudo pacman -Syu --needed --noconfirm {DIAL_PACMAN}" in instalacion.lineas()
+
+
+def test_elementos_gst_incluye_los_de_la_recodificacion_de_piezas(tmp_path):
+    """subida_piezas.comando_opus usa estos elementos: sin ellos el instalador tiene que avisar."""
+    falsos = tmp_path / "falsos"
+    _falso(falsos, "gst-inspect-1.0", 'case "$2" in opusenc|oggmux|decodebin|filesrc|filesink) exit 1;; esac')
+    assert _correr(tmp_path, "elementos_gst_faltantes").stdout.split() == [
+        "opusenc", "oggmux", "decodebin", "filesrc", "filesink"]
