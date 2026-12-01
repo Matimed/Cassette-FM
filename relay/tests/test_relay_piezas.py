@@ -199,13 +199,55 @@ def test_subida_con_otro_tamano_se_borra():
     correr(escenario)
 
 
-def test_subida_que_no_llego_libera_la_reserva():
+def test_subida_que_no_llego_no_libera_el_lugar_mientras_el_link_vale():
     async def escenario(piezas, s3, reloj):
         await piezas.reservar(1, A, 4)
         assert await piezas.subida(1, A) is False                   # nunca subió nada
-        assert piezas.consultar(1, [A]) == {A: "falta"} and piezas.usado() == 0
+        assert piezas.usado() == 4                                  # el link de 300 s sigue valiendo: sigue contando
         assert await piezas.subida(1, B) is False                   # ni reservó
     correr(escenario)
+
+
+def test_avisar_la_subida_antes_de_subir_no_deja_subir_fuera_del_tope():
+    """Con el link firmado todavía vigente, `pieza_subida` antes del PUT no puede soltar el lugar: la subida de después
+    quedaría en el bucket sin que el índice la cuente."""
+    async def escenario(piezas, s3, reloj):
+        assert (await piezas.reservar(1, A, 6))["estado"] == "subila"
+        assert await piezas.subida(1, A) is False
+        assert (await piezas.reservar(1, B, 6))["estado"] == "sin_lugar"       # A sigue ocupando su lugar
+        s3.subir(clave(1, A))                                       # el PUT llega, con el link todavía vigente
+        assert piezas.usado() == 6 and s3.objetos == {clave(1, A): 6}
+        reloj.t += 301                                              # el link ya venció: se suelta, borrando lo que haya
+        assert (await piezas.reservar(1, B, 6))["estado"] == "subila"
+        assert s3.borradas == [clave(1, A)] and clave(1, A) not in s3.objetos and piezas.usado() == 6
+    correr(escenario)
+
+
+def test_subida_con_otro_tamano_no_deja_a_otra_reserva_usar_el_lugar_mientras_se_borra():
+    class Lento(S3Falso):
+        def __init__(self):
+            super().__init__()
+            self.entro, self.sigue = asyncio.Event(), asyncio.Event()
+
+        async def borrar(self, clave_):
+            self.entro.set()
+            await self.sigue.wait()
+            raise ConnectionError("el almacenamiento no contesta")
+
+    async def principal():
+        s3, reloj = Lento(), Reloj()
+        piezas = Piezas(s3, Ajustes(codigo_grupo="x" * 8, clave_admin="y" * 8, piezas_max_bytes=10), reloj=reloj)
+        await piezas.reservar(1, A, 4)
+        s3.subir(clave(1, A), tamano=5)
+        verificando = asyncio.create_task(piezas.subida(1, A))
+        await s3.entro.wait()                                       # borrando A (que sigue en el bucket con 5 bytes)
+        reservando = asyncio.create_task(piezas.reservar(2, B, 6))
+        await asyncio.sleep(0)
+        s3.sigue.set()
+        assert await verificando is False
+        assert (await reservando)["estado"] == "sin_lugar"          # A no se pudo borrar y sigue contando: 5 + 6 > 10
+        assert piezas.usado() == 5 <= 10
+    asyncio.run(principal())
 
 
 def test_subida_repetida_de_una_lista_sigue_siendo_ok():
@@ -325,8 +367,12 @@ def test_borrar_cuenta_sigue_aunque_el_almacenamiento_falle():
     async def escenario(piezas, s3, reloj):
         await subir(piezas, s3, 1, A, 2)
         s3.falla_al_borrar = True
-        await piezas.borrar_cuenta(1)                               # no lanza: queda para la regla de 7 días
-        assert piezas.consultar(1, [A]) == {A: "falta"} and piezas.usado() == 0
+        await piezas.borrar_cuenta(1)                               # no lanza
+        assert piezas.usado() == 2                                  # sigue en el bucket: sigue contando para el tope
+        s3.falla_al_borrar = False
+        reloj.t += 901                                              # a los 900 s se reintenta antes de reservar
+        assert (await piezas.reservar(2, B, 2))["estado"] == "subila"
+        assert s3.borradas == [clave(1, A)] and piezas.usado() == 2
     correr(escenario, piezas_max_bytes=100)
 
 

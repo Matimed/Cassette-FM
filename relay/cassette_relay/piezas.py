@@ -33,6 +33,7 @@ _log = logging.getLogger("cassette_relay.piezas")
 
 MAX_BYTES = 50_000_000      # tope por pieza
 RESERVA = 900.0             # s que vale una reserva si la PC no avisa `pieza_subida`
+VIGENCIA_SUBIDA = 300       # s que vale el link de subida (lo firma `S3.url_subida`)
 PROTEGIDA = 600.0           # s que una pieza no se borra después de usarse (subida o link de bajada)
 HORA = 3600.0
 RUBROS = ("clase_a", "clase_b", "salida")
@@ -253,10 +254,15 @@ class Piezas:
         if self._piezas.get((cuenta_id, id)) is not p or p.estado != "reservada":
             return False                                # mientras tanto venció o se borró la cuenta
         if tamano is None:
-            self._quitar(p)                             # nunca llegó nada
+            # todavía no llegó nada, pero el link de subida sigue valiendo: la reserva sigue contando hasta que el link
+            # venza (después `_liberar_vencidas` la borra del almacenamiento antes de soltar el lugar); si no, con un
+            # `pieza_subida` antes de subir se liberaría el lugar y la subida posterior quedaría fuera del índice
+            p.reserva_vence = min(p.reserva_vence, p.subida + VIGENCIA_SUBIDA)
             return False
         if tamano != p.tamano:
-            await self._borrar(p, reintentar=True, tamano=max(tamano, p.tamano))
+            async with self._lock:                      # como todo lo que borra: sin que otra reserva use el lugar a mitad
+                if self._piezas.get((cuenta_id, id)) is p:
+                    await self._borrar(p, reintentar=True, tamano=max(tamano, p.tamano))
             return False
         ahora = self._reloj()
         p.estado, p.reserva_vence, p.subida, p.uso = "lista", None, ahora, ahora
@@ -285,17 +291,13 @@ class Piezas:
         return {"estado": "lista", "url": url, "tamano": p.tamano}
 
     async def borrar_cuenta(self, cuenta_id: int) -> None:
-        """Se borró la cuenta: se van todas sus piezas. Si el almacenamiento no contesta, las que queden las barre la
-        regla de 7 días del bucket."""
-        propias = [p for p in self._piezas.values() if p.cuenta_id == cuenta_id]
-        for p in propias:
-            self._quitar(p)
+        """Se borró la cuenta: se van todas sus piezas. Si el almacenamiento no contesta, las que no se pudieron borrar
+        siguen contando para el tope como reservas vencidas en 900 s, y ahí se reintenta (la red de seguridad es la regla
+        de 7 días del bucket)."""
         self._links.pop(cuenta_id, None)
-        for p in propias:
-            try:
-                await self._s3.borrar(clave_de(p.cuenta_id, p.id))
-            except Exception as e:
-                _log.warning("no se pudo borrar una pieza de una cuenta borrada (%s)", type(e).__name__)
+        async with self._lock:
+            for p in [p for p in self._piezas.values() if p.cuenta_id == cuenta_id]:
+                await self._borrar(p, reintentar=True)      # la que no se pueda borrar sigue contando y se reintenta
 
     # --- el almacén (Neon) y el bucket ---
 
