@@ -202,3 +202,335 @@ def fuente_logo(cadenas: list[dict], i: int, emisora: dict, iconos_estado: dict)
     if emisora.get("icono"):
         return "url", emisora["icono"]
     return None
+
+
+# --- el controlador: la clase Dial de applet.js ---
+
+Responder = Callable[[int, "dict | None"], None]
+
+
+class Dial:
+    """El dial, sin dibujo: qué cadena y qué emisora se ven, qué textos van abajo y cuándo se cierra; habla con la radio
+    igual que el dial de Cinnamon.
+
+    - `pedir(metodo, ruta, cuerpo, al_responder)`: un pedido a la API local; `al_responder(codigo, datos)` (código 0: no
+      respondió) se llama en el mismo hilo que el dial.
+    - `programar(ms, funcion) -> marca` y `cancelar(marca)`: los temporizadores.
+    - `al_cambiar(evento, datos)`: avisa a la vista. `"fila"` ({"animado"}): la tira actual cambió de lugar; `"cadena"`
+      ({"vieja", "nueva", "paso"}): se cambió de cadena (la tira se desliza); `"textos"`; `"logos"`: llegaron las
+      cadenas; `"cerrar"`."""
+
+    def __init__(self, pedir: Callable[[str, str, "dict | None", Responder], None],
+                 programar: Callable[[int, Callable[[], None]], object], cancelar: Callable[[object], None],
+                 al_cambiar: Callable[[str, dict], None] = lambda evento, datos: None):
+        self._pedir = pedir
+        self._programar = programar
+        self._cancelar = cancelar
+        self._al_cambiar = al_cambiar
+        self.cerrado = False
+        self.estado: dict | None = None
+        self.cadenas: list[dict] = []
+        self.i = 0                          # la cadena que se ve
+        self.actual: str | None = None      # la emisora centrada, de esa cadena
+        self.aviso: str | None = None       # lo que va en lugar del nombre ("…", un error)
+        self.volumen = 0
+        self._muteada = False               # la radio está prendida pero no se oye en esta PC
+        self._numero_pedido = 0             # número del último pedido de sintonía (para ignorar el error de uno viejo)
+        self._numero_respondido = 0
+        self._pedida: tuple | None = None   # (usuario, emisora): lo último que se sintonizó (o con lo que se abrió)
+        self._recordadas: dict = {}         # usuario → la emisora elegida en esa cadena durante esta apertura
+        self._alternando = False
+        self._vencimiento = None
+        self._sintonizando = False          # se pidió una emisora y todavía no suena
+        self._tema_antes: str | None = None
+        self._vigilia = 0
+        self._vigilia_timer = None
+        self._aviso_timer = None
+        self._cola_emisora = Cola(self._enviar_emisora)
+        self._cola_volumen = Cola(self._enviar_volumen)
+
+    # --- lo que lee la vista ---
+
+    def textos(self) -> tuple[str | None, str, str]:
+        """(la cadena, o None si hay una sola; la emisora o el aviso; la barra de volumen o "Muteada")."""
+        if self.aviso is not None:
+            return None, self.aviso, " "
+        cadena = rotulo_cadena(self.cadenas[self.i], self.i) if len(self.cadenas) > 1 else None
+        ayuda = "Muteada" if self._muteada and self.volumen > 0 else barra_volumen(self.volumen)
+        return cadena, self.actual or "", ayuda
+
+    def fila(self, i: int | None = None) -> list[tuple[str, int]]:
+        """Los logos que se ven de la cadena `i` (la actual si no se dice), con su desplazamiento."""
+        i = self.i if i is None else i
+        if not self.cadenas:
+            return []
+        cadena = self.cadenas[i]
+        emisora = self.actual if i == self.i else self._recordadas.get(cadena.get("usuario"))
+        return fila_dial([e["nombre"] for e in cadena.get("emisoras") or []], emisora)
+
+    # --- abrir ---
+
+    def abrir(self) -> None:
+        self._mostrar_aviso("…")
+        self._reiniciar_cierre()            # antes de pedir nada: pase lo que pase, se cierra solo
+
+        def con_estado(codigo: int, datos: dict | None) -> None:
+            if self.cerrado:
+                return
+            if codigo != 200 or not isinstance(datos, dict):
+                return self._avisar_y_cerrar("cassette-fm no responde")
+            if datos.get("encendida") and datos.get("monitor_local") is not False:
+                return self._empezar(datos)
+            # abrir el dial prende la radio (con el volumen en 0, la API la sube a 50)
+            self._pedir("POST", "/encender", None, encendida)
+
+        def encendida(codigo: int, datos: dict | None) -> None:
+            if self.cerrado:
+                return
+            if codigo != 200 or not isinstance(datos, dict):
+                return self._avisar_y_cerrar((datos or {}).get("error") or "cassette-fm no responde")
+            self._empezar(datos, self._esperar_la_musica)
+
+        self._pedir("GET", "/estado", None, con_estado)
+
+    def _esperar_la_musica(self) -> None:
+        """Se prendió la radio: el cierre cuenta desde que suena la música."""
+        self._tema_antes = None
+        self._sintonizando = True
+        self._reiniciar_cierre()
+        self._vigilia += 1
+        self._vigilar_musica(self._vigilia)
+
+    def _empezar(self, estado: dict, despues: Callable[[], None] | None = None) -> None:
+        def con_cadenas(codigo: int, datos: dict | None) -> None:
+            if self.cerrado:
+                return
+            self.cadenas = cadenas_del_dial(cadenas_o_de_estado(datos if codigo == 200 else None, estado))
+            self.i, self.actual = dial_inicial(self.cadenas, estado)
+            self.estado = estado
+            self.aviso = None
+            usuario = self.cadenas[self.i].get("usuario")
+            self._pedida = (usuario, self.actual)
+            self._recordadas[usuario] = self.actual
+            self.volumen = estado.get("volumen") or 0
+            self._muteada = muteada(estado)
+            self._al_cambiar("logos", {})
+            self._al_cambiar("fila", {"animado": False})
+            self._al_cambiar("textos", {})
+            self._reiniciar_cierre()
+            if despues:
+                despues()
+
+        self._pedir("GET", "/api/cadenas", None, con_cadenas)
+
+    # --- las teclas y los clics ---
+
+    def tecla(self, nombre: str | None) -> None:
+        accion = tecla_dial(nombre)
+        if accion == "cerrar":
+            self.cerrar()
+        elif accion in ("anterior", "siguiente"):
+            self.mover(-1 if accion == "anterior" else 1)
+        elif accion in ("cadenaAnterior", "cadenaSiguiente"):
+            self.cambiar_cadena(-1 if accion == "cadenaAnterior" else 1)
+        elif accion in ("subir", "bajar"):
+            self.cambiar_volumen(PASO_VOLUMEN if accion == "subir" else -PASO_VOLUMEN)
+        elif accion == "alternar":
+            self.alternar()
+
+    def clic_en_logo(self, i: int, nombre: str) -> None:
+        if i == self.i:
+            self.elegir(nombre)
+
+    def mover(self, paso: int) -> None:
+        if not self.estado:
+            return
+        nombres = [e["nombre"] for e in self.cadenas[self.i].get("emisoras") or []]
+        if not nombres:
+            return
+        i = nombres.index(self.actual) if self.actual in nombres else 0
+        self.elegir(nombres[paso_ciclico(len(nombres), i, paso)])
+
+    def cambiar_cadena(self, paso: int) -> None:
+        """▲ ▼: la tira de la cadena siguiente (o anterior) entra deslizándose; las cadenas dan toda la vuelta."""
+        if not self.estado or len(self.cadenas) < 2:
+            return
+        self._reiniciar_cierre()
+        vieja = self.i
+        self._recordadas[self.cadenas[vieja].get("usuario")] = self.actual
+        nueva = paso_ciclico(len(self.cadenas), vieja, paso)
+        emisora = emisora_al_entrar(self.cadenas[nueva], self._recordadas.get(self.cadenas[nueva].get("usuario")))
+        self.i = nueva
+        self.actual = emisora
+        self._al_cambiar("cadena", {"vieja": vieja, "nueva": nueva, "paso": paso})
+        self._al_cambiar("fila", {"animado": False})
+        self.elegir(emisora)
+
+    def elegir(self, nombre: str | None) -> None:
+        """La tira se mueve en el acto; a la radio le llega de a un pedido (con la radio apagada, sintonizar la prende)."""
+        if not self.estado:
+            return
+        self._reiniciar_cierre()
+        usuario = self.cadenas[self.i].get("usuario")
+        propio = self.cadenas[0].get("usuario")
+        ya_pedida = self._pedida == (usuario, nombre)
+        self.actual = nombre
+        if nombre is not None:
+            self._recordadas[usuario] = nombre
+        if nombre is None or (ya_pedida and es_la_que_suena(self.estado, propio, usuario, nombre)):
+            self._al_cambiar("fila", {"animado": True})     # ya suena (o la cadena no tiene emisoras): solo se centra
+            self._al_cambiar("textos", {})
+            return
+        self._pedida = (usuario, nombre)
+        self._tema_antes = self.estado.get("pista")
+        self._sintonizando = True       # el cierre cuenta desde que suena la música, no desde que se pide
+        self._reiniciar_cierre()
+        self._al_cambiar("fila", {"animado": True})
+        self._al_cambiar("textos", {})
+        self._numero_pedido += 1
+        self._cola_emisora.pedir({"usuario": usuario, "estacion": nombre, "numero": self._numero_pedido})
+
+    def alternar(self) -> None:
+        """Espacio: mutea o desmutea. Un pedido a la vez: alternar no es idempotente y dos seguidos se anularían."""
+        if not self.estado:
+            return
+        self._reiniciar_cierre()
+        if self._alternando:
+            return
+        self._alternando = True
+
+        def respuesta(codigo: int, datos: dict | None) -> None:
+            self._alternando = False
+            if self.cerrado:
+                return
+            if codigo != 200 or not isinstance(datos, dict):
+                return self._avisar_y_cerrar("cassette-fm no responde")
+            self._aplicar_estado(datos)
+            self._al_cambiar("textos", {})
+
+        self._pedir("POST", "/alternar", None, respuesta)
+
+    def cambiar_volumen(self, delta: int) -> None:
+        if not self.estado:
+            return
+        self._reiniciar_cierre()
+        if delta > 0:
+            self._muteada = False       # subir el volumen la desmutea (la API la prende)
+        nuevo = max(0, min(100, self.volumen + delta))
+        if nuevo == self.volumen:
+            return
+        self.volumen = nuevo            # en 0 la API silencia el monitor; subir desde 0 lo prende
+        self._al_cambiar("textos", {})
+        self._cola_volumen.pedir(nuevo)
+
+    def cerrar(self) -> None:
+        if self.cerrado:
+            return
+        self.cerrado = True
+        for marca in (self._vencimiento, self._vigilia_timer, self._aviso_timer):
+            if marca is not None:
+                self._cancelar(marca)
+        self._vencimiento = self._vigilia_timer = self._aviso_timer = None
+        self._al_cambiar("cerrar", {})
+
+    # --- los pedidos ---
+
+    def _enviar_emisora(self, destino: dict) -> None:
+        propio = self.cadenas[0].get("usuario")
+        ruta, cuerpo = pedido_sintonizar(None if destino["usuario"] == propio else destino["usuario"],
+                                         destino["estacion"])
+
+        def respuesta(codigo: int, datos: dict | None) -> None:
+            self._numero_respondido = destino["numero"]
+            self._al_responder(codigo, datos, self._cola_emisora, True)
+
+        self._pedir("POST", ruta, cuerpo, respuesta)
+
+    def _enviar_volumen(self, valor: int) -> None:
+        self._pedir("POST", "/volumen", {"valor": valor},
+                    lambda codigo, datos: self._al_responder(codigo, datos, self._cola_volumen, False))
+
+    def _al_responder(self, codigo: int, datos: dict | None, cola: Cola, era_sintonizar: bool) -> None:
+        cola.listo()
+        if self.cerrado:
+            return
+        if codigo != 200 or not isinstance(datos, dict):
+            if era_sintonizar:
+                self._avisar_falla(datos)
+            return
+        self._aplicar_estado(datos)
+        self.volumen = volumen_tras_respuesta(self.volumen, datos.get("volumen", self.volumen), era_sintonizar)
+        self._al_cambiar("textos", {})
+        if era_sintonizar:
+            # una ajena lenta puede haber gastado el cierre desde la elección: vuelve a contar desde que respondió
+            self._reiniciar_cierre()
+            self._vigilia += 1
+            self._vigilar_musica(self._vigilia)
+
+    def _aplicar_estado(self, datos: dict) -> None:
+        self.estado = {**(self.estado or {}), **datos, "iconos": (self.estado or {}).get("iconos")}
+        self._muteada = muteada(datos)
+
+    # --- avisos, vigilia y cierre ---
+
+    def _mostrar_aviso(self, texto: str) -> None:
+        self.aviso = texto
+        self._al_cambiar("textos", {})
+
+    def _avisar_y_cerrar(self, texto: str) -> None:
+        self._mostrar_aviso(texto)
+        self._reiniciar_cierre(AVISO_MS)
+
+    def _avisar_falla(self, datos: dict | None) -> None:
+        """No se pudo sintonizar: se dice por qué, sin cerrar el dial, y deja de esperar la música."""
+        if self._numero_respondido != self._numero_pedido:
+            return                      # ya se pidió otra: el error del viejo no cuenta
+        self._sintonizando = False
+        self._vigilia += 1
+        self._mostrar_aviso((datos or {}).get("error") or "no pude sintonizarla")
+        if self._aviso_timer is not None:
+            self._cancelar(self._aviso_timer)
+
+        def fin_del_aviso() -> None:
+            self._aviso_timer = None
+            if not self.cerrado:
+                self.aviso = None
+                self._al_cambiar("textos", {})
+
+        self._aviso_timer = self._programar(AVISO_MS, fin_del_aviso)
+        self._reiniciar_cierre()
+
+    def _reiniciar_cierre(self, ms: int | None = None) -> None:
+        # sintonizando, el cierre espera a que suene la música (ver _vigilar_musica); si no, CIERRE_MS sin tocar nada
+        if ms is None:
+            ms = ESPERA_MAX_MS if self._sintonizando else CIERRE_MS
+        if self._vencimiento is not None:
+            self._cancelar(self._vencimiento)
+        self._vencimiento = self._programar(ms, self.cerrar)
+
+    def _vigilar_musica(self, vigilia: int) -> None:
+        """Mira cada tanto si ya suena la música de la emisora elegida; entonces empieza la cuenta del cierre."""
+        if self._vigilia_timer is not None:
+            self._cancelar(self._vigilia_timer)
+        self._vigilia_timer = None
+        if self.cerrado or vigilia != self._vigilia:
+            return
+        propio = self.cadenas[0].get("usuario")
+        usuario = self.cadenas[self.i].get("usuario")
+        actual = self.actual
+
+        def respuesta(codigo: int, datos: dict | None) -> None:
+            if self.cerrado or vigilia != self._vigilia:
+                return
+            if codigo == 200 and musica_sonando(datos, propio, usuario, actual, self._tema_antes):
+                self._sintonizando = False
+                self._reiniciar_cierre()
+                return
+
+            def otra_vez() -> None:
+                self._vigilia_timer = None
+                self._vigilar_musica(vigilia)
+
+            self._vigilia_timer = self._programar(VIGILIA_MS, otra_vez)
+
+        self._pedir("GET", "/estado", None, respuesta)
