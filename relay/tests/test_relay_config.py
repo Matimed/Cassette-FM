@@ -132,3 +132,27 @@ def test_limites_de_las_piezas():
 def test_limites_de_las_piezas_invalidos(extra):
     with pytest.raises(ErrorConfig, match=next(iter(extra))):
         desde_entorno({**BASE, **extra})
+
+
+@pytest.mark.parametrize("crudo, esperado", [
+    ("https://s3.us-east-005.backblazeb2.com", "https://s3.us-east-005.backblazeb2.com"),
+    ("https://S3.Ejemplo.COM/", "https://s3.ejemplo.com"),                  # minúsculas y sin barra final
+    ("  https://s3.ejemplo.com:443  ", "https://s3.ejemplo.com"),            # el :443 explícito no es lo que manda aiohttp
+    ("HTTPS://s3.ejemplo.com:443/", "https://s3.ejemplo.com"),
+    ("https://s3.ejemplo.com:9000", "https://s3.ejemplo.com:9000"),         # otro puerto sí se manda en el Host
+    ("https://[::1]:443", "https://[::1]"),
+])
+def test_endpoint_s3_se_normaliza(crudo, esperado):
+    assert desde_entorno({**BASE, **S3_COMPLETO, "S3_ENDPOINT": crudo}).s3.endpoint == esperado
+
+
+@pytest.mark.parametrize("crudo", [
+    "s3.ejemplo.com", "http://s3.ejemplo.com", "ftp://s3.ejemplo.com", "https://", "https:///x",
+    "https://s3.ejemplo.com/cubo", "https://s3.ejemplo.com/a/", "https://s3.ejemplo.com?x=1",
+    "https://s3.ejemplo.com#f", "https://usuario:clave-secreta@s3.ejemplo.com", "https://s3.ejemplo.com:abc",
+    "https://s3.ejemplo.com:0", "https://s3.ejemplo.com:99999", "https://s3 ejemplo.com",
+])
+def test_endpoint_s3_invalido_es_error_sin_el_valor(crudo):
+    with pytest.raises(ErrorConfig, match="S3_ENDPOINT") as e:
+        desde_entorno({**BASE, **S3_COMPLETO, "S3_ENDPOINT": crudo})
+    assert (crudo == "https://" or crudo not in str(e.value)) and "clave-secreta" not in str(e.value)

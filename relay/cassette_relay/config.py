@@ -1,6 +1,7 @@
 """Configuración del sitio central: todo por variables de entorno (Render las carga como secretos)."""
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from urllib.parse import urlsplit
 
 CALIDADES = (32, 64, 96, 160)      # kbps que sube la PC (protocolo del puente, versión 2)
 PROTOCOLO = 2
@@ -81,6 +82,24 @@ def _fraccion(env: Mapping[str, str], nombre: str, por_defecto: str) -> float:
 _VARIABLES_S3 = ("S3_ENDPOINT", "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY", "S3_BUCKET")
 
 
+def _endpoint(crudo: str) -> str:
+    """`https://host[:puerto]` en minúsculas y sin el `:443` (aiohttp no lo manda en el `Host`, y lo firmado tiene que
+    ser lo mismo que llega). Sin `https://`, con camino, query, usuario o un puerto que no vale: `ErrorConfig` sin el
+    valor."""
+    malo = ErrorConfig("S3_ENDPOINT tiene que ser https://host (sin camino, ni usuario, ni query)")
+    try:
+        partes = urlsplit(crudo.strip())
+        host, puerto = partes.hostname, partes.port
+    except ValueError:
+        raise malo from None
+    if (partes.scheme != "https" or not host or partes.path not in ("", "/") or partes.query or partes.fragment
+            or partes.username is not None or partes.password is not None or any(c.isspace() for c in host)
+            or (puerto is not None and puerto == 0)):
+        raise malo
+    host = f"[{host}]" if ":" in host else host
+    return f"https://{host}" + (f":{puerto}" if puerto not in (None, 443) else "")
+
+
 def _s3(env: Mapping[str, str]) -> ConfigS3 | None:
     valores = {n: (env.get(n) or "").strip() for n in _VARIABLES_S3}
     if not any(valores.values()):
@@ -88,7 +107,7 @@ def _s3(env: Mapping[str, str]) -> ConfigS3 | None:
     faltan = [n for n, v in valores.items() if not v]
     if faltan:
         raise ErrorConfig("el almacenamiento S3 pide las 4 variables juntas; falta " + ", ".join(faltan))
-    return ConfigS3(endpoint=valores["S3_ENDPOINT"], region=(env.get("S3_REGION") or "").strip() or "auto",
+    return ConfigS3(endpoint=_endpoint(valores["S3_ENDPOINT"]), region=(env.get("S3_REGION") or "").strip() or "auto",
                     bucket=valores["S3_BUCKET"], clave_id=valores["S3_ACCESS_KEY_ID"],
                     secreto=valores["S3_SECRET_ACCESS_KEY"])
 
