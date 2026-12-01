@@ -51,6 +51,7 @@ class Estacion:
     fuente: str = "carpeta"   # "carpeta" o "spotify": define qué reproductor la hace sonar
     corrimiento: float = 0.0  # segundos que se corrió la agenda: + por los pedidos que sonaron, − por los salteos
     pedidos: tuple[Pedido, ...] = ()   # pedidos en curso, en orden (ver agenda.secuencia)
+    publicar: bool = True     # False: una emisora de carpeta que no entra en la cadena (`"publicar": false`)
     orden_fijo: bool = False  # `pistas` ya está en el orden base (el del dueño): la agenda no lo reordena por `clave`
 
 

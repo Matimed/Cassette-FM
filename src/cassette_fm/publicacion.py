@@ -1,5 +1,8 @@
-"""Lo que esta PC publica en el sitio central: su cadena (las emisoras de Spotify, con sus temas y la voz del DJ) y la
-agenda en vivo de cada una (corrimiento y pedidos en curso).
+"""Lo que esta PC publica en el sitio central: su cadena (las emisoras de Spotify y las de carpetas, con sus temas y la
+voz del DJ) y la agenda en vivo de cada una (corrimiento y pedidos en curso).
+
+Las emisoras de carpetas (`"tipo": "mp3"`) publican por tema un id (HMAC de la ruta con el secreto local, ver piezas.py),
+nunca la ruta ni el nombre del archivo; sin secreto (el sitio no tiene almacenamiento de piezas) no se publican.
 
 Sale en la forma exacta que acepta el sitio (`relay/cassette_relay/cadenas.py`), que rechaza el mensaje entero si una
 sola cosa no cumple: por eso acá se recortan los textos largos, se saltean los temas sin URI de Spotify y se respetan
@@ -11,6 +14,7 @@ import math
 import re
 from collections.abc import Callable
 
+from cassette_fm import piezas
 from cassette_fm.biblioteca import Estacion
 from cassette_fm.config import ConfigDJ
 from cassette_fm.radio import agenda_de
@@ -62,31 +66,69 @@ def _tema(d: dict, emisora: str) -> dict | None:
             "isrc": _recortar(d.get("isrc"), _MAX_ISRC, emisora)}
 
 
-def _publicables(estaciones: list[Estacion]) -> list[Estacion]:
-    """Las emisoras de Spotify que entran en la cadena, en orden."""
+def _tema_mp3(d: dict, emisora: str) -> dict | None:
+    """Un tema de una emisora MP3 como lo guarda el sitio (con `id` en vez de `uri`), o None sin duración válida."""
+    duracion = d.get("duracion")
+    if (not isinstance(duracion, (int, float)) or isinstance(duracion, bool) or not math.isfinite(duracion)
+            or duracion <= 0):
+        return None
+    return {"id": d["id"], "duracion": duracion, "titulo": _recortar(d.get("titulo") or "", _MAX_TEXTO, emisora),
+            **{campo: _recortar(d.get(campo), _MAX_TEXTO, emisora) for campo in ("artista", "cancion", "album")},
+            "isrc": _recortar(d.get("isrc"), _MAX_ISRC, emisora)}
+
+
+def _tipo(e: Estacion) -> str:
+    return "mp3" if e.fuente == "carpeta" else "spotify"
+
+
+def _publicables(estaciones: list[Estacion], secreto: bytes | None = None) -> list[Estacion]:
+    """Las emisoras que entran en la cadena, en orden: las de Spotify y, si hay `secreto`, las de carpetas que no
+    dicen `publicar: false` y no tienen más temas de los que acepta el sitio (ninguno se saca: sacar uno desfasaría
+    al oyente, que no sabría que falta)."""
     elegidas = []
     for e in estaciones:
-        if e.fuente != "spotify":
+        if e.fuente not in ("spotify", "carpeta"):
             continue
+        if e.fuente == "carpeta":
+            if not e.publicar:
+                continue
+            if secreto is None:
+                _avisar(("", "sin-piezas"), "el sitio no tiene almacenamiento de piezas: las emisoras de carpetas no "
+                        "se publican")
+                continue
+            if len(e.pistas) > MAX_TEMAS:
+                _avisar((e.nombre, "muchos"), "la emisora %r tiene %d temas: el sitio acepta hasta %d y una emisora "
+                        "de carpeta no se publica a medias; dividila en carpetas más chicas (o poné "
+                        '"publicar": false)', e.nombre, len(e.pistas), MAX_TEMAS)
+                continue
         if not e.nombre or len(e.nombre) > _MAX_NOMBRE:
             _avisar((e.nombre, "nombre"), "la emisora %r no se publica: el nombre tiene que tener entre 1 y %d "
                     "caracteres", e.nombre[:_MAX_NOMBRE] + "…", _MAX_NOMBRE)
             continue
         if len(elegidas) == MAX_EMISORAS:
-            _avisar(("", "emisoras"), "hay más de %d emisoras de Spotify: el sitio acepta hasta %d, se publican las "
+            _avisar(("", "emisoras"), "hay más de %d emisoras para publicar: el sitio acepta hasta %d, se publican las "
                     "primeras", MAX_EMISORAS, MAX_EMISORAS)
             break
         elegidas.append(e)
     return elegidas
 
 
-def cadena(estaciones: list[Estacion], dj_de: Callable[[str], ConfigDJ]) -> dict:
-    """`{"version", "emisoras": [{"nombre", "dj": {"voz", "idioma"}, "temas"}]}` con las emisoras de Spotify, cada una
-    con sus temas en el orden de la emisora."""
+def _temas_de(e: Estacion, secreto: bytes | None) -> list[dict | None]:
+    if e.fuente == "carpeta":
+        # el orden base de la agenda: el oyente arma su emisora con estos temas, en este orden
+        return [_tema_mp3({"id": piezas.id_de(secreto, p.ruta), "duracion": p.duracion, "titulo": p.titulo,
+                           "artista": p.artista, "cancion": p.cancion, "album": p.album, "isrc": p.isrc}, e.nombre)
+                for p in sorted(e.pistas, key=lambda p: p.clave)]
+    return [_tema({"uri": p.uri, "duracion": p.duracion, "titulo": p.titulo, "artista": p.artista,
+                   "cancion": p.cancion, "album": p.album, "isrc": p.isrc}, e.nombre) for p in e.pistas]
+
+
+def cadena(estaciones: list[Estacion], dj_de: Callable[[str], ConfigDJ], secreto: bytes | None = None) -> dict:
+    """`{"version", "emisoras": [{"nombre", "tipo", "dj": {"voz", "idioma"}, "temas"}]}` con las emisoras de Spotify y,
+    con `secreto`, las de carpetas; cada una con sus temas (los de carpetas, por id y en el orden de su `clave`)."""
     emisoras = []
-    for e in _publicables(estaciones):
-        temas = [_tema({"uri": p.uri, "duracion": p.duracion, "titulo": p.titulo, "artista": p.artista,
-                        "cancion": p.cancion, "album": p.album, "isrc": p.isrc}, e.nombre) for p in e.pistas]
+    for e in _publicables(estaciones, secreto):
+        temas = _temas_de(e, secreto)
         validos = [t for t in temas if t is not None]
         if len(validos) < len(temas):
             _avisar((e.nombre, "temas"), "la emisora %r tiene %d temas sin URI de Spotify o sin duración: se publica "
@@ -96,20 +138,21 @@ def cadena(estaciones: list[Estacion], dj_de: Callable[[str], ConfigDJ]) -> dict
                     "primeros", e.nombre, len(validos), MAX_TEMAS)
             validos = validos[:MAX_TEMAS]
         dj = dj_de(e.nombre)
-        emisoras.append({"nombre": e.nombre, "temas": validos,
+        emisoras.append({"nombre": e.nombre, "tipo": _tipo(e), "temas": validos,
                          "dj": {"voz": _recortar(dj.voz, _MAX_DJ, e.nombre),
                                 "idioma": _recortar(dj.idioma, _MAX_DJ, e.nombre)}})
     return {"version": version(emisoras), "emisoras": emisoras}
 
 
-def agendas(estaciones: list[Estacion]) -> dict[str, dict]:
+def agendas(estaciones: list[Estacion], secreto: bytes | None = None) -> dict[str, dict]:
     """Por emisora de la cadena, `{"version", "corrimiento", "pedidos": [{"inicio", "tema"}]}` (lo de `agenda_de`). Un
-    pedido sin URI de Spotify (un tema local) no se puede escuchar desde otra PC: no se publica."""
+    pedido sin URI de Spotify (un tema local) no se puede escuchar desde otra PC: no se publica, y las emisoras MP3
+    salen sin pedidos."""
     resultado = {}
-    for e in _publicables(estaciones):
+    for e in _publicables(estaciones, secreto):
         agenda = agenda_de(e)
         pedidos = []
-        for p in agenda["pedidos"]:
+        for p in agenda["pedidos"] if e.fuente == "spotify" else ():
             tema = _tema(p, e.nombre)
             if tema is not None:
                 pedidos.append({"inicio": p["inicio"], "tema": tema})

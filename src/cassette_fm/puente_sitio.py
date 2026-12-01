@@ -131,8 +131,10 @@ class PuenteSitio:
                  intervalo_estado: float = 0.5, espera_401: float = 300.0, gracia_control: float = 60.0,
                  espera: Espera | None = None, timeout_envio_audio: float = 10.0, latido_segundos: float = 120.0,
                  intervalo_publicacion: float = 5.0, espera_bienvenida: float = 10.0, usuario: str | None = None,
-                 entre_cadenas: float = 11.0, hora: Callable[[], float] = time.time):
+                 entre_cadenas: float = 11.0, hora: Callable[[], float] = time.time,
+                 secreto: bytes | None = None):
         self._radio = radio
+        self._secreto = secreto                    # el de los ids de los temas (piezas.py); None: sin emisoras MP3
         self._difusores = difusores
         self._sitio = sitio.rstrip("/")
         self._url = url_puente(self._sitio)
@@ -453,7 +455,7 @@ class PuenteSitio:
             self._sitio_agendas = {n: v for n, v in self._sitio_agendas.items() if n in nombres}
             nueva = True
             _log.info("puente al sitio: se publicó la cadena (%d emisoras)", len(nombres))
-        for nombre, agenda in publicacion.agendas(estaciones).items():
+        for nombre, agenda in publicacion.agendas(estaciones, self._secreto).items():
             if self._sitio_agendas.get(nombre) != agenda["version"]:
                 self._mandar(ws, {"tipo": "agenda", "emisora": nombre, **agenda})
                 self._sitio_agendas[nombre] = agenda["version"]
@@ -475,10 +477,10 @@ class PuenteSitio:
     def _cadena(self, estaciones) -> dict:
         """La cadena de estas estaciones; la anterior si nada de lo que la define cambió (armarla y su versión cuestan
         con playlists largas, y se revisa seguido). Las tuplas de temas se comparan primero por identidad."""
-        clave = tuple((e.nombre, e.pistas, (dj := self._dj_de(e.nombre)).voz, dj.idioma) for e in estaciones
-                      if e.fuente == "spotify")
+        clave = tuple((e.nombre, e.pistas, (dj := self._dj_de(e.nombre)).voz, dj.idioma, e.publicar)
+                      for e in estaciones if e.fuente in ("spotify", "carpeta"))
         if self._cadena_cache is None or self._cadena_cache[0] != clave:
-            self._cadena_cache = (clave, publicacion.cadena(estaciones, self._dj_de))
+            self._cadena_cache = (clave, publicacion.cadena(estaciones, self._dj_de, self._secreto))
         return self._cadena_cache[1]
 
     def _mandar(self, ws, mensaje: dict) -> None:

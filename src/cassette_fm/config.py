@@ -176,6 +176,11 @@ class Rutas:
         return self.config.with_name("cuenta.token")
 
     @property
+    def secreto_piezas(self) -> Path:
+        """El secreto local con el que se calculan los ids de los temas publicados (modo 600; ver piezas.py)."""
+        return self.config.with_name("piezas.secreto")
+
+    @property
     def planificador(self) -> Path:
         return self.estado.parent / "planificador.json"
 

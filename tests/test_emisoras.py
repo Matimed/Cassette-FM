@@ -89,6 +89,20 @@ def test_errores_de_una_emisora(tmp_path, datos, mensaje):
         leer_emisoras(escribir(tmp_path, [datos]), ConfigDJ())
 
 
+def test_publicar_false_se_lee_y_por_defecto_es_true(tmp_path):
+    a = escribir(tmp_path, [{"nombre": "A", "fuente": {"carpeta": "/m/a"}, "publicar": False},
+                            {"nombre": "B", "fuente": {"carpeta": "/m/b"}, "publicar": True},
+                            {"nombre": "C", "fuente": {"carpeta": "/m/c"}}])
+    assert [e.publicar for e in leer_emisoras(a, ConfigDJ())] == [False, True, True]
+
+
+@pytest.mark.parametrize("valor", ["no", 0, 1, None, []])
+def test_publicar_que_no_es_booleano_es_error_de_config(tmp_path, valor):
+    a = escribir(tmp_path, [{"nombre": "A", "fuente": {"carpeta": "/m"}, "publicar": valor}])
+    with pytest.raises(ErrorConfig, match=r'"A".*publicar'):
+        leer_emisoras(a, ConfigDJ())
+
+
 def test_el_mensaje_del_dj_dice_que_emisora(tmp_path):
     a = escribir(tmp_path, [{"nombre": "Lentos", "fuente": {"carpeta": "/m"}, "dj": {"idioma": "fr"}}])
     with pytest.raises(ErrorConfig, match=r'estaciones\.json.*"Lentos".*idioma'):
@@ -183,9 +197,17 @@ def montar(tmp_path, crear_mp3, toml=""):
     return Catalogo(cargar_config(rutas.config), rutas), rutas, musica
 
 
+def test_el_catalogo_pasa_publicar_a_la_estacion(tmp_path, crear_mp3):
+    cat, rutas, musica = montar(tmp_path, crear_mp3)
+    rutas.emisoras.write_text(json.dumps([{"nombre": "Priv", "fuente": {"carpeta": str(musica / "A")}, "publicar": False},
+                                          {"nombre": "Pub", "fuente": {"carpeta": str(musica / "B")}}]))
+    assert {e.nombre: e.publicar for e in cat.escanear()} == {"Priv": False, "Pub": True}
+
+
 def test_rutas_emisoras_esta_al_lado_del_config(tmp_path):
     r = Rutas(config=tmp_path / "x" / "config.toml", estado=tmp_path / "e", cache=tmp_path / "c", runtime=tmp_path)
     assert r.emisoras == tmp_path / "x" / "estaciones.json"
+    assert r.secreto_piezas == tmp_path / "x" / "piezas.secreto"
 
 
 def test_catalogo_migra_escanea_y_da_el_dj(tmp_path, crear_mp3):

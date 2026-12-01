@@ -15,7 +15,7 @@ from cassette_fm.config import Config, ConfigDJ, ErrorConfig, Rutas, campos_dj
 
 _log = logging.getLogger("cassette_fm")
 
-_CAMPOS = {"nombre", "fuente", "dj", "icono"}
+_CAMPOS = {"nombre", "fuente", "dj", "icono", "publicar"}
 _PLAYLIST = re.compile(r"^(?:https?://open\.spotify\.com/(?:intl-[a-z-]+/)?playlist/|spotify:playlist:)"
                        r"([A-Za-z0-9]{22})(?:[?#].*)?$")
 
@@ -33,6 +33,7 @@ class DefEmisora:
     dj: ConfigDJ                                    # ya fusionado con el [dj] general
     dj_crudo: dict = field(default_factory=dict)   # la tabla "dj" tal como está en el archivo
     icono: Path | None = None                       # el logo (ruta absoluta; puede no existir)
+    publicar: bool = True                           # False: una emisora de carpeta que no entra en la cadena
 
 
 def playlist_de(texto: str) -> str | None:
@@ -112,7 +113,10 @@ def leer_emisoras(archivo: Path, general: ConfigDJ) -> list[DefEmisora]:
         if not isinstance(crudo, dict):
             raise ErrorConfig(f'{archivo}: "{nombre}": "dj" tiene que ser un objeto con ajustes del DJ')
         dj = replace(general, **campos_dj(archivo, crudo, f'"{nombre}".dj.', general))
-        emisoras.append(DefEmisora(nombre, fuente, dj, crudo, _icono(archivo, nombre, item.get("icono"))))
+        publicar = item.get("publicar", True)
+        if not isinstance(publicar, bool):
+            raise ErrorConfig(f'{archivo}: "{nombre}": "publicar" tiene que ser true o false')
+        emisoras.append(DefEmisora(nombre, fuente, dj, crudo, _icono(archivo, nombre, item.get("icono")), publicar))
     return emisoras
 
 
@@ -181,7 +185,8 @@ class Catalogo:
             self._avisado_toml = True
             _log.warning("[dj.estaciones] del config.toml se ignora: los ajustes de cada emisora están en %s",
                          archivo)
-        locales = {e.nombre: e for e in biblioteca.escanear_carpetas(
+        sin_publicar = {e.nombre for e in emisoras if not e.publicar}
+        locales = {e.nombre: replace(e, publicar=e.nombre not in sin_publicar) for e in biblioteca.escanear_carpetas(
             [(e.nombre, Path(e.fuente.valor)) for e in emisoras if e.fuente.tipo == "carpeta"], self._rutas.cache)}
         estaciones = []
         automaticos: dict[str, Path] = {}

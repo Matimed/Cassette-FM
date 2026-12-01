@@ -1417,3 +1417,36 @@ def test_al_cortarse_el_control_se_limpia_la_presencia_de_ajenas(relay):
         assert esperar(lambda: getattr(ajenas, "sin_controles", 0) >= 1)
     finally:
         p.cerrar()
+
+
+# --- las emisoras de carpetas en la cadena ---
+
+def test_la_cadena_del_puente_incluye_las_de_carpetas_si_hay_secreto():
+    from pathlib import Path
+
+    from cassette_fm import piezas
+    from cassette_fm.biblioteca import Pista
+    secreto = b"s" * 32
+    rock = Estacion("Rock", (Pista(ruta=Path("/m/Rock/a.mp3"), duracion=100.0, titulo="A"),))
+    con = PuenteSitio(RadioFalsa(), None, "https://x.test", lambda: CLAVE, True, lambda n: ConfigDJ(), secreto=secreto)
+    cadena = con._cadena([rock])
+    assert [(e["nombre"], e["tipo"]) for e in cadena["emisoras"]] == [("Rock", "mp3")]
+    assert cadena["emisoras"][0]["temas"][0]["id"] == piezas.id_de(secreto, Path("/m/Rock/a.mp3"))
+    assert "/m/" not in json.dumps(cadena)
+    sin = PuenteSitio(RadioFalsa(), None, "https://x.test", lambda: CLAVE, True, lambda n: ConfigDJ())   # secreto=None
+    assert sin._cadena([rock])["emisoras"] == []
+
+
+def test_la_cadena_del_puente_se_rearma_si_cambian_las_de_carpetas():
+    from pathlib import Path
+
+    from cassette_fm.biblioteca import Pista
+    p = PuenteSitio(RadioFalsa(), None, "https://x.test", lambda: CLAVE, True, lambda n: ConfigDJ(), secreto=b"s" * 32)
+    uno = Estacion("Rock", (Pista(ruta=Path("/m/Rock/a.mp3"), duracion=100.0, titulo="A"),))
+    dos = Estacion("Rock", (Pista(ruta=Path("/m/Rock/a.mp3"), duracion=100.0, titulo="A"),
+                            Pista(ruta=Path("/m/Rock/b.mp3"), duracion=90.0, titulo="B")))
+    privada = Estacion("Rock", dos.pistas, publicar=False)
+    assert len(p._cadena([uno])["emisoras"][0]["temas"]) == 1
+    assert len(p._cadena([dos])["emisoras"][0]["temas"]) == 2
+    assert p._cadena([privada])["emisoras"] == []
+    assert p._cadena([dos]) is p._cadena([dos])                    # sin cambios, la misma cadena

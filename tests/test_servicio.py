@@ -1050,9 +1050,9 @@ def test_los_difusores_despiertan_a_la_radio_y_su_conteo_llega_a_oyentes_red(tmp
 class PuenteFalso:
     creados = []
 
-    def __init__(self, radio, difusores, sitio, token, publica, dj_de, usuario=None):
+    def __init__(self, radio, difusores, sitio, token, publica, dj_de, usuario=None, secreto=None):
         self.radio, self.difusores, self.sitio, self.token = radio, difusores, sitio, token
-        self.publica, self.dj_de, self.usuario = publica, dj_de, usuario
+        self.publica, self.dj_de, self.usuario, self.secreto = publica, dj_de, usuario, secreto
         self.iniciado = self.cerrado = False
         PuenteFalso.creados.append(self)
 
@@ -1102,6 +1102,16 @@ def test_con_cuenta_arranca_el_puente_y_cierra(tmp_path):
                       "publica": True}
     cerrar()
     assert p.cerrado
+
+
+def test_iniciar_sitio_le_pasa_al_puente_el_secreto_de_las_piezas(tmp_path):
+    PuenteFalso.creados.clear()
+    rutas = _rutas_lan(tmp_path)
+    _con_cuenta(rutas)
+    cerrar, _, _ = servicio.iniciar_sitio(Config(bus_audio=True), rutas, RadioDeLan(), object(), object(), _dj_de,
+                                          crear_puente=PuenteFalso)
+    assert rutas.secreto_piezas.read_bytes() == PuenteFalso.creados[0].secreto and len(PuenteFalso.creados[0].secreto) == 32
+    cerrar()
 
 
 def test_iniciar_sitio_conecta_ajenas(tmp_path):

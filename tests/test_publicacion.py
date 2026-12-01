@@ -5,7 +5,9 @@ from pathlib import Path
 
 from cassette_relay.cadenas import validar_agenda, validar_cadena
 
-from cassette_fm import publicacion
+import pytest
+
+from cassette_fm import piezas, publicacion
 from cassette_fm.biblioteca import Estacion, Pedido, Pista
 from cassette_fm.config import ConfigDJ
 
@@ -112,3 +114,113 @@ def test_agendas_solo_de_las_emisoras_de_la_cadena():
     estaciones = [spotify("N" * 101, tema(1))] + [spotify(f"E{i}", tema(i)) for i in range(publicacion.MAX_EMISORAS + 1)]
     nombres = [e["nombre"] for e in publicacion.cadena(estaciones, dj_de)["emisoras"]]
     assert list(publicacion.agendas(estaciones)) == nombres
+
+
+# --- emisoras de carpetas (MP3) ---
+
+SECRETO = b"s" * 32
+
+
+@pytest.fixture(autouse=True)
+def _avisos_nuevos(monkeypatch):
+    monkeypatch.setattr(publicacion, "_avisados", set())
+
+
+def mp3(nombre: str, duracion: float = 200.0, **campos) -> Pista:
+    datos = dict(ruta=Path(f"/m/Rock/{nombre}.mp3"), duracion=duracion, titulo=f"Artista - {nombre}", artista="Artista",
+                 cancion=nombre, album="Disco", isrc=None)
+    return Pista(**(datos | campos))
+
+
+def carpeta(nombre, *pistas, **campos) -> Estacion:
+    return Estacion(nombre, tuple(pistas), **campos)
+
+
+def test_cadena_publica_las_de_carpetas_sin_rutas():
+    estaciones = [carpeta("Rock", mp3("zeta", 181.1), mp3("alfa", 203.37), mp3("beta", 99.99)),
+                  spotify("Jazz", tema(3))]
+    c = publicacion.cadena(estaciones, dj_de, SECRETO)
+    assert [(e["nombre"], e["tipo"]) for e in c["emisoras"]] == [("Rock", "mp3"), ("Jazz", "spotify")]
+    texto = json.dumps(c, ensure_ascii=False)
+    assert "/m/" not in texto and "alfa.mp3" not in texto and "Rock/" not in texto
+    rock = c["emisoras"][0]
+    orden = sorted(["zeta", "alfa", "beta"], key=lambda n: str(Path(f"/m/Rock/{n}.mp3")))
+    assert [t["id"] for t in rock["temas"]] == [piezas.id_de(SECRETO, Path(f"/m/Rock/{n}.mp3")) for n in orden]
+    assert rock["temas"][0] == {"id": piezas.id_de(SECRETO, Path("/m/Rock/alfa.mp3")), "duracion": 203.37,
+                                "titulo": "Artista - alfa", "artista": "Artista", "cancion": "alfa", "album": "Disco",
+                                "isrc": None}
+    assert all("uri" not in t for t in rock["temas"])
+    assert rock["dj"] == {"voz": "ef_dora", "idioma": "es"}
+    assert c["emisoras"][1]["tipo"] == "spotify" and "uri" in c["emisoras"][1]["temas"][0]
+
+
+def test_cadena_ordena_los_temas_por_clave_aunque_lleguen_desordenados():
+    c = publicacion.cadena([carpeta("Rock", mp3("b"), mp3("c"), mp3("a"))], dj_de, SECRETO)
+    ids = [t["id"] for t in c["emisoras"][0]["temas"]]
+    assert ids == [piezas.id_de(SECRETO, Path(f"/m/Rock/{n}.mp3")) for n in "abc"]
+
+
+def test_cadena_sin_secreto_no_publica_mp3(caplog):
+    caplog.set_level(logging.WARNING, logger="cassette_fm")
+    estaciones = [carpeta("Rock", mp3("a")), spotify("Jazz", tema(3))]
+    c = publicacion.cadena(estaciones, dj_de, None)
+    assert [e["nombre"] for e in c["emisoras"]] == ["Jazz"]
+    assert publicacion.cadena(estaciones, dj_de)["emisoras"] == c["emisoras"]       # el secreto es opcional
+    assert caplog.text.count("almacenamiento de piezas") == 1                       # avisa una sola vez
+
+
+def test_cadena_no_publica_las_que_dicen_publicar_false():
+    estaciones = [carpeta("Privada", mp3("a"), publicar=False), carpeta("Rock", mp3("b"))]
+    c = publicacion.cadena(estaciones, dj_de, SECRETO)
+    assert [e["nombre"] for e in c["emisoras"]] == ["Rock"]
+    assert list(publicacion.agendas(estaciones, SECRETO)) == ["Rock"]
+
+
+def test_cadena_mp3_con_tema_largo_lo_incluye():
+    c = publicacion.cadena([carpeta("Rock", mp3("corto"), mp3("largo", 5000.0))], dj_de, SECRETO)
+    assert 5000.0 in [t["duracion"] for t in c["emisoras"][0]["temas"]]            # nunca se saca del catálogo
+
+
+def test_cadena_mp3_con_mas_de_10000_temas_no_se_publica(caplog):
+    caplog.set_level(logging.WARNING, logger="cassette_fm")
+    enorme = carpeta("Enorme", *(mp3(f"t{i:05d}") for i in range(publicacion.MAX_TEMAS + 1)))
+    justo = carpeta("Justo", *(mp3(f"t{i:05d}") for i in range(publicacion.MAX_TEMAS)))
+    c = publicacion.cadena([enorme, justo], dj_de, SECRETO)
+    assert [e["nombre"] for e in c["emisoras"]] == ["Justo"] and len(c["emisoras"][0]["temas"]) == publicacion.MAX_TEMAS
+    assert "Enorme" in caplog.text
+    assert list(publicacion.agendas([enorme, justo], SECRETO)) == ["Justo"]
+
+
+def test_cadena_cuenta_las_dos_fuentes_juntas_contra_el_tope():
+    muchas = [carpeta(f"C{i}", mp3("a")) for i in range(60)] + [spotify(f"S{i}", tema(i)) for i in range(60)]
+    c = publicacion.cadena(muchas, dj_de, SECRETO)
+    assert len(c["emisoras"]) == publicacion.MAX_EMISORAS
+    assert [e["tipo"] for e in c["emisoras"]].count("mp3") == 60
+
+
+def test_cadena_mp3_cambia_de_version_si_cambia_el_secreto():
+    estaciones = [carpeta("Rock", mp3("a"))]
+    assert (publicacion.cadena(estaciones, dj_de, SECRETO)["version"]
+            != publicacion.cadena(estaciones, dj_de, b"t" * 32)["version"])
+
+
+def test_agendas_mp3_salen_sin_pedidos():
+    pedido = Pedido(mp3("pedida"), 1_800_000_000.5)
+    estaciones = [carpeta("Rock", mp3("a"), corrimiento=12.5, pedidos=(pedido,)), spotify("Jazz", tema(3))]
+    agendas = publicacion.agendas(estaciones, SECRETO)
+    assert set(agendas) == {"Rock", "Jazz"}
+    assert agendas["Rock"]["corrimiento"] == 12.5 and agendas["Rock"]["pedidos"] == []
+    assert "/m/" not in json.dumps(agendas)
+    canonico = json.dumps({"corrimiento": 12.5, "pedidos": []}, sort_keys=True, ensure_ascii=False,
+                          separators=(",", ":"))
+    assert agendas["Rock"]["version"] == hashlib.sha256(canonico.encode()).hexdigest()
+
+
+def test_la_publicacion_de_spotify_solo_suma_el_tipo():
+    estaciones = [spotify("Rock", tema(2), tema(1)), spotify("Jazz", tema(3))]
+    c = publicacion.cadena(estaciones, dj_de, SECRETO)
+    assert [e["tipo"] for e in c["emisoras"]] == ["spotify", "spotify"]
+    sin = [{k: v for k, v in e.items() if k != "tipo"} for e in c["emisoras"]]
+    assert sin == [{"nombre": "Rock", "temas": c["emisoras"][0]["temas"], "dj": {"voz": "ef_dora", "idioma": "es"}},
+                   {"nombre": "Jazz", "temas": c["emisoras"][1]["temas"], "dj": {"voz": "af_heart", "idioma": "en"}}]
+    assert validar_cadena(c) is not None                                           # el sitio de hoy ignora `tipo`

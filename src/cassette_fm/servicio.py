@@ -12,7 +12,7 @@ from cassette_fm.cliente_dj import ClienteDJ
 from cassette_fm.config import Config, ConfigDJ, Rutas, cargar_estado, guardar_estado
 from cassette_fm.emisoras import Catalogo
 from cassette_fm.intervenciones import RegistroIntervenciones
-from cassette_fm import cuenta, lan_acceso, recuperacion
+from cassette_fm import cuenta, lan_acceso, piezas, recuperacion
 from cassette_fm.lan_server import crear_servidor_lan
 from cassette_fm.lan_stream import FUENTE_ESTATICA, FUENTE_MONITOR, Difusor, Difusores
 from cassette_fm.locutor import Locutor
@@ -155,7 +155,13 @@ def iniciar_sitio(config: Config, rutas: Rutas, radio, router, difusores, dj_de:
     if crear_puente is None:
         from cassette_fm.puente_sitio import PuenteSitio
         crear_puente = PuenteSitio
-    puente = crear_puente(radio, difusores, local.sitio, lambda: token, local.publica, dj_de, usuario=local.usuario)
+    try:
+        secreto = piezas.leer_secreto(rutas.secreto_piezas)
+    except OSError as e:
+        _log.error("no se puede leer ni crear %s (%s): las emisoras de carpetas no se publican", rutas.secreto_piezas, e)
+        secreto = None
+    puente = crear_puente(radio, difusores, local.sitio, lambda: token, local.publica, dj_de, usuario=local.usuario,
+                          secreto=secreto)
     # las emisoras de otras cadenas: antes de iniciar, para no perderse nada de lo que el sitio mande al conectar
     ajenas = Ajenas(radio, puente.pedir_emisora, lambda: puente.info()["usuario"], lambda: puente.desfase_reloj,
                     bajar_icono=lambda usuario, nombre, version: puente.bajar_icono(usuario, nombre, version))
