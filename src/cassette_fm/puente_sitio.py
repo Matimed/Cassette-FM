@@ -579,7 +579,8 @@ class PuenteSitio:
                 self._mandar(ws, {**mensaje, "id": ident})
             except (ConnectionClosed, OSError):
                 raise SinSitio() from None
-            if not espera[0].wait(timeout) or not espera[1]:
+            espera[0].wait(timeout)
+            if not espera[1]:                       # si la respuesta llegó justo al vencer el timeout, se usa igual
                 raise SinSitio()
             return espera[1][0]
         finally:

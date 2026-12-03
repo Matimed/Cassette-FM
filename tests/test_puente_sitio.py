@@ -1545,6 +1545,30 @@ def test_consultar_sin_control_o_sin_respuesta_es_sin_sitio(relay, armar):
     assert time.monotonic() - inicio < 2 and p._esperas == {}
 
 
+def test_consultar_usa_la_respuesta_que_llego_justo_al_vencer_el_timeout(relay, monkeypatch):
+    """La respuesta llega mientras `wait` vence (el `wait` da False, pero `espera[1]` ya tiene el mensaje): se usa."""
+    p = PuenteSitio(RadioFalsa(), None, relay.sitio, lambda: CLAVE, False, lambda n: ConfigDJ())     # sin iniciar
+    p._ws_sesion = object()
+    enviados = []
+    monkeypatch.setattr(p, "_mandar", lambda ws, mensaje: enviados.append(mensaje))
+
+    class EventoQueVenceConLaRespuestaPuesta:
+        def set(self):
+            pass
+
+        def wait(self, timeout=None):
+            ident = enviados[0]["id"]
+            with p._lock:
+                p._esperas[ident][1].append({"tipo": "reserva", "id": ident, "estado": "subila"})
+            return False                                                    # el timeout venció igual
+
+    monkeypatch.setattr("cassette_fm.puente_sitio.threading",
+                        SimpleNamespace(**{**vars(threading), "Event": EventoQueVenceConLaRespuestaPuesta}))
+    r = p.consultar({"tipo": "reservar_pieza", "pieza": "a" * 32, "tamano": 4}, "reserva", timeout=0.01)
+    assert r == {"tipo": "reserva", "id": enviados[0]["id"], "estado": "subila"}
+    assert p._esperas == {}
+
+
 def test_consultar_se_corta_si_cae_el_control(relay, armar):
     p = armar()
     c = relay.control()
