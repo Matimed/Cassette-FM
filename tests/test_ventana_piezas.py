@@ -526,3 +526,23 @@ def test_al_cortarse_el_control_olvida_lo_que_creia_subido(tmp_path):
     m.sitio.mensajes.clear()
     m.ventana.trabajar()
     assert m.sitio.reservadas() == m.ids_de(a, [0, 1])
+
+
+def test_una_pieza_que_el_sitio_tiene_reservada_se_vuelve_a_subir(tmp_path):
+    """Sola, esta PC sube de a una: si el sitio dice que una pieza está `reservada`, es que su subida anterior falló (o la
+    cortó un reinicio). Se la vuelve a reservar (el sitio da otro link) en vez de esperar los 15 minutos de la reserva."""
+    a = carpeta_de("Rock", 10)
+    m = Mundo(tmp_path, [a], ventana=2)
+    actual = m.ids_de(a, [0])[0]
+    responder = m.sitio.__call__
+
+    def con_reservada(mensaje, respuesta, timeout=10.0):
+        r = responder(mensaje, respuesta, timeout)
+        if mensaje["tipo"] == "consultar_piezas":
+            r["estados"] = {i: "reservada" if i == actual else e for i, e in r["estados"].items()}
+        return r
+
+    m.ventana._consultar = con_reservada
+    m.ventana.al_oyentes(frozenset({"Rock"}))
+    m.ventana.trabajar()
+    assert m.sitio.reservadas() == m.ids_de(a, [0, 1])

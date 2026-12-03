@@ -204,7 +204,9 @@ class VentanaPiezas:
                 estado = estados.get(id)
                 if estado == "lista":
                     self._listas[id] = ahora + _LISTA_VALE
-                elif estado == "falta":
+                elif estado in ("falta", "reservada"):
+                    # `reservada`: esta PC sube de a una, así que es una subida suya que falló o que cortó un reinicio;
+                    # el sitio le da otro link sobre la misma reserva
                     faltan.add(id)
         return [p for p in plan if p[2] in faltan]
 

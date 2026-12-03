@@ -85,10 +85,10 @@ def test_reservar_lo_que_ya_esta_da_ya_esta():
         firmas = len(s3.subidas)
         assert await piezas.reservar(1, A, 3) == {"estado": "ya_esta"}
         assert len(s3.subidas) == firmas                          # no firmó otro link
-        r = await piezas.reservar(1, B, 3)                         # una reserva vigente tampoco se pide dos veces
+        r = await piezas.reservar(1, B, 3)
         assert r["estado"] == "subila"
-        assert await piezas.reservar(1, B, 3) == {"estado": "ya_esta"}
-        assert len(s3.subidas) == firmas + 1
+        assert await piezas.reservar(1, B, 4) == {"estado": "ya_esta"}    # otro tamaño: la reserva vigente no cambia
+        assert len(s3.subidas) == firmas + 1 and piezas.usado() == 6
     correr(escenario)
 
 
@@ -898,7 +898,7 @@ def test_una_cuenta_no_pasa_de_100_reservas_vigentes():
         assert await piezas.reservar(1, f"{MAX_RESERVAS:032x}", 1) == {"estado": "sin_lugar"}
         assert piezas.consultar(1, [f"{MAX_RESERVAS:032x}"]) == {f"{MAX_RESERVAS:032x}": "falta"}
         assert (await piezas.reservar(2, A, 1))["estado"] == "subila"          # el tope es por cuenta
-        assert (await piezas.reservar(1, f"{0:032x}", 1))["estado"] == "ya_esta"   # lo ya reservado no cuenta de nuevo
+        assert (await piezas.reservar(1, f"{0:032x}", 1))["estado"] == "subila"    # lo ya reservado no cuenta de nuevo
         s3.subir(clave(1, f"{0:032x}"))
         assert await piezas.subida(1, f"{0:032x}")                              # una lista ya no es una reserva
         assert (await piezas.reservar(1, f"{MAX_RESERVAS:032x}", 1))["estado"] == "subila"
@@ -1086,3 +1086,19 @@ def test_el_corte_del_mes_dice_que_se_levanta_el_mes_que_viene():
             piezas.bajada(2 + i, 1, A)
         assert piezas.cortado() and piezas.motivo_del_corte().endswith("se levanta el 1.º del mes que viene (UTC)")
     correr(escenario, piezas_max_bytes=100, piezas_limite_b=5, piezas_limite_b_dia=0)
+
+
+def test_la_pc_que_no_pudo_subir_vuelve_a_reservar_y_recibe_otro_link():
+    """Un PUT que falló (la red de la PC, un timeout) no deja la pieza trabada en `reservada` los 15 minutos de la
+    reserva: la misma cuenta, con el mismo tamaño, recibe otro link sobre la misma reserva, sin ocupar más lugar."""
+    async def escenario(piezas, s3, reloj):
+        assert (await piezas.reservar(1, A, 4))["estado"] == "subila"
+        reloj.t += 200
+        r = await piezas.reservar(1, A, 4)
+        assert r["estado"] == "subila" and len(s3.subidas) == 2 and piezas.usado() == 4
+        assert piezas.uso_del_mes()["clase_a"] == 2
+        reloj.t += 800                                              # la reserva se renovó con el link nuevo
+        assert piezas.consultar(1, [A]) == {A: "reservada"}
+        s3.subir(clave(1, A))
+        assert await piezas.subida(1, A) is True
+    correr(escenario)

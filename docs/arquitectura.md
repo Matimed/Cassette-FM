@@ -347,7 +347,7 @@ sistema de claves).
     | sitio → PC | `bienvenida` con `piezas: bool` | la PC publica emisoras MP3 solo con `true` |
     | sitio → PC que publica | `oyentes_mp3 {emisoras}` | las emisoras MP3 suyas que escucha otro receptor; se manda al cambiar |
     | PC que publica → sitio | `consultar_piezas {id, ids}` (hasta 100) | `piezas_estado {id, estados}`: cada id `lista`, `reservada` o `falta` |
-    | PC que publica → sitio | `reservar_pieza {id, pieza, tamano}` | `reserva {id, estado}`: `subila` (con `url` y `encabezados` del PUT), `ya_esta`, `sin_lugar` o `cortado` |
+    | PC que publica → sitio | `reservar_pieza {id, pieza, tamano}` | `reserva {id, estado}`: `subila` (con `url` y `encabezados` del PUT; también sobre una reserva suya vigente del mismo tamaño, cuyo PUT falló), `ya_esta`, `sin_lugar` o `cortado` |
     | PC que publica → sitio | `pieza_subida {id, pieza}` | `pieza_verificada {id, ok}` tras un `HEAD` (existe y tiene el tamaño reservado) |
     | oyente → sitio | `pedir_piezas {id, usuario, emisora, ids}` (hasta 5) | `piezas {id, piezas}`: cada una `lista` (con `url` y `tamano`), `pendiente`, `fuera_del_aire`, `limite` o `cortado` |
     | sitio → oyente | `piezas {usuario, emisora, piezas}` sin `id` | empuje: las que estaban `pendiente` y quedaron listas, o `fuera_del_aire` si se desconectó la PC que publica |

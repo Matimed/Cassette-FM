@@ -289,7 +289,16 @@ class Piezas:
                 return {"estado": "cortado"}
             await self._liberar_vencidas()
             p = self._piezas.get((cuenta_id, id))
-            if p is not None:                           # lista, o con una reserva vigente: no se pide dos veces
+            if p is not None and p.estado == "reservada" and p.tamano == tamano and self._operar(cuenta_id):
+                # la única que reserva las piezas de una cuenta es su PC, que sube de a una: si vuelve a pedir la que
+                # ya tiene reservada es que el PUT anterior falló. Otro link sobre la misma reserva (sin más lugar);
+                # si no, la pieza quedaría trabada los 900 s de la reserva y el oyente con la estática
+                ahora = self._reloj()
+                p.subida, p.reserva_vence, p.verificaciones = ahora, ahora + RESERVA, 0
+                url, encabezados = self._s3.url_subida(clave_de(cuenta_id, id), tamano)
+                self._sumar("clase_a", 1)
+                return {"estado": "subila", "url": url, "encabezados": encabezados}
+            if p is not None:                           # lista, o reservada con otro tamaño: no se pide dos veces
                 if p.estado == "lista":
                     p.uso = self._reloj()
                     self._cambiadas.add((cuenta_id, id))
