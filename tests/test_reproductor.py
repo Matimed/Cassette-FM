@@ -626,3 +626,50 @@ def test_emisora_local_sigue_igual(mpv):
     for _ in range(Reproductor.MAX_FALLOS):
         _fallo(rep, 1)
     assert caidas == ["E"]
+
+
+def test_la_espera_se_revisa_cuando_termina_el_tema_que_faltaba(mpv, tmp_path):
+    e, s = estacion_pieza(tmp_path)
+    for p, _ in s[1:4]:
+        hay(p)                                                          # la actual falta; las que siguen están
+    reloj = [T]
+    rep = con_reloj(mpv, reloj)
+    rep.sintonizar(e)
+    assert rep.esperando and rep._espera is not None
+    assert rep._espera.interval == pytest.approx(s[0][0].duracion - s[0][1] + 0.2, abs=0.01)
+    reloj[0] = T + (s[0][0].duracion - s[0][1]) + 0.3                   # terminó el tema que no llegó
+    mpv.comandos.clear()
+    rep._vencio_espera(rep._espera_id)
+    assert not rep.esperando
+    assert mpv.comandos[0][1]["url"] == str(s[1][0].ruta) and mpv.comandos[0][1]["flags"] == "replace"
+    assert rep._espera is None
+
+
+def test_la_espera_vencida_de_antes_no_hace_nada_y_detener_la_cancela(mpv, tmp_path):
+    e, s = estacion_pieza(tmp_path)
+    rep = con_reloj(mpv, [T])
+    rep.sintonizar(e)
+    vieja = rep._espera_id
+    hay(s[0][0])
+    rep.pieza_lista()                                                   # entró: la espera de antes ya no vale
+    mpv.comandos.clear()
+    rep._vencio_espera(vieja)
+    assert mpv.comandos == []
+    rep.detener()
+    assert rep._espera is None
+    s[0][0].ruta.unlink()
+    rep.sintonizar(e)
+    pendiente = rep._espera
+    assert pendiente is not None and rep.esperando
+    rep.detener()
+    assert rep._espera is None and not rep.esperando and pendiente.finished.is_set()
+
+
+def test_una_pieza_rota_solo_descarta_archivos_de_pieza(mpv, tmp_path):
+    musica = tmp_path / "musica.mp3"
+    musica.write_bytes(b"x")
+    e = Estacion("P", (Pista(musica, 100, "t", fuente="carpeta"),), fuente="pieza", orden_fijo=True)
+    rep = con_reloj(mpv, [T])
+    rep.sintonizar(e)
+    _fallo(rep, 1)
+    assert musica.exists()

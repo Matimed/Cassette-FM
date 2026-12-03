@@ -29,7 +29,9 @@ class Reproductor:
         self._mpv = mpv
         self._estatica = estatica       # lo que suena mientras falta una pieza
         self._ajuste = 0.0              # segundos que se suman al reloj (la hora del dueño de una emisora ajena)
+        self._espera_id = 0
         self._pendiente: Pista | None = None   # la que la cola no pudo encolar porque su pieza falta
+        self._espera: threading.Timer | None = None   # despierta a la estática cuando termina el tema que esperaba
         self._reloj = reloj
         self._cola = cola
         self._lock = threading.Lock()
@@ -96,8 +98,9 @@ class Reproductor:
     def _disponible(pista: Pista) -> bool:
         return pista.ruta is not None and pista.ruta.is_file()
 
-    def _esperar(self) -> None:
-        """La pieza de ahora no está: suena la estática (en bucle) hasta que `pieza_lista` avise."""
+    def _esperar(self, pista: Pista, desde: float) -> None:
+        """La pieza de ahora no está: suena la estática (en bucle) hasta que `pieza_lista` avise o termine el tema que
+        tenía que sonar (entonces se mira de nuevo: la del tema siguiente puede estar ya en la caché, sin que nada avise)."""
         self.esperando = True
         self._pistas = {}
         self._ids = deque()
@@ -108,8 +111,24 @@ class Reproductor:
             self._mpv.comando("loadfile", url=str(self._estatica), flags="replace", options={"loop-file": "inf"})
         else:
             self._mpv.comando("stop")
+        self._espera = threading.Timer(max(0.2, pista.duracion - desde + 0.2), self._vencio_espera, args=(self._espera_id,))
+        self._espera.daemon = True
+        self._espera.start()
+
+    def _vencio_espera(self, espera_id: int) -> None:
+        with self._lock:
+            if espera_id != self._espera_id or not self.esperando or not self._es_pieza() or not self._mpv.vivo():
+                return
+            self._sintonizar(self._estacion)
+
+    def _cancelar_espera(self) -> None:
+        self._espera_id += 1
+        if self._espera is not None:
+            self._espera.cancel()
+            self._espera = None
 
     def _sintonizar(self, estacion: Estacion) -> None:
+        self._cancelar_espera()
         self._fallos = 0
         self._fallidos = set()
         self._secuencia = secuencia(estacion, self._reloj() + self._ajuste)
@@ -119,7 +138,7 @@ class Reproductor:
         self.pista_actual = None
         pista, desde = next(self._secuencia)
         if estacion.fuente == "pieza" and not self._disponible(pista):
-            self._esperar()
+            self._esperar(pista, desde)
             return
         self.esperando = False
         resp = self._mpv.comando("loadfile", url=str(pista.ruta), flags="replace",
@@ -146,6 +165,7 @@ class Reproductor:
                 self._mpv.comando("loadfile", url=str(ruta), flags="replace", options={"loop-file": "inf"})
 
     def _detener(self, parar: bool = True) -> None:
+        self._cancelar_espera()
         self._estacion = None
         self._secuencia = None
         self.esperando = False
@@ -278,7 +298,7 @@ class Reproductor:
         """Una pieza que no carga (la sacó la limpieza de la caché, o llegó rota) nunca apaga la emisora ni llega a
         `al_fallar`: se descarta (el oyente la baja otra vez) y se sigue con lo que corresponda ahora, o con la estática."""
         _log.warning("una pieza de %r no se pudo reproducir: se descarta", self._estacion.nombre)
-        if pista.ruta is not None:
+        if pista.fuente == "pieza" and pista.ruta is not None:     # nunca un archivo de música del usuario
             pista.ruta.unlink(missing_ok=True)
         self._sintonizar(self._estacion)
 
