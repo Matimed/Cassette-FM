@@ -36,6 +36,7 @@ _SIN_AUDIO = ("fuera_del_aire", "limite", "cortado")   # lo que contesta el siti
 _HOLGURA = 0.2           # s de más al esperar un corte, para despertar ya del otro lado
 _MAX_ESPERA = 300.0
 _SONDEO = 15.0           # s: lo más que se tarda en notar que una pieza de la caché ya no está (la descartó el Reproductor)
+_AÑEJA = 7 * 86400.0     # s: una pieza que lleva más de esto en la caché (por `mtime`) se borra, la use quien la use
 _BLOQUE = 64 * 1024
 _TIMEOUT_BAJADA = 60.0
 
@@ -94,6 +95,7 @@ class BajadaPiezas:
                 resto.unlink(missing_ok=True)
         except OSError as e:
             _log.warning("no se pudo preparar la caché de piezas (%s)", type(e).__name__)
+        self._limpiar(set())             # lo que quedó de otra sesión (o de otro tope) no espera a que se siga una emisora
         self._hilo = threading.Thread(target=self._bucle, daemon=True, name="piezas-bajada")
         self._hilo.start()
 
@@ -308,8 +310,10 @@ class BajadaPiezas:
         return type(e).__name__
 
     def _limpiar(self, protegidas: set[Path]) -> None:
-        """Si la caché pasa del tope, borra lo más viejo (por `mtime`), nunca lo que suena ni lo que sigue."""
+        """Borra lo que lleva más de 7 días en la caché y, si pasa del tope, lo más viejo (por `mtime`); nunca lo que suena
+        ni lo que sigue."""
         try:
+            limite = time.time() - _AÑEJA
             archivos = []
             for ruta in self._carpeta.glob("*.opus"):
                 try:
@@ -318,10 +322,8 @@ class BajadaPiezas:
                     continue
                 archivos.append((st.st_mtime, st.st_size, ruta))
             total = sum(a[1] for a in archivos)
-            for _, tamano, ruta in sorted(archivos, key=lambda a: a[0]):
-                if total <= self._tope:
-                    break
-                if ruta in protegidas:
+            for mtime, tamano, ruta in sorted(archivos, key=lambda a: a[0]):
+                if ruta in protegidas or (mtime > limite and total <= self._tope):
                     continue
                 ruta.unlink(missing_ok=True)
                 total -= tamano

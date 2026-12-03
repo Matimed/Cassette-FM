@@ -1,5 +1,6 @@
 import os
 import socket
+import time
 from itertools import islice
 from pathlib import Path
 
@@ -287,11 +288,12 @@ def test_la_cache_borra_lo_mas_viejo_pero_no_lo_que_suena(carpeta, estacion):
     for p in s[:3]:
         hay(p, 100)
     otras = [p for p in estacion.pistas if p not in s[:3]]
+    reciente = time.time() - 3600
     for i, p in enumerate(otras):                                      # 3 más, de más vieja a más nueva
         hay(p, 100)
-        os.utime(p.ruta, (1000 + i, 1000 + i))
+        os.utime(p.ruta, (reciente + i, reciente + i))
     for p in s[:3]:
-        os.utime(p.ruta, (10, 10))                                     # las que necesita son las más viejas de todas
+        os.utime(p.ruta, (reciente - 1000, reciente - 1000))                                  # las que necesita son las más viejas de todas
     b, _, _, _ = armar(carpeta, estacion, tope=450)
     b.trabajar()
     assert all(p.ruta.exists() for p in s[:3])
@@ -306,6 +308,46 @@ def test_iniciar_borra_los_tmp_que_quedaron(carpeta, estacion):
     b.iniciar()
     try:
         assert not resto.exists()
+    finally:
+        b.cerrar()
+
+
+def _con_mtime(pista, hace, tamano=100):
+    hay(pista, tamano)
+    t = time.time() - hace
+    os.utime(pista.ruta, (t, t))
+
+
+def test_iniciar_recorta_la_cache_al_tope_aunque_no_se_siga_ninguna_emisora(carpeta, estacion):
+    piezas_ = list(estacion.pistas)
+    for i, p in enumerate(piezas_[:4]):
+        _con_mtime(p, 3600 - i * 100)                                  # la primera es la más vieja
+    b = BajadaPiezas(Sitio(), carpeta, 250, lambda: None, lambda v: None)
+    b.iniciar()
+    try:
+        assert [p.ruta.exists() for p in piezas_[:4]] == [False, False, True, True]
+    finally:
+        b.cerrar()
+
+
+def test_la_cache_borra_lo_que_lleva_mas_de_siete_dias_sin_usarse(carpeta, estacion):
+    s = secu(estacion)
+    otras = [p for p in estacion.pistas if p not in s[:3]]
+    _con_mtime(otras[0], 8 * 86400)                                    # vieja
+    _con_mtime(otras[1], 6 * 86400)                                    # todavía vale
+    _con_mtime(s[0], 9 * 86400)                                        # vieja, pero es la que suena: no se toca
+    b, _, _, _ = armar(carpeta, estacion)                              # el tope es enorme: solo cuenta la edad
+    b.trabajar()
+    assert not otras[0].ruta.exists() and otras[1].ruta.exists() and s[0].ruta.exists()
+
+
+def test_iniciar_tambien_borra_lo_de_mas_de_siete_dias(carpeta, estacion):
+    p = estacion.pistas[0]
+    _con_mtime(p, 8 * 86400)
+    b = BajadaPiezas(Sitio(), carpeta, 10**9, lambda: None, lambda v: None)
+    b.iniciar()
+    try:
+        assert not p.ruta.exists()
     finally:
         b.cerrar()
 
