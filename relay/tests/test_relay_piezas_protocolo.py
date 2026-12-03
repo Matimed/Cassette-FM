@@ -454,6 +454,18 @@ def test_seguir_en_la_misma_sintonia_conserva_los_pendientes(mundo, s3):
     assert beto.recibir("piezas")["piezas"][0]["id"] == A
 
 
+def test_si_el_empuje_de_una_pieza_lista_lanza_se_loguea_y_la_pc_igual_recibe_su_respuesta(mundo, s3, caplog):
+    relay, ana, beto = mundo
+
+    def roto(cuenta_id, id):
+        raise RuntimeError("falló el empuje")
+    relay.en_loop(lambda: setattr(relay.app[RECEPTORES], "pieza_lista", roto))
+    with caplog.at_level("ERROR", logger="cassette_relay.receptores"):
+        subir_pieza(relay, ana, s3, A)                       # la PC recibe `ok: true` aunque el empuje falle
+        assert esperar(lambda: any(r.exc_info and "falló el empuje" in str(r.exc_info[1]) for r in caplog.records))
+    assert any("empujar" in r.getMessage() for r in caplog.records)
+
+
 def test_al_dar_de_baja_la_pc_que_publica_se_empuja_fuera_del_aire(mundo, s3):
     relay, ana, beto = mundo
     assert [p["estado"] for p in pedir(beto, [A, B])["piezas"]] == ["pendiente", "pendiente"]

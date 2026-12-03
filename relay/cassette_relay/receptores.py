@@ -546,7 +546,10 @@ class Receptor:
             return
         conexion.mandar({"tipo": "pieza_verificada", "id": ident, "ok": ok})
         if ok:
-            self._grupo.pieza_lista(self.pc.cuenta_id, pieza)
+            try:
+                self._grupo.pieza_lista(self.pc.cuenta_id, pieza)
+            except Exception:
+                _log.exception("PC %d: no se pudo empujar una pieza lista a los oyentes", self.pc.id)
 
     def _pedir_piezas(self, conexion: _Control, ident: str, mensaje: dict, piezas: Piezas) -> None:
         """Los links de bajada de hasta 5 piezas de una emisora MP3. Lo que todavía no está queda `pendiente` (la PC
