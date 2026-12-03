@@ -1,4 +1,5 @@
-"""Los dos reproductores de la radio detrás de una sola interfaz: el de mpv (emisoras locales) y el de Spotify.
+"""Los dos reproductores de la radio detrás de una sola interfaz: el de mpv (emisoras locales y piezas de emisoras MP3
+ajenas) y el de Spotify.
 
 Nunca suenan los dos: al cambiar de fuente se detiene el otro. Mientras una emisora de Spotify arranca, el mpv de la
 música toca la estática; la saca el primer `al_sonar` de Spotify (si Spotify sigue siendo el activo)."""
@@ -57,7 +58,10 @@ class Reproductores:
                     self._spotify.detener()
                     self._spotify.atenuar(1.0)       # la bajada del DJ no queda pegada para la próxima vez
                 self._activo = self._local
-                self._local.sintonizar(estacion)
+                if estacion.fuente == "pieza":       # emisora MP3 de otra cadena: suena según la hora de su dueño
+                    self._local.sintonizar(estacion, ajuste_reloj=ajuste_reloj)
+                else:
+                    self._local.sintonizar(estacion)
 
     def detener(self) -> None:
         with self._lock:
@@ -96,6 +100,14 @@ class Reproductores:
                     self._spotify.reacomodar(estacion)
                 else:
                     self._spotify.reacomodar(estacion, ajuste_reloj=ajuste_reloj)
+            elif estacion.fuente == "pieza":
+                self._local.reacomodar(estacion, ajuste_reloj=ajuste_reloj)
+
+    def pieza_lista(self) -> None:
+        """Llegó una pieza a la caché del oyente (solo le importa al mpv, que espera las piezas con la estática)."""
+        with self._lock:
+            if self._activo is self._local:
+                self._local.pieza_lista()
 
     def marcar_compartida(self, estacion: Estacion | None) -> None:
         """La emisora de Spotify que suena pasó a ser publicada (o dejó de serlo) sin cortar el tema."""

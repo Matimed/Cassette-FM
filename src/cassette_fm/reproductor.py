@@ -3,6 +3,7 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable
+from pathlib import Path
 
 from cassette_fm.agenda import secuencia
 from cassette_fm.biblioteca import Estacion, Pista
@@ -20,9 +21,15 @@ class Reproductor:
     pista_actual: Pista | None = None
     al_cambiar_pista: Callable[[Pista, Estacion], None] | None = None
     al_fallar: Callable[[Estacion], None] | None = None   # no hay forma de seguir sonando en esa estación
+    # solo en las emisoras de piezas (`fuente == "pieza"`): la pieza que toca ahora no está en disco y suena la estática
+    esperando: bool = False
 
-    def __init__(self, mpv, reloj: Callable[[], float] = time.time, cola: int = 2, ajuste_volumen_db: float = 0.0):
+    def __init__(self, mpv, reloj: Callable[[], float] = time.time, cola: int = 2, ajuste_volumen_db: float = 0.0,
+                 estatica: Path | None = None):
         self._mpv = mpv
+        self._estatica = estatica       # lo que suena mientras falta una pieza
+        self._ajuste = 0.0              # segundos que se suman al reloj (la hora del dueño de una emisora ajena)
+        self._pendiente: Pista | None = None   # la que la cola no pudo encolar porque su pieza falta
         self._reloj = reloj
         self._cola = cola
         self._lock = threading.Lock()
@@ -47,26 +54,81 @@ class Reproductor:
         with self._lock:
             self._asegurar()
 
-    def sintonizar(self, estacion: Estacion) -> None:
+    def sintonizar(self, estacion: Estacion, ajuste_reloj: float = 0.0) -> None:
         with self._lock:
             self._asegurar(restaurar_estacion=False)
             self._estacion = estacion
+            self._ajuste = ajuste_reloj
             self._sintonizar(estacion)
+
+    def reacomodar(self, estacion: Estacion, ajuste_reloj: float | None = None) -> None:
+        """La emisora ajena que suena cambió de agenda o de catálogo (y, si viene, el ajuste de su reloj): vuelve a
+        sintonizar con lo nuevo, salvo que lo que suena sea lo que corresponde y la emisora siga igual."""
+        with self._lock:
+            if self._estacion is None or self._estacion.nombre != estacion.nombre:
+                return
+            if ajuste_reloj is not None:
+                self._ajuste = ajuste_reloj
+            actual, desde = next(secuencia(estacion, self._reloj() + self._ajuste))
+            real = self.posicion()
+            sigue = (not self.esperando and self.pista_actual is not None and actual.clave == self.pista_actual.clave
+                     and estacion.pistas == self._estacion.pistas and (real is None or abs(desde - real) <= 2.0))
+            self._estacion = estacion
+            if not sigue:
+                self._asegurar(restaurar_estacion=False)
+                self._sintonizar(estacion)
+
+    def pieza_lista(self) -> None:
+        """Llegó una pieza a la caché: si la actual esperaba, entra en el segundo de la agenda; si no, completa la cola."""
+        with self._lock:
+            if not self._es_pieza() or not self._mpv.vivo():
+                return
+            if self.esperando:
+                self._sintonizar(self._estacion)
+            elif self._secuencia is not None:
+                while len(self._ids) < self._cola + 1 and self._encolar():
+                    pass
+
+    def _es_pieza(self) -> bool:
+        return self._estacion is not None and self._estacion.fuente == "pieza"
+
+    @staticmethod
+    def _disponible(pista: Pista) -> bool:
+        return pista.ruta is not None and pista.ruta.is_file()
+
+    def _esperar(self) -> None:
+        """La pieza de ahora no está: suena la estática (en bucle) hasta que `pieza_lista` avise."""
+        self.esperando = True
+        self._pistas = {}
+        self._ids = deque()
+        self._primero = None
+        self._pendiente = None
+        self.pista_actual = None
+        if self._estatica is not None:
+            self._mpv.comando("loadfile", url=str(self._estatica), flags="replace", options={"loop-file": "inf"})
+        else:
+            self._mpv.comando("stop")
 
     def _sintonizar(self, estacion: Estacion) -> None:
         self._fallos = 0
         self._fallidos = set()
-        self._secuencia = secuencia(estacion, self._reloj())
+        self._secuencia = secuencia(estacion, self._reloj() + self._ajuste)
         self._pistas = {}
         self._ids = deque()
+        self._pendiente = None
         self.pista_actual = None
         pista, desde = next(self._secuencia)
+        if estacion.fuente == "pieza" and not self._disponible(pista):
+            self._esperar()
+            return
+        self.esperando = False
         resp = self._mpv.comando("loadfile", url=str(pista.ruta), flags="replace",
                                  options={"start": f"{desde:.3f}"})
         self._primero = resp["playlist_entry_id"]
         self._registrar(self._primero, pista)
         for _ in range(self._cola):
-            self._encolar()
+            if not self._encolar():
+                break
 
     def detener(self) -> None:
         with self._lock:
@@ -86,6 +148,8 @@ class Reproductor:
     def _detener(self, parar: bool = True) -> None:
         self._estacion = None
         self._secuencia = None
+        self.esperando = False
+        self._pendiente = None
         self._pistas = {}
         self._ids = deque()
         self._primero = None
@@ -183,24 +247,40 @@ class Reproductor:
                     ocioso = self._mpv.comando("get_property", "idle-active")
                 except ErrorMpv:
                     ocioso = False
-                if ocioso and not self._reanudar():
+                if ocioso and self._es_pieza():
+                    # la cola quedó cortada en una pieza que faltaba y se terminó lo que había: no es una falla.
+                    # Con la estática ya sonando, el `idle` no dice nada nuevo.
+                    if not self.esperando:
+                        self._sintonizar(self._estacion)
+                elif ocioso and not self._reanudar():
                     _log.error("mpv se quedó sin temas que reproducir en %r: se detiene",
                                self._estacion.nombre)
                     fallo = self._estacion
                     self._detener()
             elif (tipo == "end-file" and evento.get("reason") == "error"
                   and evento.get("playlist_entry_id") in self._pistas):
-                self._fallos += 1
-                self._fallidos.add(evento["playlist_entry_id"])
-                if self._fallos >= self.MAX_FALLOS:
-                    _log.error("%d errores de carga seguidos en %r: se detiene la reproducción",
-                               self._fallos, self._estacion.nombre if self._estacion else None)
-                    fallo = self._estacion
-                    self._detener()
+                if self._es_pieza():
+                    self._pieza_rota(self._pistas[evento["playlist_entry_id"]])
+                else:
+                    self._fallos += 1
+                    self._fallidos.add(evento["playlist_entry_id"])
+                    if self._fallos >= self.MAX_FALLOS:
+                        _log.error("%d errores de carga seguidos en %r: se detiene la reproducción",
+                                   self._fallos, self._estacion.nombre if self._estacion else None)
+                        fallo = self._estacion
+                        self._detener()
         if avisar is not None and self.al_cambiar_pista is not None:
             self.al_cambiar_pista(*avisar)
         if fallo is not None and self.al_fallar is not None:
             self.al_fallar(fallo)
+
+    def _pieza_rota(self, pista: Pista) -> None:
+        """Una pieza que no carga (la sacó la limpieza de la caché, o llegó rota) nunca apaga la emisora ni llega a
+        `al_fallar`: se descarta (el oyente la baja otra vez) y se sigue con lo que corresponda ahora, o con la estática."""
+        _log.warning("una pieza de %r no se pudo reproducir: se descarta", self._estacion.nombre)
+        if pista.ruta is not None:
+            pista.ruta.unlink(missing_ok=True)
+        self._sintonizar(self._estacion)
 
     def _reanudar(self) -> bool:
         """mpv quedó ocioso pero puede haber temas encolados que sí cargan (el primero falló antes
@@ -232,7 +312,16 @@ class Reproductor:
         self._pistas[id_] = pista
         self._ids.append(id_)
 
-    def _encolar(self) -> None:
-        pista, _ = next(self._secuencia)
+    def _encolar(self) -> bool:
+        """Encola el tema siguiente. False si es de una emisora de piezas y su pieza falta: la cola queda cortada ahí
+        (`pieza_lista` la retoma)."""
+        pista = self._pendiente
+        if pista is None:
+            pista, _ = next(self._secuencia)
+        if self._es_pieza() and not self._disponible(pista):
+            self._pendiente = pista
+            return False
+        self._pendiente = None
         resp = self._mpv.comando("loadfile", url=str(pista.ruta), flags="append")
         self._registrar(resp["playlist_entry_id"], pista)
+        return True

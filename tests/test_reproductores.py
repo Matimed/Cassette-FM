@@ -23,7 +23,8 @@ class Falso:
     def posicion(self): return 1.0 if self.nombre == "mpv" else 2.0
     def asegurar(self): self._r("asegurar")
     def actualizar(self, e): self._r("actualizar", e.nombre)
-    def reacomodar(self, e): self._r("reacomodar", e.nombre)
+    def reacomodar(self, e, **extra): self._r("reacomodar", e.nombre); self.extra = extra
+    def pieza_lista(self): self._r("pieza_lista")
     def marcar_compartida(self, e): self._r("marcar_compartida", e.nombre if e else None)
 
 
@@ -196,3 +197,32 @@ def test_marcar_compartida_solo_con_spotify_activo():
     r.marcar_compartida(est("Sing", "spotify"))
     r.marcar_compartida(None)
     assert reg == [("spotify", "marcar_compartida", "Sing"), ("spotify", "marcar_compartida", None)]
+
+
+def test_una_emisora_pieza_va_al_mpv_con_el_ajuste_y_no_toca_spotify():
+    registro = []
+    mpv = Falso("mpv", registro)
+    r = Reproductores(mpv, None, ESTATICA)               # sin Spotify configurado: anda igual
+    r.sintonizar(est("Ajena", "pieza"), compartida=True, ajuste_reloj=12.5)
+    assert registro == [("mpv", "sintonizar", "Ajena")]
+    assert mpv.extra == {"ajuste_reloj": 12.5}
+    r2, mpv2, spot, reg = armar()
+    r2.sintonizar(est("Sing", "spotify"))
+    reg.clear()
+    r2.sintonizar(est("Ajena", "pieza"), compartida=True)
+    assert reg == [("spotify", "detener"), ("spotify", "atenuar", 1.0, 0.0), ("mpv", "sintonizar", "Ajena")]
+    assert r2.posicion() == 1.0                          # el activo es el de mpv
+
+
+def test_reacomodar_y_pieza_lista_llegan_al_mpv_si_suena_una_pieza():
+    r, mpv, spot, reg = armar()
+    r.sintonizar(est("Ajena", "pieza"), compartida=True)
+    reg.clear()
+    r.reacomodar(est("Ajena", "pieza"), ajuste_reloj=3.0)
+    r.pieza_lista()
+    assert reg == [("mpv", "reacomodar", "Ajena"), ("mpv", "pieza_lista")]
+    assert mpv.extra == {"ajuste_reloj": 3.0}
+    r.sintonizar(est("Sing", "spotify"))
+    reg.clear()
+    r.pieza_lista()                                       # ya no es el activo
+    assert reg == []

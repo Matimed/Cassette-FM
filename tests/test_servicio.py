@@ -426,7 +426,7 @@ def test_servir_sin_spotify_no_arranca_soloist(tmp_path, dir_corto):
                     spotify=ConfigSpotify(activo=False))
     parar, hilo = _servir_en_hilo(config, rutas)
     try:
-        assert _hilos_soloist() == [] and not (dir_corto / "estatica.wav").exists()
+        assert _hilos_soloist() == []
     finally:
         parar.set()
         hilo.join(3)

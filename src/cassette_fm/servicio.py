@@ -248,11 +248,13 @@ def servir(config: Config, rutas: Rutas, avisar: Callable[[str, str], None] | No
     mpv = ClienteMpv(rutas.runtime / "mpv.sock", extra_args=args_mpv, env=env_audio)
     estaciones = escanear()
     _log.info("%d estaciones (de %s)", len(estaciones), rutas.emisoras)
-    spotify = soloist = estatica = None
+    spotify = soloist = None
     if cliente is not None:
         spotify, soloist = reproductor_spotify(config, rutas, cliente)
-        estatica = generar_estatica(rutas.runtime / "estatica.wav")
-    reproductor = Reproductores(Reproductor(mpv, ajuste_volumen_db=config.ajuste_volumen_db), spotify, estatica)
+    # la estática tapa el arranque de una emisora de Spotify y la espera de cada pieza de una emisora MP3 ajena
+    estatica = generar_estatica(rutas.runtime / "estatica.wav")
+    reproductor = Reproductores(Reproductor(mpv, ajuste_volumen_db=config.ajuste_volumen_db, estatica=estatica),
+                                spotify, estatica if cliente is not None else None)
     locutor = None
     planificador = None
     extra_radio = {}

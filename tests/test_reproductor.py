@@ -464,3 +464,165 @@ def test_estatica_en_bucle_y_al_sacarla_para(mpv):
     mpv.comandos.clear()
     rep.estatica(None)
     assert mpv.comandos == [(("stop",), {})]
+
+
+# --- emisoras MP3 ajenas: cada pieza espera con la estática ---
+
+ESTATICA = Path("/tmp/estatica.wav")
+
+
+def _estatica_cargada():
+    return (("loadfile",), {"url": str(ESTATICA), "flags": "replace", "options": {"loop-file": "inf"}})
+
+
+def estacion_pieza(tmp_path, n=4):
+    e = Estacion("P", tuple(Pista(tmp_path / f"{i}.opus", 100 + i, f"t{i}", fuente="pieza", id_pieza=f"{i:032x}")
+                            for i in range(n)), fuente="pieza", orden_fijo=True)
+    return e, list(islice(secuencia(e, T), 6))
+
+
+def hay(pista):
+    pista.ruta.write_bytes(b"x")
+
+
+def desde_de(comando):
+    return float(comando[1]["options"]["start"])
+
+
+def con_reloj(mpv, reloj, **kw):
+    return Reproductor(mpv, reloj=lambda: reloj[0], estatica=ESTATICA, **kw)
+
+
+def test_pieza_que_falta_toca_estatica_y_no_falla(mpv, tmp_path):
+    e, s = estacion_pieza(tmp_path)
+    caidas = []
+    rep = con_reloj(mpv, [T])
+    rep.al_fallar = lambda est: caidas.append(est.nombre)
+    rep.sintonizar(e)
+    assert mpv.comandos == [_estatica_cargada()]
+    assert rep.esperando and rep.pista_actual is None
+    _con_mpv(mpv, idle=True)
+    mpv.comandos.clear()
+    rep.manejar_evento({"event": "idle"})        # esperando con la estática: un idle no cambia nada
+    assert caidas == [] and mpv.comandos == [(("get_property", "idle-active"), {})]
+    rep.manejar_evento({"event": "start-file", "playlist_entry_id": 99})   # la estática no es un tema
+    assert rep.pista_actual is None
+
+
+def test_pieza_lista_entra_en_el_segundo_de_la_agenda(mpv, tmp_path):
+    e, s = estacion_pieza(tmp_path)
+    reloj = [T]
+    rep = con_reloj(mpv, reloj)
+    rep.sintonizar(e)
+    hay(s[0][0])
+    reloj[0] = T + 7
+    mpv.comandos.clear()
+    rep.pieza_lista()
+    assert not rep.esperando
+    primero = mpv.comandos[0]
+    assert primero[0] == ("loadfile",) and primero[1]["url"] == str(s[0][0].ruta) and primero[1]["flags"] == "replace"
+    assert desde_de(primero) == pytest.approx(s[0][1] + 7, abs=0.01)
+
+
+def test_la_cola_se_corta_en_la_primera_pieza_que_falta(mpv, tmp_path):
+    e, s = estacion_pieza(tmp_path)
+    hay(s[0][0])
+    rep = con_reloj(mpv, [T])
+    rep.sintonizar(e)
+    assert [c[0] for c in mpv.comandos] == [("loadfile",)]              # nada detrás de la que falta
+    assert not rep.esperando
+    hay(s[1][0])                                                        # la 2 sí, la 3 no
+    mpv.comandos.clear()
+    rep.pieza_lista()
+    assert [c[1]["url"] for c in mpv.comandos] == [str(s[1][0].ruta)]
+
+
+def test_pieza_lista_completa_la_cola(mpv, tmp_path):
+    e, s = estacion_pieza(tmp_path)
+    hay(s[0][0])
+    rep = con_reloj(mpv, [T])
+    rep.sintonizar(e)
+    rep.manejar_evento({"event": "start-file", "playlist_entry_id": 1})
+    hay(s[1][0])
+    hay(s[2][0])
+    mpv.comandos.clear()
+    rep.pieza_lista()
+    assert mpv.comandos == [(("loadfile",), {"url": str(s[1][0].ruta), "flags": "append"}),
+                            (("loadfile",), {"url": str(s[2][0].ruta), "flags": "append"})]
+    mpv.comandos.clear()
+    rep.pieza_lista()                                                   # ya está completa: no repite
+    assert mpv.comandos == []
+    mpv.comandos.clear()
+    rep.manejar_evento({"event": "start-file", "playlist_entry_id": 2})   # y rota como siempre
+    assert rep.pista_actual == s[1][0]
+    assert mpv.comandos == [(("playlist-remove", 0), {})]               # la 4 falta: no se encola
+
+
+def test_idle_con_la_cola_cortada_espera_en_vez_de_fallar(mpv, tmp_path):
+    e, s = estacion_pieza(tmp_path)
+    hay(s[0][0])
+    reloj = [T]
+    rep = con_reloj(mpv, reloj)
+    caidas = []
+    rep.al_fallar = lambda est: caidas.append(est.nombre)
+    rep.sintonizar(e)
+    rep.manejar_evento({"event": "start-file", "playlist_entry_id": 1})
+    reloj[0] = T + (s[0][0].duracion - s[0][1]) + 1                     # ya tocaría la siguiente, que falta
+    _con_mpv(mpv, idle=True)
+    mpv.comandos.clear()
+    rep.manejar_evento({"event": "idle"})
+    assert caidas == [] and rep.esperando and rep.pista_actual is None
+    assert mpv.comandos[-1] == _estatica_cargada() and (("stop",), {}) not in mpv.comandos
+
+
+def test_un_error_de_carga_de_una_pieza_nunca_llega_a_al_fallar(mpv, tmp_path):
+    e, s = estacion_pieza(tmp_path)
+    for p, _ in s[:3]:
+        hay(p)
+    caidas = []
+    rep = con_reloj(mpv, [T])
+    rep.al_fallar = lambda est: caidas.append(est.nombre)
+    rep.sintonizar(e)
+    for _ in range(Reproductor.MAX_FALLOS * 2):
+        _fallo(rep, 1)
+    assert caidas == []
+    assert rep.esperando                       # la pieza rota se descartó (es una caché) y espera la bajada otra vez
+    assert not s[0][0].ruta.exists()
+
+
+def test_ajuste_reloj_corre_la_secuencia(mpv, tmp_path):
+    e, s = estacion_pieza(tmp_path)
+    ajustada = list(islice(secuencia(e, T + 400), 3))
+    for p, _ in ajustada:
+        hay(p)
+    rep = con_reloj(mpv, [T])
+    rep.sintonizar(e, ajuste_reloj=400.0)
+    assert mpv.comandos[0][1]["url"] == str(ajustada[0][0].ruta)
+    assert desde_de(mpv.comandos[0]) == pytest.approx(ajustada[0][1], abs=0.01)
+
+
+def test_reacomodar_toma_el_ajuste_nuevo(mpv, tmp_path):
+    e, s = estacion_pieza(tmp_path)
+    ajustada = list(islice(secuencia(e, T + 400), 3))
+    for p, _ in ajustada + s[:3]:
+        hay(p)
+    rep = con_reloj(mpv, [T])
+    rep.sintonizar(e)
+    mpv.comandos.clear()
+    rep.reacomodar(e, ajuste_reloj=400.0)
+    assert mpv.comandos[0][1]["url"] == str(ajustada[0][0].ruta)
+    rep.manejar_evento({"event": "start-file", "playlist_entry_id": 4})    # los ids 1..3 eran de antes
+    mpv.comandos.clear()
+    rep.reacomodar(e)                                   # igual a lo que suena: no corta
+    assert [c for c in mpv.comandos if c[0][0] == "loadfile"] == []
+
+
+def test_emisora_local_sigue_igual(mpv):
+    caidas = []
+    rep = Reproductor(mpv, reloj=lambda: T, estatica=ESTATICA)
+    rep.al_fallar = lambda e: caidas.append(e.nombre)
+    rep.sintonizar(E)                    # /m/*.mp3 no existe: el camino de error de siempre
+    assert not rep.esperando and _estatica_cargada() not in mpv.comandos
+    for _ in range(Reproductor.MAX_FALLOS):
+        _fallo(rep, 1)
+    assert caidas == ["E"]
