@@ -69,8 +69,10 @@ def mensaje_estado(estado: dict, seq: int, propio: str | None = None, desfase: f
         version = version_logo(Path(ruta))
         if version:
             iconos[nombre] = version
-    return {"tipo": "estado", "seq": seq, **estado_publico(estado), "iconos": iconos, "sintonia": sintonia,
-            "desfase_reloj": desfase}
+    publico = estado_publico(estado)
+    if "pista_publica" in estado:              # sin tags, la pista es el nombre del archivo: eso no sale de la PC
+        publico["pista"] = estado["pista_publica"]
+    return {"tipo": "estado", "seq": seq, **publico, "iconos": iconos, "sintonia": sintonia, "desfase_reloj": desfase}
 
 
 def url_icono(sitio: str, emisora: str, version: str) -> str:

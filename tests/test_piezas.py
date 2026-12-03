@@ -64,3 +64,11 @@ def test_leer_secreto_a_la_vez_da_el_mismo_secreto(tmp_path):
             vistos = list(pool.map(lambda _: piezas.leer_secreto(ruta), range(8)))
         assert len(set(vistos)) == 1 and vistos[0] == ruta.read_bytes()
         assert not list(ruta.parent.glob("*.tmp"))
+
+
+def test_titulo_publico_tapa_el_nombre_del_archivo_de_un_tema_sin_tags():
+    from cassette_fm.biblioteca import Pista
+    sin_tags = Pista(ruta=Path("/m/Mis cosas/grabación 03.mp3"), duracion=10.0, titulo="grabación 03")
+    con_tags = Pista(ruta=Path("/m/x.mp3"), duracion=10.0, titulo="Seru Giran - Seminare", cancion="Seminare")
+    assert piezas.titulo_publico(sin_tags) == piezas.SIN_TITULO
+    assert piezas.titulo_publico(con_tags) == "Seru Giran - Seminare"

@@ -15,6 +15,7 @@ from cassette_fm.audio_router import AudioRouterError
 from cassette_fm.agenda import desfase, plegar_vencidos, transiciones
 from cassette_fm.biblioteca import Estacion, Pedido, Pista
 from cassette_fm.clips import generar_clip_de_prueba
+from cassette_fm.piezas import titulo_publico
 from cassette_fm.config import ConfigDJ, Estado
 from cassette_fm.intervenciones import Intervencion
 
@@ -386,6 +387,7 @@ class Radio:
                 "estacion": self._ajena[1].nombre if self._ajena is not None else self._estado.estacion,
                 "usuario": self._ajena[0] if self._ajena is not None else None,
                 "pista": pista.titulo if self.encendida and pista else None,
+                "pista_publica": titulo_publico(pista) if self.encendida and pista else None,   # lo que ve el sitio
                 "volumen": self._estado.volumen,
                 "estaciones": [e.nombre for e in self._estaciones],
                 "fuente": self._fuente_actual() if self.encendida else None,

@@ -1667,3 +1667,10 @@ def test_un_oyentes_mp3_de_una_conexion_que_ya_se_cayo_no_se_aplica(relay, armar
     p._ordenes.put((viejo, {"tipo": "oyentes_mp3", "emisoras": ["Rock"]}, next(p._llegadas)))
     relay.mandar(c, {"tipo": "oyentes_mp3", "emisoras": ["Jazz"]})     # de la conexión vigente: sí
     assert recibidos.get(timeout=3) == frozenset({"Jazz"}) and recibidos.empty()
+
+
+def test_mensaje_estado_manda_el_titulo_publico_y_no_el_nombre_del_archivo():
+    estado = RadioFalsa().estado() | {"pista": "grabación 03", "pista_publica": "Sin título"}
+    m = mensaje_estado(estado, 1)
+    assert m["pista"] == "Sin título" and "pista_publica" not in m
+    assert "grabación 03" not in json.dumps(m, ensure_ascii=False)

@@ -13,6 +13,17 @@ MAX_DURACION = 4000.0
 _BYTES_SECRETO = 32
 
 
+SIN_TITULO = "Sin título"
+
+
+def titulo_publico(pista) -> str:
+    """El título de un tema tal como puede salir de esta PC: sin tag de título el escaneo usa el nombre del archivo, y
+    ese no sale (ni en el catálogo ni en el estado que ven el sitio y la web)."""
+    if pista.cancion is None and pista.ruta is not None and pista.titulo == pista.ruta.stem:
+        return SIN_TITULO
+    return pista.titulo
+
+
 def publicable(duracion: float) -> bool:
     """Si un tema de esta duración se sube como pieza (uno más largo va en el catálogo pero nunca se sube)."""
     return math.isfinite(duracion) and 0 < duracion <= MAX_DURACION

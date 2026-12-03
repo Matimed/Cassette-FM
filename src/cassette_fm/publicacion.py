@@ -121,14 +121,8 @@ def _publicables(estaciones: list[Estacion], secreto: bytes | None = None) -> li
     return elegidas
 
 
-SIN_TITULO = "Sin título"
-
-
-def _titulo_mp3(p) -> str:
-    """El título de un tema de carpeta: sin tag de título el escaneo usa el nombre del archivo, y ese no sale de la PC."""
-    if p.cancion is None and p.ruta is not None and p.titulo == p.ruta.stem:
-        return SIN_TITULO
-    return p.titulo
+SIN_TITULO = piezas.SIN_TITULO
+_titulo_mp3 = piezas.titulo_publico
 
 
 def _temas_de(e: Estacion, secreto: bytes | None) -> list[dict | None]:

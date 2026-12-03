@@ -198,10 +198,14 @@ def test_estado_dict():
     assert radio.estado() == {"encendida": False, "estacion": "A", "pista": None,
                               "volumen": 60, "estaciones": ["A", "B", "Regueton 2000"],
                               "segundo": None, "fuente": None, "iconos": {}, "usuario": None, "aviso": None,
-                              "fuera_del_aire": False}
+                              "fuera_del_aire": False, "pista_publica": None}
     radio.encender()
     rep.pista_actual = est("A").pistas[0]
     assert radio.estado()["pista"] == "tema de A"
+    assert radio.estado()["pista_publica"] == "tema de A"
+    rep.pista_actual = Pista(Path("/m/A/grabación 03.mp3"), 100.0, "grabación 03")     # sin tags: el nombre del archivo
+    assert radio.estado()["pista"] == "grabación 03"            # en esta PC se ve
+    assert radio.estado()["pista_publica"] == "Sin título"      # lo que sale de la PC, no
     assert radio.estado()["segundo"] == 12.3
     assert radio.estado()["encendida"] is True
 
