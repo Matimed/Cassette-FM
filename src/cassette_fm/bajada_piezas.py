@@ -40,6 +40,17 @@ _BLOQUE = 64 * 1024
 _TIMEOUT_BAJADA = 60.0
 
 
+def _abridor() -> urllib.request.OpenerDirector:
+    """El abridor de las bajadas: solo `http` y `https`. `urlopen` también trae `FTPHandler`, `FileHandler` y `DataHandler`,
+    y una redirección del link firmado podría llevar a otro esquema; sin esos handlers, abrirlo falla con `URLError`."""
+    abridor = urllib.request.OpenerDirector()
+    for handler in (urllib.request.ProxyHandler(), urllib.request.UnknownHandler(), urllib.request.HTTPHandler(),
+                    urllib.request.HTTPSHandler(), urllib.request.HTTPDefaultErrorHandler(),
+                    urllib.request.HTTPRedirectHandler(), urllib.request.HTTPErrorProcessor()):
+        abridor.add_handler(handler)
+    return abridor
+
+
 class _ErrorBajada(Exception):
     """Una bajada que no sirve; el mensaje no trae links ni rutas."""
 
@@ -50,14 +61,14 @@ class BajadaPiezas:
     (True), o llegó o se dejó la emisora (False). `reloj`: la hora de esta PC; `monotonico`: la de los reintentos."""
 
     def __init__(self, consultar: Callable[..., dict], carpeta: Path, tope_bytes: int, al_lista: Callable[[], None],
-                 al_fuera_del_aire: Callable[[bool], None], bajar=urllib.request.urlopen,
+                 al_fuera_del_aire: Callable[[bool], None], bajar=None,
                  reloj: Callable[[], float] = time.time, monotonico: Callable[[], float] = time.monotonic):
         self._consultar = consultar
         self._carpeta = Path(carpeta)
         self._tope = tope_bytes
         self._al_lista = al_lista
         self._al_fuera_del_aire = al_fuera_del_aire
-        self._bajar = bajar
+        self._bajar = bajar if bajar is not None else _abridor().open
         self._reloj = reloj
         self._monotonico = monotonico
         self._lock = threading.Lock()

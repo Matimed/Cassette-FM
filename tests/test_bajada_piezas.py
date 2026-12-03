@@ -1,4 +1,5 @@
 import os
+import socket
 from itertools import islice
 from pathlib import Path
 
@@ -6,7 +7,7 @@ import pytest
 
 from cassette_fm.agenda import EPOCA, secuencia
 from cassette_fm.ajenas import SinSitio, estacion_de
-from cassette_fm.bajada_piezas import BajadaPiezas
+from cassette_fm.bajada_piezas import BajadaPiezas, _abridor
 from cassette_fm.piezas import MAX_BYTES
 
 T = EPOCA + 30
@@ -387,6 +388,38 @@ def test_un_link_que_no_es_http_no_se_abre(carpeta, estacion):
         b.trabajar()
         assert not s[0].ruta.exists() and avisos["lista"] == 0
     assert abiertos == []
+
+
+def test_el_abridor_de_las_bajadas_solo_habla_http_y_https():
+    import urllib.request as ur
+    tipos = {type(h) for h in _abridor().handlers}
+    assert ur.HTTPHandler in tipos and ur.HTTPSHandler in tipos
+    assert not tipos & {ur.FTPHandler, ur.FileHandler, ur.DataHandler}
+
+
+def test_una_redireccion_a_otro_esquema_no_se_sigue(carpeta, estacion, servidor_http):
+    """El link firmado redirige a un ftp:// (que `urlopen` por defecto sí seguiría): no se conecta a nadie."""
+    s = secu(estacion)
+    with socket.socket() as oyente:
+        oyente.bind(("127.0.0.1", 0))
+        oyente.listen()
+        oyente.settimeout(0.5)
+        destino = f"ftp://127.0.0.1:{oyente.getsockname()[1]}/pieza"
+        servidor_http.responder("/r", b"", codigo=302, encabezados={"Location": destino})
+        b, _, avisos, _ = armar(carpeta, estacion, _siempre_lista(s[0], servidor_http.url + "/r"))
+        b.trabajar()
+        with pytest.raises(socket.timeout):
+            oyente.accept()
+    assert not s[0].ruta.exists() and avisos["lista"] == 0 and not list(carpeta.glob("*.tmp"))
+
+
+def test_una_redireccion_http_a_http_si_se_sigue(carpeta, estacion, servidor_http):
+    s = secu(estacion)
+    servidor_http.responder("/r", b"", codigo=302, encabezados={"Location": servidor_http.url + "/p"})
+    servidor_http.responder("/p", b"P" * 10, tipo="audio/ogg")
+    b, _, avisos, _ = armar(carpeta, estacion, _siempre_lista(s[0], servidor_http.url + "/r"))
+    b.trabajar()
+    assert s[0].ruta.read_bytes() == b"P" * 10 and avisos["lista"] == 1
 
 
 def test_deja_de_mirar_cada_poco_si_el_reproductor_descarto_una_pieza(carpeta, estacion):
