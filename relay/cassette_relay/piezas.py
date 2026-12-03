@@ -142,12 +142,13 @@ class Piezas:
     def _excedido(self) -> str | None:
         """El motivo del primer rubro (del mes, o del día UTC) que llegó al `piezas_corte` de su tope; los topes en 0
         (None) no cortan. El corte por el día se levanta solo a las 00:00 UTC."""
-        for periodo, uso, limites in (("mes", self.uso_del_mes(), self._limites_mes()),
-                                      ("día", self.uso_del_dia(), self._limites_dia())):
+        for periodo, uso, limites, hasta in (
+                ("mes", self.uso_del_mes(), self._limites_mes(), "se levanta el 1.º del mes que viene (UTC)"),
+                ("día", self.uso_del_dia(), self._limites_dia(), "se levanta a las 00:00 UTC")):
             for rubro, limite in limites.items():
                 if limite is not None and uso[rubro] >= self._ajustes.piezas_corte * limite:
                     return (f"el uso del {periodo} de {rubro} llegó al {round(self._ajustes.piezas_corte * 100)} % "
-                            "del plan gratuito")
+                            f"del plan gratuito; {hasta}")
         return None
 
     def cortado(self) -> bool:

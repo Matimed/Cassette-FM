@@ -408,6 +408,7 @@ def test_dos_mil_links_de_bajada_en_el_dia_cortan_y_a_las_cero_utc_vuelve_a_firm
         assert piezas.bajada(5000, 1, A)["estado"] == "lista"       # el 2.000.º del día: 80 % de 2.500
         assert piezas.cortado() and piezas.bajada(5001, 1, A) == {"estado": "cortado"}
         assert "clase_b" in piezas.motivo_del_corte() and "día" in piezas.motivo_del_corte()
+        assert piezas.motivo_del_corte().endswith("se levanta a las 00:00 UTC")      # lo que lee la web
         assert (await piezas.reservar(1, B, 1)) == {"estado": "cortado"}
         reloj.t = _t(2026, 12, 16, 0)                                # pasan las 00:00 UTC
         assert not piezas.cortado() and piezas.motivo_del_corte() is None
@@ -1076,3 +1077,12 @@ def test_con_el_corte_activo_la_subida_no_pregunta_al_almacenamiento():
         piezas.reanudar()
         assert await piezas.subida(1, A) is True                     # sin gastar una de sus verificaciones
     correr(escenario)
+
+
+def test_el_corte_del_mes_dice_que_se_levanta_el_mes_que_viene():
+    async def escenario(piezas, s3, reloj):
+        await subir(piezas, s3, 1, A, 1)
+        for i in range(3):
+            piezas.bajada(2 + i, 1, A)
+        assert piezas.cortado() and piezas.motivo_del_corte().endswith("se levanta el 1.º del mes que viene (UTC)")
+    correr(escenario, piezas_max_bytes=100, piezas_limite_b=5, piezas_limite_b_dia=0)

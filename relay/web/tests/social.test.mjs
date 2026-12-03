@@ -142,9 +142,10 @@ test("test_texto_piezas_avisa_al_80_por_ciento_de_cualquier_rubro", () => {
 });
 
 test("test_texto_piezas_cortadas", () => {
-  const t = textoPiezas(PIEZAS({ clase_b: 2000 }, { cortado: "el uso del día de clase_b llegó al 80 % del plan gratuito", aviso: true }));
+  const t = textoPiezas(PIEZAS({ clase_b: 2000 }, { cortado: "el uso del día de clase_b llegó al 80 % del plan gratuito; se levanta a las 00:00 UTC", aviso: true }));
   assert.equal(t.nivel, "cortado");
   assert.match(t.texto, /^Piezas en pausa: el uso del día de clase_b/);
+  assert.match(t.texto, /se levanta a las 00:00 UTC$/);
 });
 
 test("test_texto_piezas_sin_topes_no_muestra_nada", () => {
