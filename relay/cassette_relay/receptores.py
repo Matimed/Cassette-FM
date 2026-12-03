@@ -601,6 +601,12 @@ class Receptor:
         sintonia_anterior = sintonia_de(self)
         cambio = any(anterior.get(k) != nuevo.get(k) for k in ("sintonia", "oyentes", "desfase_reloj", "encendida"))
         self.estado = nuevo
+        pendientes = self.pendientes
+        if pendientes is not None:      # los pendientes valen mientras siga en esa emisora y con la radio prendida
+            cambio_de_sintonia = (sintonia_de(self) != sintonia_anterior
+                                  and sintonia_de(self) != (pendientes["usuario"], pendientes["emisora"]))
+            if cambio_de_sintonia or nuevo.get("encendida") is False:
+                self.pendientes = None
         if cambio:
             self._grupo.marcar_cambio()
         prendida = anterior.get("encendida") is not True and nuevo.get("encendida") is True

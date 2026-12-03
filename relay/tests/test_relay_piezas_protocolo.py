@@ -422,6 +422,38 @@ def test_al_desconectarse_el_dueno_se_empuja_fuera_del_aire(mundo, s3):
     nada(beto.ws, "piezas", timeout=0.3)                       # y ya no quedan pendientes
 
 
+def test_al_cambiar_de_sintonia_se_olvidan_los_pendientes(mundo, s3):
+    relay, ana, beto = mundo
+    beto.sintonizar("ana", "Rock")
+    assert pedir(beto, [A])["piezas"][0]["estado"] == "pendiente"
+    beto.sintonizar("ana", "Jazz")                           # pasó a otra emisora: ya no le interesa A
+    time.sleep(0.2)
+    subir_pieza(relay, ana, s3, A)
+    nada(beto.ws, "piezas", timeout=0.3)
+    assert s3.bajadas == []                                  # y no se le firmó nada
+
+
+def test_al_apagar_la_radio_se_olvidan_los_pendientes(mundo, s3):
+    relay, ana, beto = mundo
+    beto.sintonizar("ana", "Rock")
+    assert pedir(beto, [A])["piezas"][0]["estado"] == "pendiente"
+    beto.estado(encendida=False, sintonia={"usuario": "ana", "emisora": "Rock"})
+    time.sleep(0.2)
+    subir_pieza(relay, ana, s3, A)
+    nada(beto.ws, "piezas", timeout=0.3)
+    assert s3.bajadas == []
+
+
+def test_seguir_en_la_misma_sintonia_conserva_los_pendientes(mundo, s3):
+    relay, ana, beto = mundo
+    beto.sintonizar("ana", "Rock")
+    assert pedir(beto, [A])["piezas"][0]["estado"] == "pendiente"
+    beto.sintonizar("ana", "Rock", oyentes=1)                # otro estado, misma emisora
+    time.sleep(0.2)
+    subir_pieza(relay, ana, s3, A)
+    assert beto.recibir("piezas")["piezas"][0]["id"] == A
+
+
 def test_al_dar_de_baja_la_pc_que_publica_se_empuja_fuera_del_aire(mundo, s3):
     relay, ana, beto = mundo
     assert [p["estado"] for p in pedir(beto, [A, B])["piezas"]] == ["pendiente", "pendiente"]
