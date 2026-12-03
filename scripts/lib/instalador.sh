@@ -78,11 +78,13 @@ elementos_gst_faltantes() {
     return 0
 }
 
-# plugins_gst_de FAMILIA: los paquetes de plugins que traen esos elementos.
+# plugins_gst_de FAMILIA: los paquetes de plugins que traen esos elementos (con libav si falta `avdec_aac`).
 plugins_gst_de() {
+    local libav=0
+    gst-inspect-1.0 --exists avdec_aac >/dev/null 2>&1 || libav=1
     case "$1" in
-        apt) echo "gstreamer1.0-plugins-base gstreamer1.0-plugins-good" ;;
-        pacman) echo "gst-plugins-base gst-plugins-good" ;;
+        apt) echo "gstreamer1.0-plugins-base gstreamer1.0-plugins-good$([ "$libav" = 1 ] && echo " gstreamer1.0-libav")" ;;
+        pacman) echo "gst-plugins-base gst-plugins-good$([ "$libav" = 1 ] && echo " gst-libav")" ;;
     esac
     return 0
 }

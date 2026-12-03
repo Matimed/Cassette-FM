@@ -336,3 +336,15 @@ def test_elementos_gst_incluye_los_de_la_recodificacion_de_piezas(tmp_path):
     _falso(falsos, "gst-inspect-1.0", 'case "$2" in opusenc|oggmux|decodebin|filesrc|filesink|avdec_aac) exit 1;; esac')
     assert _correr(tmp_path, "elementos_gst_faltantes").stdout.split() == [
         "opusenc", "oggmux", "decodebin", "filesrc", "filesink", "avdec_aac"]
+
+
+def test_plugins_gst_de_suma_libav_solo_si_falta_avdec_aac(tmp_path):
+    falsos = tmp_path / "falsos"
+    _falso(falsos, "gst-inspect-1.0", "exit 0")
+    assert _correr(tmp_path, "plugins_gst_de apt").stdout.split() == ["gstreamer1.0-plugins-base", "gstreamer1.0-plugins-good"]
+    assert _correr(tmp_path, "plugins_gst_de pacman").stdout.split() == ["gst-plugins-base", "gst-plugins-good"]
+    _falso(falsos, "gst-inspect-1.0", 'case "$2" in avdec_aac) exit 1;; esac')     # `--exists avdec_aac`
+    assert _correr(tmp_path, "plugins_gst_de apt").stdout.split() == [
+        "gstreamer1.0-plugins-base", "gstreamer1.0-plugins-good", "gstreamer1.0-libav"]
+    assert _correr(tmp_path, "plugins_gst_de pacman").stdout.split() == [
+        "gst-plugins-base", "gst-plugins-good", "gst-libav"]
