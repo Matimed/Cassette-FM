@@ -1,6 +1,6 @@
 """La bajada del oyente: mientras suena una emisora MP3 de otra cadena, esta PC mantiene en una caché local las piezas (los
 temas recodificados que el dueño subió al almacenamiento del sitio) del tema que suena y los dos que siguen, y avisa
-cuándo la emisora está fuera del aire.
+cuándo la emisora está fuera del aire (el dueño no está, o el sitio no firma más links: `limite`, `cortado`).
 
 El sitio firma links de bajada de 120 s y cuenta cuántos entrega por hora; no hay empuje cuando el dueño vuelve si el sitio
 contestó `fuera_del_aire`, así que esta clase reintenta sola: cada 30 s por pieza mientras la emisora siga sintonizada (y
@@ -32,6 +32,7 @@ _MAX_PEDIDO = 5          # ids por `pedir_piezas`: lo que acepta el sitio
 _ESPERA_PEDIDO = 30.0    # s entre dos pedidos de la misma pieza (el sitio entrega 240 links por hora y por cuenta)
 _ESPERA_MAX = 600.0      # s: tope del retroceso de una pieza que se baja y falla (30, 60, 120... cada link entregado cuenta)
 _ESPERA_LIMITE = 300.0   # s hasta volver a pedir cuando el sitio dice `limite` o `cortado` (o no tiene piezas)
+_SIN_AUDIO = ("fuera_del_aire", "limite", "cortado")   # lo que contesta el sitio cuando la pieza del tema actual no va a llegar ya
 _HOLGURA = 0.2           # s de más al esperar un corte, para despertar ya del otro lado
 _MAX_ESPERA = 300.0
 _SONDEO = 15.0           # s: lo más que se tarda en notar que una pieza de la caché ya no está (la descartó el Reproductor)
@@ -210,7 +211,7 @@ class BajadaPiezas:
         if not sigue:
             return 0.0                                   # cambió la emisora mientras se trabajaba: otra pasada, con lo nuevo
         fuera = (actual.id_pieza in por_id and not self._en_disco(actual)
-                 and self._estados.get(actual.id_pieza) == "fuera_del_aire")
+                 and self._estados.get(actual.id_pieza) in _SIN_AUDIO)
         self._avisar_fuera(fuera)
         self._limpiar({p.ruta for p in necesarias if p.ruta is not None} | ({actual.ruta} if actual.ruta else set()))
         faltan = [p for p in necesarias if not self._en_disco(p)]

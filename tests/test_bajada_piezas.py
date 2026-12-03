@@ -242,6 +242,36 @@ def test_fuera_del_aire_se_apaga_al_llegar(carpeta, estacion, servidor_http):
     assert avisos["fuera"] == [True, False] and s[0].ruta.exists()
 
 
+def test_con_el_tope_del_sitio_la_ajena_sin_su_actual_queda_fuera_del_aire(carpeta, estacion, servidor_http):
+    """`limite` (la cuota de links de esta cuenta) o `cortado` (el tope del plan): sin la pieza que suena no hay audio."""
+    for estado in ("limite", "cortado"):
+        s = secu(estacion)
+        servidor_http.responder("/p", b"P" * 50)
+        contesta = {"estado": estado}
+        sitio = Sitio(lambda m: {"tipo": "piezas", "piezas": [
+            {"id": i, "estado": contesta["estado"]} if contesta["estado"] != "lista"
+            else lista(next(p for p in s if p.id_pieza == i), servidor_http.url + "/p", 50) for i in m["ids"]]})
+        b, _, avisos, reloj = armar(carpeta, estacion, sitio)
+        b.trabajar()
+        assert avisos["fuera"] == [True], estado
+        b.trabajar()
+        assert avisos["fuera"] == [True], estado                       # sin cambios no repite
+        contesta["estado"] = "lista"                                   # el sitio volvió a firmar
+        reloj.t += 301
+        b.trabajar()
+        assert avisos["fuera"] == [True, False] and s[0].ruta.exists(), estado
+        s[0].ruta.unlink()
+
+
+def test_con_el_tope_si_la_actual_esta_en_disco_no_hay_fuera_del_aire(carpeta, estacion):
+    s = secu(estacion)
+    hay(s[0])
+    sitio = Sitio(lambda m: {"tipo": "piezas", "piezas": [{"id": i, "estado": "cortado"} for i in m["ids"]]})
+    b, _, avisos, _ = armar(carpeta, estacion, sitio)
+    b.trabajar()
+    assert avisos["fuera"] == []
+
+
 def test_fuera_del_aire_se_apaga_al_dejar_la_emisora(carpeta, estacion):
     sitio = Sitio(lambda m: {"tipo": "piezas", "piezas": [{"id": i, "estado": "fuera_del_aire"} for i in m["ids"]]})
     b, _, avisos, _ = armar(carpeta, estacion, sitio)
