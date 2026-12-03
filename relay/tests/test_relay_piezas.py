@@ -1040,3 +1040,26 @@ def test_api_estado_sin_almacenamiento_no_trae_piezas():
         assert json.loads(r.pedir("GET", "/api/estado", headers=sesion)[2])["piezas"] is None
     finally:
         r.cerrar()
+
+
+def test_sumar_lee_el_reloj_una_vez_y_no_pierde_la_cuenta_del_dia_en_el_cambio_de_mes():
+    """Si el mes y el día se leyeran por separado, un conteo justo a las 00:00 UTC del 1.º quedaría con el día nuevo en
+    la fila del mes viejo, y el día nuevo no lo vería (ni cortaría por él)."""
+    class Escalon:
+        """Da `antes` en la primera lectura y `despues` en las siguientes."""
+        def __init__(self, antes, despues):
+            self.t, self.antes, self.despues = None, antes, despues
+
+        def __call__(self):
+            if self.t is None:
+                self.t = self.despues
+                return self.antes
+            return self.t
+
+    medianoche = _t(2026, 12, 1, 0)
+    reloj = Escalon(medianoche - 0.001, medianoche)
+    piezas = Piezas(S3Falso(), Ajustes(codigo_grupo="x" * 8, clave_admin="y" * 8), reloj=reloj)
+    piezas._sumar("clase_b", 1)
+    reloj.t = medianoche - 0.001                                     # el 30/11: el conteo es de ese mes y de ese día
+    assert piezas.uso_del_dia()["clase_b"] == 1 and piezas.uso_del_mes()["clase_b"] == 1
+

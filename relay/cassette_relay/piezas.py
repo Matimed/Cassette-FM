@@ -102,16 +102,19 @@ class Piezas:
     # --- el mes, el día y los contadores ---
 
     def _mes(self) -> str:
-        return time.strftime("%Y-%m", time.gmtime(self._reloj()))
+        return self._mes_y_dia()[0]
 
-    def _dia(self) -> str:
-        return time.strftime("%Y-%m-%d", time.gmtime(self._reloj()))
+    def _mes_y_dia(self) -> tuple[str, str]:
+        """El mes y el día UTC de una sola lectura del reloj: leídos por separado, justo a las 00:00 del 1.º el día
+        podría caer en la fila del mes anterior."""
+        dia = time.strftime("%Y-%m-%d", time.gmtime(self._reloj()))
+        return dia[:7], dia
 
     def _sumar(self, rubro: str, n: int) -> None:
         """Suma `n` al rubro del mes y, si tiene tope diario, al del día UTC (`dia:AAAA-MM-DD:rubro`, guardado en la fila
         del mes que contiene a ese día, así la tabla del almacén no cambia)."""
-        mes = self._mes()
-        claves = [rubro] + ([f"dia:{self._dia()}:{rubro}"] if rubro in DIARIOS else [])
+        mes, dia = self._mes_y_dia()
+        claves = [rubro] + ([f"dia:{dia}:{rubro}"] if rubro in DIARIOS else [])
         for tabla in (self._uso, self._deltas):
             por_rubro = tabla.setdefault(mes, {})
             for clave in claves:
@@ -122,8 +125,8 @@ class Piezas:
         return {**{rubro: uso.get(rubro, 0) for rubro in RUBROS}, "almacenamiento": self._bytes}
 
     def uso_del_dia(self) -> dict[str, int]:
-        uso = self._uso.get(self._mes(), {})
-        dia = self._dia()
+        mes, dia = self._mes_y_dia()
+        uso = self._uso.get(mes, {})
         return {rubro: uso.get(f"dia:{dia}:{rubro}", 0) for rubro in DIARIOS}
 
     def _limites_mes(self) -> dict[str, int | None]:
