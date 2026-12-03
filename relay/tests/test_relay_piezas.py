@@ -9,7 +9,7 @@ from ayudas_relay import AJUSTES_RAPIDOS, CUENTAS, PIEZAS, RelayEnHilo, S3Falso,
 from cassette_relay.almacen import AlmacenMemoria
 from cassette_relay.config import Ajustes, ConfigS3
 from cassette_relay.s3 import S3
-from cassette_relay.piezas import MAX_BYTES, MAX_RESERVAS, Piezas
+from cassette_relay.piezas import MAX_BYTES, MAX_RESERVAS, MAX_VERIFICACIONES, OPERACIONES_HORA, Piezas
 
 A, B, C = ("a" * 32), ("b" * 32), ("c" * 32)
 
@@ -772,4 +772,79 @@ def test_una_cuenta_no_pasa_de_100_reservas_vigentes():
         s3.subir(clave(1, f"{0:032x}"))
         assert await piezas.subida(1, f"{0:032x}")                              # una lista ya no es una reserva
         assert (await piezas.reservar(1, f"{MAX_RESERVAS:032x}", 1))["estado"] == "subila"
+    correr(escenario, piezas_max_bytes=10_000)
+
+
+def test_una_reserva_admite_3_verificaciones_y_despues_no_hace_head():
+    async def escenario(piezas, s3, reloj):
+        assert MAX_VERIFICACIONES == 3
+        await piezas.reservar(1, A, 4)                          # la PC avisa antes de subir: el objeto no está
+        for _ in range(MAX_VERIFICACIONES):
+            assert await piezas.subida(1, A) is False
+        assert s3.heads == MAX_VERIFICACIONES
+        s3.subir(clave(1, A))
+        assert await piezas.subida(1, A) is False               # ya subió, pero se gastaron las verificaciones
+        assert s3.heads == MAX_VERIFICACIONES                   # sin HEAD
+        assert piezas.uso_del_mes()["clase_b"] == MAX_VERIFICACIONES
+    correr(escenario)
+
+
+def test_las_verificaciones_se_cuentan_por_reserva():
+    async def escenario(piezas, s3, reloj):
+        await piezas.reservar(1, A, 4)
+        for _ in range(MAX_VERIFICACIONES):
+            await piezas.subida(1, A)
+        reloj.t += 901                                          # vence: la próxima reserva la borra y la reserva de nuevo
+        assert (await piezas.reservar(1, A, 4))["estado"] == "subila"
+        s3.subir(clave(1, A))
+        assert await piezas.subida(1, A) is True                # la reserva nueva tiene sus 3 verificaciones
+    correr(escenario)
+
+
+def test_un_head_sin_la_reserva_vigente_no_gasta_verificaciones():
+    async def escenario(piezas, s3, reloj):
+        assert await piezas.subida(1, A) is False               # ni reservada
+        assert s3.heads == 0
+    correr(escenario)
+
+
+def test_tope_de_operaciones_por_hora_en_reservas():
+    async def escenario(piezas, s3, reloj):
+        assert OPERACIONES_HORA == 300
+        for n in range(OPERACIONES_HORA):
+            reloj.t += 1
+            assert (await piezas.reservar(1, f"{n:032x}", 1))["estado"] == "subila"
+            await piezas._borrar(piezas._piezas[(1, f"{n:032x}")], reintentar=False)     # cicla: suelta el lugar
+        reloj.t += 1
+        firmas = len(s3.subidas)
+        assert await piezas.reservar(1, A, 1) == {"estado": "sin_lugar"}
+        assert len(s3.subidas) == firmas                        # no firmó
+        assert (await piezas.reservar(2, A, 1))["estado"] == "subila"      # el tope es por cuenta
+        reloj.t += 3600                                         # la ventana desliza
+        assert (await piezas.reservar(1, A, 1))["estado"] == "subila"
+    correr(escenario, piezas_max_bytes=10_000)
+
+
+def test_tope_de_operaciones_por_hora_cuenta_reservas_y_verificaciones_juntas():
+    async def escenario(piezas, s3, reloj):
+        ids = [f"{n:032x}" for n in range(100)]
+        for id in ids:
+            assert (await piezas.reservar(1, id, 1))["estado"] == "subila"
+        for _ in range(MAX_VERIFICACIONES):
+            for id in ids[:66]:                                 # 100 + 198 = 298 operaciones
+                await piezas.subida(1, id)
+        assert s3.heads == 198
+        reloj.t += 10
+        await piezas.subida(1, ids[66])                         # la 299
+        await piezas.subida(1, ids[66])                         # la 300
+        heads = s3.heads
+        assert await piezas.subida(1, ids[66]) is False         # pasado el tope: sin HEAD
+        assert s3.heads == heads
+        s3.subir(clave(1, ids[67]))
+        assert await piezas.subida(1, ids[67]) is False
+        assert s3.heads == heads
+        reloj.t += 3600
+        assert (await piezas.reservar(1, ids[67], 1))["estado"] == "subila"      # el tope vence con la ventana
+        s3.subir(clave(1, ids[67]))
+        assert await piezas.subida(1, ids[67]) is True
     correr(escenario, piezas_max_bytes=10_000)

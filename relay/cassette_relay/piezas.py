@@ -11,6 +11,9 @@ lleva las cuentas. El tope se garantiza así:
 - **Operaciones y salida:** cada link firmado y cada pedido al almacenamiento se cuenta; al llegar a `piezas_corte`
   del plan gratuito de cualquier rubro, el sitio deja de firmar (`cortado`) hasta el mes siguiente. Un corte manual
   (`cortar`) dura hasta `reanudar`.
+- **Una PC no quema la cuota compartida:** cada reserva admite `MAX_VERIFICACIONES` verificaciones, y cada cuenta
+  `OPERACIONES_HORA` entre reservas firmadas y verificaciones por hora; pasado el tope, `reservar` da `sin_lugar` y
+  `subida` da False sin preguntarle al almacenamiento.
 - **Links:** vencen a los 300 s (subida) y 120 s (bajada); cada cuenta tiene un tope de links de bajada por hora.
 
 La lógica corre toda en el loop del sitio: los métodos síncronos no esperan nada, los `async` hablan con el
@@ -34,6 +37,8 @@ _log = logging.getLogger("cassette_relay.piezas")
 
 MAX_BYTES = 50_000_000      # tope por pieza
 MAX_RESERVAS = 100          # reservas vigentes por cuenta (la ventana por defecto es 20; una PC no acapara el almacenamiento)
+MAX_VERIFICACIONES = 3      # `HEAD` (clase B) que admite cada reserva: pasado eso, `pieza_subida` contesta que no sin preguntar
+OPERACIONES_HORA = 300      # reservas firmadas (clase A) más verificaciones (clase B) por cuenta y por hora, ventana deslizante
 JOVEN = 1800.0              # s: la reconciliación nunca borra un objeto modificado hace menos que esto
 RESERVA = 900.0             # s que vale una reserva si la PC no avisa `pieza_subida`
 VIGENCIA_SUBIDA = 300       # s que vale el link de subida (lo firma `S3.url_subida`)
@@ -71,6 +76,7 @@ class Pieza:
     subida: float               # cuándo se reservó o subió
     uso: float                  # último uso: la subida o el último link de bajada firmado
     reserva_vence: float | None = None
+    verificaciones: int = 0     # los `HEAD` que ya se hicieron sobre esta reserva
 
 
 class Piezas:
@@ -82,6 +88,7 @@ class Piezas:
         self._bytes = 0                                     # lo reservado y lo listo
         self._lock = asyncio.Lock()                         # las reservas van de a una
         self._links: dict[int, deque[float]] = {}           # cuenta -> instantes de sus links de bajada de la última hora
+        self._operaciones: dict[int, deque[float]] = {}     # cuenta -> instantes de sus reservas y verificaciones de la última hora
         self._uso: dict[str, dict[str, int]] = {}           # mes -> rubro -> valor
         self._deltas: dict[str, dict[str, int]] = {}        # mes -> rubro -> lo que la base todavía no tiene
         self._corte: str | None = None                      # corte manual o por uso real: dura hasta `reanudar`
@@ -221,6 +228,25 @@ class Piezas:
                 return False
         return tope - self._bytes >= tamano
 
+    def _operar(self, cuenta_id: int) -> bool:
+        """Anota una operación de la cuenta (reserva firmada o verificación) en su ventana de una hora; False, sin
+        anotar, si ya hizo `OPERACIONES_HORA`."""
+        ahora = self._reloj()
+        ops = self._operaciones.setdefault(cuenta_id, deque())
+        while ops and ops[0] <= ahora - HORA:
+            ops.popleft()
+        if len(ops) >= OPERACIONES_HORA:
+            return False
+        ops.append(ahora)
+        return True
+
+    def _hay_operaciones(self, cuenta_id: int) -> bool:
+        ahora = self._reloj()
+        ops = self._operaciones.get(cuenta_id)
+        while ops and ops[0] <= ahora - HORA:
+            ops.popleft()
+        return not ops or len(ops) < OPERACIONES_HORA
+
     # --- lo que pide el sitio ---
 
     async def reservar(self, cuenta_id: int, id: str, tamano: int) -> dict:
@@ -242,8 +268,11 @@ class Piezas:
                 return {"estado": "ya_esta"}
             if sum(1 for q in self._piezas.values() if q.cuenta_id == cuenta_id and q.estado == "reservada") >= MAX_RESERVAS:
                 return {"estado": "sin_lugar"}
+            if not self._hay_operaciones(cuenta_id):
+                return {"estado": "sin_lugar"}              # la cuenta ya gastó su hora de operaciones
             if not await self._hacer_lugar(tamano):
                 return {"estado": "sin_lugar"}
+            self._operar(cuenta_id)
             ahora = self._reloj()
             self._agregar(Pieza(cuenta_id, id, tamano, "reservada", ahora, ahora, ahora + RESERVA))
             url, encabezados = self._s3.url_subida(clave_de(cuenta_id, id), tamano)
@@ -260,6 +289,9 @@ class Piezas:
             return True
         if (p.reserva_vence or 0) <= self._reloj():
             return False                                # vencida: la próxima reserva la borra y suelta su lugar
+        if p.verificaciones >= MAX_VERIFICACIONES or not self._operar(cuenta_id):
+            return False                                # sin HEAD: una PC no gasta clase B de más
+        p.verificaciones += 1
         self._sumar("clase_b", 1)
         try:
             tamano = await self._s3.head(clave_de(cuenta_id, id))
@@ -310,6 +342,7 @@ class Piezas:
         siguen contando para el tope como reservas vencidas en 900 s, y ahí se reintenta (la red de seguridad es la regla
         de 7 días del bucket)."""
         self._links.pop(cuenta_id, None)
+        self._operaciones.pop(cuenta_id, None)
         async with self._lock:
             for p in [p for p in self._piezas.values() if p.cuenta_id == cuenta_id]:
                 await self._borrar(p, reintentar=True)      # la que no se pueda borrar sigue contando y se reintenta
