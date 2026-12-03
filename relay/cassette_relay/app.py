@@ -40,7 +40,8 @@ def crear_app(ajustes: Ajustes, almacen: Almacen, web_dir: Path | None = None, s
     app = web.Application(client_max_size=MAX_LOGO + 64 * 1024)
     cuentas = Cuentas(almacen, ajustes)
     cadenas = Cadenas(almacen, lambda cuenta_id: cuentas.cuenta(cuenta_id) is not None)
-    trafico = Trafico(almacen, ajustes)
+    # con la cadencia del índice de piezas: guardar más seguido no deja que Neon se suspenda mientras alguien escucha
+    trafico = Trafico(almacen, ajustes, guardar_cada_segundos=ajustes.piezas_guardar_cada)
     piezas = None
     s3_propio = None                    # el que arma el sitio: su sesión HTTP se abre al arrancar y se cierra al terminar
     if ajustes.s3 is not None:

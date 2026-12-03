@@ -271,3 +271,19 @@ def test_el_audio_se_cuenta_una_sola_vez(relay):
     finally:
         conexion.close()
         audio.close()
+
+
+def test_por_defecto_no_despierta_a_la_base_cada_minuto():
+    """Neon se suspende a los 5 min sin uso: guardar cada minuto lo dejaría despierto mientras alguien escucha."""
+    async def principal():
+        t, almacen, ahora = _armar(guardar_cada_bytes=10**9)
+        t.sumar(10)
+        ahora[0] += 299                    # menos que la suspensión de Neon: no se guarda
+        t.sumar(10)
+        await asyncio.sleep(0.01)
+        assert almacen.sumas == []
+        ahora[0] += 302                    # pasaron los 600 s
+        t.sumar(10)
+        await asyncio.sleep(0.01)
+        assert almacen.sumas == [("2026-11", 30)]
+    asyncio.run(principal())

@@ -21,7 +21,7 @@ CABECERAS = 300     # lo que pesan, más o menos, la línea de estado y los enca
 
 class Trafico:
     def __init__(self, almacen: Almacen, ajustes: Ajustes, reloj: Callable[[], float] = time.time,
-                 guardar_cada_bytes: int = 50_000_000, guardar_cada_segundos: float = 60.0):
+                 guardar_cada_bytes: int = 50_000_000, guardar_cada_segundos: float = 600.0):
         self._almacen = almacen
         self._ajustes = ajustes
         self._reloj = reloj
