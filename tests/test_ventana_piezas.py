@@ -415,3 +415,98 @@ def test_iniciar_tambien_borra_los_enlaces_de_entrada_que_quedaron(tmp_path):
         assert [p.name for p in m.carpeta.iterdir()] == ["otra-cosa.txt"]
     finally:
         m.ventana.cerrar()
+
+
+# --- reintento del tema que suena ---
+
+def _con_subida_que_falla(m, ids_que_fallan):
+    """Cambia la subida del mundo: para esos ids lanza un `ErrorPieza`; devuelve la lista de ids que se intentaron."""
+    subir_ok = m._subir
+    intentos = []
+
+    def subir(url, encabezados, archivo, kbps, **kw):
+        intentos.append(archivo.stem)
+        if archivo.stem in ids_que_fallan:
+            raise ErrorPieza("el almacenamiento contestó 403 a la subida")
+        subir_ok(url, encabezados, archivo, kbps)
+
+    m.ventana._subir = subir
+    return intentos
+
+
+def test_si_falla_la_subida_del_tema_que_suena_la_ventana_reintenta_a_los_60_s(tmp_path):
+    a = carpeta_de("Rock", 40, duracion=1000.0)
+    m = Mundo(tmp_path, [a], ventana=3)
+    primero, segundo, tercero = m.ids_de(a, [0, 1, 2])
+    fallan = {primero}
+    intentos = _con_subida_que_falla(m, fallan)
+    m.ventana.al_oyentes(frozenset({"Rock"}))
+    espera = m.ventana.trabajar()
+    assert intentos == [primero, segundo, tercero] and len(m.subidas) == 2
+    assert espera == pytest.approx(60.0, abs=1.0)                  # no duerme hasta el corte (911 s)
+    fallan.clear()                                                 # el sitio se arregló
+    m.reloj[0] += espera
+    espera = m.ventana.trabajar()
+    assert intentos == [primero, segundo, tercero, primero]        # reintenta solo el tema que suena (los demás ya están)
+    assert [Path(n).stem for _, _, n, _ in m.subidas] == [segundo, tercero, primero]
+    assert espera == pytest.approx(next(transiciones(a, m.reloj[0]))[1] - m.reloj[0], abs=1.0)    # ahora sí, al corte
+    assert not list(m.carpeta.glob("*"))
+
+
+def test_el_reintento_del_tema_que_suena_es_de_a_lo_sumo_3_por_corte(tmp_path):
+    a = carpeta_de("Rock", 40, duracion=1000.0)
+    m = Mundo(tmp_path, [a], ventana=1)
+    primero = m.ids_de(a, [0])[0]
+    intentos = _con_subida_que_falla(m, {primero})
+    m.ventana.al_oyentes(frozenset({"Rock"}))
+    espera = m.ventana.trabajar()
+    for _ in range(3):                                             # los 3 reintentos
+        assert espera == pytest.approx(60.0, abs=1.0)
+        m.reloj[0] += espera
+        espera = m.ventana.trabajar()
+    assert intentos == [primero] * 4
+    corte = next(transiciones(a, AHORA))[1]
+    assert espera == pytest.approx(corte - m.reloj[0], abs=1.0)    # después duerme hasta el corte, sin un cuarto reintento
+
+
+def test_un_tema_que_no_se_recodifica_no_despierta_a_la_ventana(tmp_path):
+    a = carpeta_de("Rock", 40, duracion=1000.0)
+    m = Mundo(tmp_path, [a], ventana=2)
+    m.falla = {next(secuencia(a, AHORA))[0].ruta}
+    m.ventana.al_oyentes(frozenset({"Rock"}))
+    espera = m.ventana.trabajar()
+    assert espera == pytest.approx(next(transiciones(a, AHORA))[1] - AHORA, abs=1.0)
+    assert len(m.sitio.reservadas()) == 1                          # solo el segundo: el roto se deja en paz
+
+
+def test_un_fallo_de_un_tema_que_todavia_no_suena_no_despierta_a_la_ventana(tmp_path):
+    a = carpeta_de("Rock", 40, duracion=1000.0)
+    m = Mundo(tmp_path, [a], ventana=3)
+    primero, segundo, tercero = m.ids_de(a, [0, 1, 2])
+    _con_subida_que_falla(m, {segundo})
+    m.ventana.al_oyentes(frozenset({"Rock"}))
+    espera = m.ventana.trabajar()
+    assert espera == pytest.approx(next(transiciones(a, AHORA))[1] - AHORA, abs=1.0)
+
+
+def test_si_el_sitio_no_pudo_verificar_la_pieza_que_suena_reintenta_a_los_60_s(tmp_path):
+    a = carpeta_de("Rock", 40, duracion=1000.0)
+    m = Mundo(tmp_path, [a], ventana=1)
+    m.sitio.verificada = False
+    m.ventana.al_oyentes(frozenset({"Rock"}))
+    espera = m.ventana.trabajar()
+    assert espera == pytest.approx(60.0, abs=1.0)
+    m.sitio.verificada = True
+    m.reloj[0] += espera
+    espera = m.ventana.trabajar()
+    assert len(m.sitio.de_tipo("pieza_subida")) == 2
+    assert espera == pytest.approx(next(transiciones(a, m.reloj[0]))[1] - m.reloj[0], abs=1.0)
+
+
+def test_cuando_el_tema_que_suena_ya_esta_en_el_sitio_no_hay_reintento(tmp_path):
+    a = carpeta_de("Rock", 40, duracion=1000.0)
+    m = Mundo(tmp_path, [a], ventana=1)
+    m.sitio.reserva = {"estado": "ya_esta"}                        # otra reserva vigente: no es un fallo
+    m.ventana.al_oyentes(frozenset({"Rock"}))
+    espera = m.ventana.trabajar()
+    assert espera == pytest.approx(next(transiciones(a, AHORA))[1] - AHORA, abs=1.0)

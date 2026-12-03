@@ -25,6 +25,7 @@ _POR_CONSULTA = 100          # ids por `consultar_piezas`: lo máximo que acepta
 _LISTA_VALE = 900.0          # s que se da por buena una pieza ya subida antes de volver a preguntarle al sitio
 _ROTO_VALE = 1800.0          # s que un tema que no se pudo recodificar se deja en paz
 _REINTENTO = 60.0            # s que un tema que el sitio no dejó subir se deja en paz (evita girar en falso)
+_REINTENTOS = 3              # veces que se reintenta el tema que suena si su subida falló, por tema y por corte
 _SIN_SITIO = 15.0            # s hasta reintentar cuando el control con el sitio está caído
 _SIN_PIEZAS = 300.0          # s hasta reintentar cuando el sitio dice que no tiene almacenamiento
 _HOLGURA = 0.2               # s de más al esperar un corte, para despertar ya del otro lado
@@ -63,6 +64,7 @@ class VentanaPiezas:
         self._quietos: dict[str, float] = {}       # id -> hasta cuándo no se intenta
         self._pausa_hasta = 0.0                    # sin lugar o sin firmar: no se vuelve a intentar antes del próximo corte
         self._avisado: set[str] = set()
+        self._fallos: dict[tuple[str, float], int] = {}   # (id, corte) -> fallos transitorios (no los de "no recodifica")
 
     # --- ciclo de vida ---
 
@@ -137,7 +139,30 @@ class VentanaPiezas:
             return None
         if self._reloj() < self._pausa_hasta:
             return self._pausa_hasta - self._reloj() + _HOLGURA
-        return max(_HOLGURA, corte - self._reloj() + _HOLGURA)
+        espera = max(_HOLGURA, corte - self._reloj() + _HOLGURA)
+        reintento = self._espera_de_reintento(emisoras, corte)
+        return espera if reintento is None else min(espera, reintento)
+
+    def _espera_de_reintento(self, emisoras, corte: float) -> float | None:
+        """En cuántos segundos hay que volver por un tema que suena ahora (posición 0 de una emisora con oyentes), cuya
+        subida falló por algo pasajero y espera a que venza su quietud: si no, la ventana dormiría hasta el próximo corte y
+        el oyente tendría estática todo el tema. A lo sumo `_REINTENTOS` veces por tema y por corte. None si no hay."""
+        ahora = self._reloj()
+        self._fallos = {k: n for k, n in self._fallos.items() if k[1] == corte}      # lo de un corte anterior ya no vale
+        esperas = []
+        for e in emisoras:
+            for pista, _ in islice(secuencia(e, ahora), 1):
+                if pista.ruta is None or not piezas.publicable(pista.duracion):
+                    continue
+                id = piezas.id_de(self._secreto, pista.ruta)
+                vence = self._quietos.get(id, 0.0)
+                if vence > ahora and id not in self._listas and 1 <= self._fallos.get((id, corte), 0) <= _REINTENTOS:
+                    esperas.append(vence - ahora + _HOLGURA)
+        return min(esperas) if esperas else None
+
+    def _fallo(self, id: str, corte: float) -> None:
+        """Anota un fallo pasajero de la subida de `id` (el sitio no contestó, no la dejó subir o no la pudo verificar)."""
+        self._fallos[(id, corte)] = self._fallos.get((id, corte), 0) + 1
 
     def _plan(self, emisoras, ahora: float) -> list[tuple[str, Path, str]]:
         """(emisora, ruta, id) de lo que hay que tener subido, en orden de trabajo: la posición 0 de cada emisora, después
@@ -210,6 +235,7 @@ class VentanaPiezas:
                 # si el sitio no contesta justo a esta pieza (ignora la reserva), reintentar en 15 s la recodificaría
                 # para siempre y trabaría el resto de la ventana: se la deja en paz un rato
                 self._quietos[id] = self._reloj() + _REINTENTO
+                self._fallo(id, corte)
                 raise
             estado = reserva.get("estado")
             if estado == "sin_lugar" or estado == "cortado":
@@ -227,6 +253,7 @@ class VentanaPiezas:
             if estado != "subila":
                 if estado != "ya_esta":
                     _log.warning("emisora %r: el sitio contestó algo inesperado a una reserva; se saltea", nombre)
+                    self._fallo(id, corte)
                 return None
             self._avisado.clear()
             try:
@@ -234,12 +261,14 @@ class VentanaPiezas:
             except (ErrorPieza, OSError, KeyError, TypeError, ValueError) as e:
                 if not self._parar.is_set():
                     _log.warning("emisora %r: un tema no se pudo subir y se saltea (%s)", nombre, _motivo(e))
+                    self._fallo(id, corte)
                 return None
             if self._consultar({"tipo": "pieza_subida", "pieza": id}, "pieza_verificada").get("ok") is True:
                 self._listas[id] = self._reloj() + _LISTA_VALE
                 self._quietos.pop(id, None)
             else:
                 _log.warning("emisora %r: el sitio no pudo verificar una pieza subida", nombre)
+                self._fallo(id, corte)
             return None
         finally:
             destino.unlink(missing_ok=True)
