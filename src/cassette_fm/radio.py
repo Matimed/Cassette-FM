@@ -112,6 +112,8 @@ class Radio:
         # la emisora de otra cadena sintonizada (o recordada si la radio se durmió): (usuario, emisora, ajuste del reloj).
         # Solo vive acá: no se guarda en `Estado` ni sobrevive a un reinicio. Sintonizar una propia la olvida.
         self._ajena: tuple[str, Estacion, float] | None = None
+        # una emisora MP3 ajena sin su pieza porque el dueño no está (lo avisa la bajada de piezas): suena la estática
+        self._fuera_del_aire = False
         # si una emisora propia (de Spotify) está publicada: suena como compartida (los salteos son locales)
         self.publicada: Callable[[str], bool] = lambda nombre: False
         # lo conecta el servicio: (+1/-1, oir_aca) rota por las emisoras de las cadenas; sin él, siguiente/anterior
@@ -205,6 +207,26 @@ class Radio:
             if self._ajena is not None:
                 return self._ajena[0], self._ajena[1].nombre
             return (None, self._estado.estacion) if self._estado.estacion is not None else None
+
+    def ajena_sonando(self) -> tuple[str, Estacion, float] | None:
+        """(usuario, emisora, ajuste del reloj) de la emisora de otra cadena que suena ahora; None si la radio está
+        apagada o suena una propia."""
+        with self._lock:
+            return self._ajena if self.encendida else None
+
+    def pieza_lista(self) -> None:
+        """Llegó una pieza a la caché de la ajena MP3 que suena: si estaba esperándola, entra."""
+        self._reproductor.pieza_lista()
+
+    def poner_fuera_del_aire(self, valor: bool) -> None:
+        """La bajada de piezas avisa que la emisora MP3 ajena que suena está fuera del aire (su dueño no está y falta la
+        pieza del tema actual) o que volvió. Solo vale con una ajena prendida."""
+        with self._lock:
+            valor = valor and self._ajena is not None and self.encendida
+            if valor == self._fuera_del_aire:
+                return
+            self._fuera_del_aire = valor
+        self._avisar_cambio()
 
     def _es_la_ajena(self, usuario: str, nombre: str) -> bool:
         return self._ajena is not None and self._ajena[0] == usuario and self._ajena[1].nombre == nombre
@@ -370,6 +392,7 @@ class Radio:
                 "segundo": round(segundo, 1) if segundo is not None else None,
                 "iconos": self._iconos() if self._iconos is not None else {},
                 "aviso": self._aviso_vigente(),
+                "fuera_del_aire": self._fuera_del_aire and self.encendida and self._ajena is not None,
             } | ({"monitor_local": self._router.local_monitor_enabled, "oyentes": self.oyentes(),
                   "oyentes_red": self.oyentes_red()} if self._router is not None else {})
 
@@ -468,6 +491,7 @@ class Radio:
         # antes de que suene: el primer evento de la emisora nueva ya se encamina como ajena (o propia)
         self._ajena = (ajena[0], estacion, ajuste) if ajena is not None else None
         self._primera_pista = True
+        self._fuera_del_aire = False
         compartida = ajena is not None or bool(self.publicada(estacion.nombre))
         try:
             if compartida:
@@ -538,6 +562,7 @@ class Radio:
     def _apagar(self) -> None:
         self._reproductor.detener()
         self.encendida = False
+        self._fuera_del_aire = False
         self._probando_otra = False
         if self._dj is not None:
             self._dj.detener()

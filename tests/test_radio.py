@@ -197,7 +197,8 @@ def test_estado_dict():
     radio, rep, _, _ = crear(estado=Estado(estacion="A", volumen=60))
     assert radio.estado() == {"encendida": False, "estacion": "A", "pista": None,
                               "volumen": 60, "estaciones": ["A", "B", "Regueton 2000"],
-                              "segundo": None, "fuente": None, "iconos": {}, "usuario": None, "aviso": None}
+                              "segundo": None, "fuente": None, "iconos": {}, "usuario": None, "aviso": None,
+                              "fuera_del_aire": False}
     radio.encender()
     rep.pista_actual = est("A").pistas[0]
     assert radio.estado()["pista"] == "tema de A"
@@ -1720,3 +1721,53 @@ def test_rescan_avisa_el_cambio_fuera_del_lock():
     radio.escuchar_cambios(avisar)
     radio.rescan()
     assert avisos == [True]
+
+
+def _con_ajena_pieza(radio, nombre="Ajena"):
+    pistas = (Pista(Path("/c/a.opus"), 100.0, "a", fuente="pieza", id_pieza="a" * 32),)
+    radio.sintonizar_ajena("juan", Estacion(nombre, pistas, fuente="pieza", orden_fijo=True))
+
+
+def test_estado_de_la_radio_dice_fuera_del_aire():
+    radio, _, _, _ = crear()
+    radio.poner_fuera_del_aire(True)                    # apagada o con una propia: no vale
+    assert radio.estado()["fuera_del_aire"] is False
+    radio.sintonizar("A")
+    radio.poner_fuera_del_aire(True)
+    assert radio.estado()["fuera_del_aire"] is False    # emisora propia
+    avisos = []
+    radio.escuchar_cambios(lambda: avisos.append(1))
+    _con_ajena_pieza(radio)
+    assert radio.estado()["fuera_del_aire"] is False
+    n = len(avisos)
+    radio.poner_fuera_del_aire(True)
+    assert radio.estado()["fuera_del_aire"] is True and len(avisos) == n + 1
+    radio.poner_fuera_del_aire(True)                    # sin cambio no avisa
+    assert len(avisos) == n + 1
+    radio.poner_fuera_del_aire(False)
+    assert radio.estado()["fuera_del_aire"] is False
+    radio.poner_fuera_del_aire(True)
+    radio.sintonizar("B")                               # al cambiar de emisora se apaga
+    assert radio.estado()["fuera_del_aire"] is False
+    _con_ajena_pieza(radio)
+    radio.poner_fuera_del_aire(True)
+    radio.apagar()
+    assert radio.estado()["fuera_del_aire"] is False
+
+
+def test_ajena_sonando_solo_con_la_radio_prendida():
+    radio, _, _, _ = crear()
+    assert radio.ajena_sonando() is None
+    _con_ajena_pieza(radio)
+    assert radio.ajena_sonando()[0] == "juan" and radio.ajena_sonando()[1].nombre == "Ajena"
+    radio.apagar()
+    assert radio.ajena_sonando() is None
+    radio.sintonizar("A")
+    assert radio.ajena_sonando() is None
+
+
+def test_pieza_lista_le_avisa_al_reproductor():
+    radio, rep, _, _ = crear()
+    rep.pieza_lista = lambda: rep.llamadas.append(("pieza_lista",))
+    radio.pieza_lista()
+    assert rep.llamadas[-1] == ("pieza_lista",)

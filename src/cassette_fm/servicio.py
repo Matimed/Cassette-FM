@@ -8,6 +8,7 @@ from cassette_fm.ajenas import Ajenas, IconosAjenos
 from cassette_fm.api import crear_servidor
 from cassette_fm.audio_router import AudioRouter, AudioRouterError
 from cassette_fm.avisos import Notificador
+from cassette_fm.bajada_piezas import BajadaPiezas
 from cassette_fm.cliente_dj import ClienteDJ
 from cassette_fm.config import Config, ConfigDJ, Rutas, cargar_estado, guardar_estado
 from cassette_fm.emisoras import Catalogo
@@ -163,10 +164,18 @@ def iniciar_sitio(config: Config, rutas: Rutas, radio, router, difusores, dj_de:
         secreto = None
     puente = crear_puente(radio, difusores, local.sitio, lambda: token, local.publica, dj_de, usuario=local.usuario,
                           secreto=secreto)
+    # las piezas de las emisoras MP3 de otras cadenas, a una caché local; la radio toca cada una cuando llega
+    carpeta_piezas = rutas.cache.parent / "piezas"
+    bajada = BajadaPiezas(lambda mensaje, respuesta, timeout=10.0: puente.consultar(mensaje, respuesta, timeout),
+                          carpeta_piezas, config.cache_piezas_mb * 1024 * 1024, lambda: radio.pieza_lista(),
+                          lambda fuera: radio.poner_fuera_del_aire(fuera))
     # las emisoras de otras cadenas: antes de iniciar, para no perderse nada de lo que el sitio mande al conectar
     ajenas = Ajenas(radio, puente.pedir_emisora, lambda: puente.info()["usuario"], lambda: puente.desfase_reloj,
-                    bajar_icono=lambda usuario, nombre, version: puente.bajar_icono(usuario, nombre, version))
+                    bajar_icono=lambda usuario, nombre, version: puente.bajar_icono(usuario, nombre, version),
+                    carpeta_piezas=carpeta_piezas, bajada=bajada)
     puente.al_mensaje = ajenas.al_mensaje
+    puente.al_piezas = bajada.al_empuje
+    bajada.iniciar()
     puente.ajenas = ajenas
     radio.publicada = puente.publica_emisora
     radio.rotar_ajena = ajenas.rotar
@@ -191,6 +200,7 @@ def iniciar_sitio(config: Config, rutas: Rutas, radio, router, difusores, dj_de:
     def cerrar() -> None:
         if ventana is not None:
             ventana.cerrar()               # antes que el puente: sus consultas van por él
+        bajada.cerrar()
         puente.cerrar()
 
     return cerrar, info, ajenas

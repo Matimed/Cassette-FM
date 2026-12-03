@@ -60,12 +60,42 @@ def _pista(d: dict) -> Pista:
                  uri=d["uri"])
 
 
-def estacion_de(nombre: str, catalogo: dict, agenda: dict | None) -> Estacion:
-    """La emisora que el sitio describe: una pista de Spotify por tema (en orden), con el corrimiento y los pedidos de
-    la agenda (si hay). `ValueError` si no hay temas o lo que llegó no tiene la forma esperada."""
+_ID_PIEZA = re.compile(r"[0-9a-f]{32}")
+
+
+def _pista_mp3(d: dict, carpeta: Path, usuario: str) -> Pista:
+    """Un tema de una emisora MP3 ajena: la pieza vive en la caché local, en un archivo cuyo nombre sale de un hash del
+    usuario y del id (que es de 32 hexadecimales: nada de lo que manda el sitio forma parte de una ruta)."""
+    if not isinstance(d, dict) or not isinstance(d.get("id"), str) or not _ID_PIEZA.fullmatch(d["id"]):
+        raise ValueError("tema sin un id válido")
+    duracion = _numero(d.get("duracion"))
+    if duracion <= 0:
+        raise ValueError("tema sin duración")
+    titulo = d.get("titulo")
+    texto = lambda campo: d.get(campo) if isinstance(d.get(campo), str) else None
+    dueno = hashlib.sha256(usuario.encode("utf-8")).hexdigest()[:16]
+    return Pista(ruta=carpeta / f"{dueno}-{d['id']}.opus", duracion=duracion,
+                 titulo=titulo if isinstance(titulo, str) else "", fuente="pieza", artista=texto("artista"),
+                 cancion=texto("cancion"), album=texto("album"), isrc=texto("isrc"), id_pieza=d["id"])
+
+
+def estacion_de(nombre: str, catalogo: dict, agenda: dict | None, carpeta_piezas: Path | None = None,
+                usuario: str = "") -> Estacion:
+    """La emisora que el sitio describe: una pista por tema (en orden), con el corrimiento y los pedidos de la agenda (si
+    hay). Una de Spotify trae una URI por tema; una MP3 (`"tipo": "mp3"`) un id, y sus pistas apuntan a archivos de
+    `carpeta_piezas` (con la agenda en el orden del dueño: `orden_fijo`). `ValueError` si no hay temas o lo que llegó no
+    tiene la forma esperada."""
     temas = catalogo.get("temas") if isinstance(catalogo, dict) else None
     if not isinstance(temas, list) or not temas:
         raise ValueError("la emisora no tiene temas")
+    if catalogo.get("tipo") == "mp3":
+        if carpeta_piezas is None:
+            raise ValueError("no hay dónde guardar las piezas")
+        if agenda is not None and not isinstance(agenda, dict):
+            raise ValueError("agenda inválida")
+        corrimiento = _numero((agenda or {}).get("corrimiento", 0.0))
+        return Estacion(nombre, tuple(_pista_mp3(t, Path(carpeta_piezas), usuario) for t in temas), fuente="pieza",
+                        corrimiento=corrimiento, orden_fijo=True)
     pistas = tuple(_pista(t) for t in temas)
     corrimiento, pedidos = 0.0, []
     if agenda is not None and not isinstance(agenda, dict):
@@ -86,8 +116,13 @@ class Ajenas:
 
     def __init__(self, radio, pedir: Callable[[str, str], dict], propio: Callable[[], str | None],
                  desfase: Callable[[], float | None],
-                 bajar_icono: Callable[[str, str, str], tuple[str, bytes] | None] | None = None):
+                 bajar_icono: Callable[[str, str, str], tuple[str, bytes] | None] | None = None,
+                 carpeta_piezas: Path | None = None, bajada=None):
         self._radio = radio
+        self._carpeta_piezas = carpeta_piezas
+        self._bajada = bajada          # `BajadaPiezas`: baja las piezas de la emisora MP3 ajena que suena
+        if bajada is not None:
+            radio.escuchar_cambios(self._seguir_bajada)
         self._bajar_icono = bajar_icono
         self._pedir = pedir
         self._propio = propio
@@ -158,12 +193,24 @@ class Ajenas:
             if catalogo is None:
                 return
         try:
-            estacion = estacion_de(nombre, catalogo, mensaje.get("agenda"))
+            estacion = estacion_de(nombre, catalogo, mensaje.get("agenda"), self._carpeta_piezas, usuario)
         except (ValueError, KeyError, TypeError) as e:
             _log.warning("el sitio mandó una emisora de %s que no se entiende (%s); se ignora", usuario, e)
             return
         self._guardar_catalogo(usuario, nombre, catalogo)
         self._radio.actualizar_ajena(usuario, estacion)
+        self._seguir_bajada()
+
+    def _seguir_bajada(self) -> None:
+        """La bajada de piezas sigue a la emisora MP3 ajena que suena y se detiene con cualquier otra cosa (otra emisora,
+        una propia, la radio apagada). Es idempotente: la radio lo avisa en cada cambio."""
+        if self._bajada is None:
+            return
+        ajena = self._radio.ajena_sonando()
+        if ajena is None or ajena[1].fuente != "pieza":
+            self._bajada.dejar()
+        else:
+            self._bajada.seguir(ajena[0], ajena[1], ajena[2])
 
     # --- sintonizar ---
 
@@ -184,12 +231,14 @@ class Ajenas:
             self._radio.sintonizar_ajena(usuario, estacion, ajuste_reloj=ajuste, oir_aca=oir_aca)
         except SpotifyNoConfigurado:
             raise SinSpotify() from None
+        self._seguir_bajada()
 
     def _de_la_respuesta(self, usuario: str, nombre: str, respuesta: dict) -> tuple[Estacion, float]:
         """La emisora y el ajuste del reloj (para sonar según la hora del dueño: el desfase de esta PC menos el suyo) de
         una respuesta `emisora` con `ok`."""
         try:
-            estacion = estacion_de(nombre, respuesta.get("catalogo"), respuesta.get("agenda"))
+            estacion = estacion_de(nombre, respuesta.get("catalogo"), respuesta.get("agenda"), self._carpeta_piezas,
+                                   usuario)
             dueno = respuesta.get("desfase_dueno")
             ajuste = _numero(self._desfase() or 0.0) - (_numero(dueno) if dueno is not None else 0.0)
         except (ValueError, KeyError, TypeError) as e:
@@ -223,6 +272,7 @@ class Ajenas:
             return
         self._guardar_catalogo(usuario, nombre, respuesta["catalogo"])
         self._radio.actualizar_ajena(usuario, estacion, ajuste_reloj=ajuste)
+        self._seguir_bajada()
 
     def rotar(self, paso: int, oir_aca: bool) -> None:
         """La emisora siguiente (paso +1) o anterior (-1) de la cadena de la ajena sintonizada, dando la vuelta."""

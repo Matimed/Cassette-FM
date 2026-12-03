@@ -643,6 +643,8 @@ class RadioDeLan:
     def estaciones(self): return []
     def escuchar_cambios(self, funcion): pass
     def publicada(self, nombre): return False
+    def pieza_lista(self): self.piezas_listas = getattr(self, "piezas_listas", 0) + 1
+    def poner_fuera_del_aire(self, valor): self.fuera = valor
 
 
 def _rutas_lan(tmp_path):
@@ -1276,3 +1278,32 @@ def test_si_iniciar_sitio_falla_el_servicio_local_sigue_andando(tmp_path, dir_co
     finally:
         parar.set()
         hilo.join(3)
+
+
+def _hilos_de_la_bajada():
+    return [h for h in threading.enumerate() if h.name == "piezas-bajada" and h.is_alive()]
+
+
+def test_iniciar_sitio_arranca_la_bajada_de_piezas_y_la_cierra(tmp_path):
+    from cassette_fm.bajada_piezas import BajadaPiezas
+    PuenteFalso.creados.clear()
+    PuenteFalso.consultas.clear()
+    rutas = _rutas_lan(tmp_path)
+    _con_cuenta(rutas)
+    radio = RadioDeLan()
+    cerrar, _, ajenas = servicio.iniciar_sitio(Config(bus_audio=True, cache_piezas_mb=77), rutas, radio, object(),
+                                               object(), _dj_de, crear_puente=PuenteFalso)
+    try:
+        p = PuenteFalso.creados[0]
+        bajada = p.al_piezas.__self__
+        assert isinstance(bajada, BajadaPiezas) and p.al_piezas == bajada.al_empuje and ajenas._bajada is bajada
+        assert (bajada._carpeta, bajada._tope) == (tmp_path / "piezas", 77 * 1024 * 1024)
+        assert len(_hilos_de_la_bajada()) == 1
+        bajada._al_lista()
+        bajada._al_fuera_del_aire(True)
+        assert radio.piezas_listas == 1 and radio.fuera is True
+        bajada._consultar({"tipo": "pedir_piezas", "ids": []}, "piezas")                  # va al puente
+        assert PuenteFalso.consultas[0][:2] == ({"tipo": "pedir_piezas", "ids": []}, "piezas")
+    finally:
+        cerrar()
+    assert _hilos_de_la_bajada() == []

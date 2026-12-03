@@ -456,3 +456,119 @@ def test_resincronizar_sin_ajena_no_pide_nada():
         ajenas, radio, sitio = armar(radio=RadioFalsa(sintonia=sintonia))
         ajenas.resincronizar()
         assert sitio.pedidos == [] and radio.llamadas == []
+
+
+# --- emisoras MP3 (piezas) ---
+
+ID_1, ID_2, ID_3 = "a" * 32, "b" * 32, "c" * 32
+
+
+def tema_mp3(id=ID_1, duracion=200.0, titulo="Uno"):
+    return {"id": id, "duracion": duracion, "titulo": titulo, "artista": "Ana", "cancion": "Uno", "album": "Disco",
+            "isrc": None}
+
+
+CATALOGO_MP3 = {"tipo": "mp3", "dj": {"voz": "x", "idioma": "es"},
+                "temas": [tema_mp3(ID_1), tema_mp3(ID_2, 100.0, "Dos"), tema_mp3(ID_3, 50.0, "Tres")]}
+
+
+def test_estacion_de_mp3_arma_piezas_con_orden_fijo(tmp_path):
+    e = estacion_de("Rock", CATALOGO_MP3, {"corrimiento": 5.0}, tmp_path, "juan")
+    assert e.fuente == "pieza" and e.orden_fijo and e.corrimiento == 5.0 and e.pedidos == ()
+    assert [p.id_pieza for p in e.pistas] == [ID_1, ID_2, ID_3]          # en el orden del catálogo
+    assert [p.clave for p in e.pistas] == [ID_1, ID_2, ID_3]
+    p = e.pistas[0]
+    assert p.fuente == "pieza" and p.duracion == 200.0 and p.titulo == "Uno" and p.artista == "Ana"
+    assert p.ruta.parent == tmp_path and p.ruta.name.endswith(f"-{ID_1}.opus") and p.ruta.suffix == ".opus"
+    # un usuario distinto no comparte archivo con otro (los ids son por cuenta)
+    otra = estacion_de("Rock", CATALOGO_MP3, None, tmp_path, "pepe")
+    assert otra.pistas[0].ruta != p.ruta
+    # el nombre no deja salir de la carpeta aunque el usuario tenga barras
+    rara = estacion_de("Rock", CATALOGO_MP3, None, tmp_path, "../x/y")
+    assert rara.pistas[0].ruta.parent == tmp_path
+
+
+@pytest.mark.parametrize("malo", [{"id": "../../etc/passwd"}, {"id": "A" * 32}, {"id": "a" * 31}, {"id": 7}, {}])
+def test_estacion_de_mp3_rechaza_ids_mal_formados(tmp_path, malo):
+    catalogo = {**CATALOGO_MP3, "temas": [{**tema_mp3(), **malo}] if malo else [{k: v for k, v in tema_mp3().items() if k != "id"}]}
+    with pytest.raises(ValueError):
+        estacion_de("Rock", catalogo, None, tmp_path, "juan")
+
+
+def test_estacion_de_mp3_sin_carpeta_no_se_puede():
+    with pytest.raises(ValueError):
+        estacion_de("Rock", CATALOGO_MP3, None)
+
+
+def test_sintonizar_mp3_sin_spotify_anda(tmp_path):
+    sitio = Sitio(respuesta(catalogo=CATALOGO_MP3, agenda={"corrimiento": 0.0}, desfase_dueno=2.0))
+    ajenas = Ajenas(RadioFalsa(), sitio, lambda: "ana", lambda: 5.0, carpeta_piezas=tmp_path)
+    ajenas.sintonizar("juan", "Rock")
+    llamada = ajenas._radio.llamadas[0]
+    assert llamada[0] == "sintonizar_ajena" and llamada[2].fuente == "pieza" and llamada[3] == 3.0
+
+
+class RadioConCambios(RadioFalsa):
+    """La radio falsa que avisa los cambios y dice si suena una ajena."""
+
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self.interesados = []
+        self.suena = None                       # (usuario, estacion, ajuste) o None
+
+    def escuchar_cambios(self, funcion):
+        self.interesados.append(funcion)
+
+    def ajena_sonando(self):
+        return self.suena
+
+    def sintonizar_ajena(self, usuario, estacion, ajuste_reloj=0.0, oir_aca=True):
+        super().sintonizar_ajena(usuario, estacion, ajuste_reloj, oir_aca)
+        self.suena = (usuario, estacion, ajuste_reloj)
+        for f in self.interesados:
+            f()
+
+    def actualizar_ajena(self, usuario, estacion, ajuste_reloj=None):
+        super().actualizar_ajena(usuario, estacion, ajuste_reloj)
+        self.suena = (usuario, estacion, self.suena[2] if ajuste_reloj is None else ajuste_reloj)
+
+
+class BajadaFalsa:
+    def __init__(self):
+        self.llamadas = []
+
+    def seguir(self, usuario, estacion, ajuste):
+        self.llamadas.append(("seguir", usuario, estacion.nombre, ajuste))
+
+    def dejar(self):
+        self.llamadas.append(("dejar",))
+
+
+def test_la_bajada_sigue_la_ajena_mp3_y_la_deja_al_cambiar_de_emisora(tmp_path):
+    radio, bajada = RadioConCambios(), BajadaFalsa()
+    sitio = Sitio(respuesta(catalogo=CATALOGO_MP3, agenda=None, desfase_dueno=None))
+    ajenas = Ajenas(radio, sitio, lambda: "ana", lambda: 4.0, carpeta_piezas=tmp_path, bajada=bajada)
+    ajenas.sintonizar("juan", "Rock")
+    assert bajada.llamadas[-1] == ("seguir", "juan", "Rock", 4.0)
+    radio.suena = None                                   # se apagó o cambió a una propia
+    for f in radio.interesados:
+        f()
+    assert bajada.llamadas[-1] == ("dejar",)
+
+
+def test_la_bajada_no_sigue_una_ajena_de_spotify(tmp_path):
+    radio, bajada = RadioConCambios(), BajadaFalsa()
+    ajenas = Ajenas(radio, Sitio(respuesta()), lambda: "ana", lambda: 0.0, carpeta_piezas=tmp_path, bajada=bajada)
+    ajenas.sintonizar("juan", "Rock")
+    assert ("seguir", "juan", "Rock", 0.0) not in bajada.llamadas and bajada.llamadas[-1] == ("dejar",)
+
+
+def test_el_empuje_de_una_agenda_mp3_actualiza_la_bajada(tmp_path):
+    radio, bajada = RadioConCambios(), BajadaFalsa()
+    sitio = Sitio(respuesta(catalogo=CATALOGO_MP3, agenda=None))
+    ajenas = Ajenas(radio, sitio, lambda: "ana", lambda: 4.0, carpeta_piezas=tmp_path, bajada=bajada)
+    ajenas.sintonizar("juan", "Rock")
+    bajada.llamadas.clear()
+    ajenas.al_mensaje({"tipo": "agenda_ajena", "usuario": "juan", "emisora": "Rock", "agenda": {"corrimiento": 9.0}})
+    assert radio.llamadas[-1][0] == "actualizar_ajena" and radio.llamadas[-1][2].corrimiento == 9.0
+    assert bajada.llamadas == [("seguir", "juan", "Rock", 4.0)]
