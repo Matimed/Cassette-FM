@@ -47,6 +47,7 @@ class Sitio:
                         "encabezados": {"Content-Length": "0", "Content-Type": "audio/ogg"}}
         self.verificada = True
         self.fallar_con = None
+        self.sin_respuesta_a = set()         # ids de piezas cuya reserva el sitio ignora (el puente da SinSitio al rato)
         self.hilos = set()
 
     def __call__(self, mensaje, respuesta, timeout=10.0):
@@ -58,6 +59,9 @@ class Sitio:
             return {"tipo": "piezas_estado", "estados": {i: "lista" if i in self.en_sitio else "falta"
                                                          for i in mensaje["ids"]}}
         if mensaje["tipo"] == "reservar_pieza":
+            if mensaje["pieza"] in self.sin_respuesta_a:
+                from cassette_fm.ajenas import SinSitio
+                raise SinSitio()
             return {"tipo": "reserva", **self.reserva}
         return {"tipo": "pieza_verificada", "ok": self.verificada}
 
@@ -349,5 +353,65 @@ def test_iniciar_vacia_la_carpeta_y_se_conecta_a_los_cambios_de_la_radio(tmp_pat
     m.ventana.iniciar()
     try:
         assert not list(m.carpeta.glob("*")) and len(m.radio.interesados) == 1
+    finally:
+        m.ventana.cerrar()
+
+
+# --- revisión grupo D ---
+
+def test_con_oyentes_en_una_emisora_que_todavia_no_se_publico_vuelve_a_mirar_en_un_rato(tmp_path):
+    a = carpeta_de("Rock", 4)
+    m = Mundo(tmp_path, [a, carpeta_de("Oculta", 4, publicar=False)], publicadas=set(), ventana=2)
+    m.ventana.al_oyentes(frozenset({"Rock"}))
+    espera = m.ventana.trabajar()                       # el aviso del sitio llegó antes que la cadena
+    assert espera is not None and 1 <= espera <= 60 and not m.sitio.mensajes
+    m.radio._publicadas.add("Rock")                     # la cadena se publicó: nadie despierta a la radio
+    m.reloj[0] += espera
+    m.ventana.trabajar()
+    assert len(m.subidas) == 2
+    # lo que no es una emisora publicable de carpeta no hace girar al hilo
+    m.ventana.al_oyentes(frozenset({"Oculta", "Otra"}))
+    assert m.ventana.trabajar() is None
+
+
+def test_si_el_sitio_no_contesta_la_reserva_de_un_tema_no_se_lo_recodifica_en_cada_vuelta(tmp_path):
+    a = carpeta_de("Rock", 40, duracion=1000.0)         # sin cortes en los segundos que se esperan
+    m = Mundo(tmp_path, [a], ventana=3)
+    primero, segundo, tercero = m.ids_de(a, [0, 1, 2])
+    m.sitio.sin_respuesta_a = {primero}
+    m.ventana.al_oyentes(frozenset({"Rock"}))
+    espera = m.ventana.trabajar()
+    assert 1 <= espera <= 60 and m.sitio.reservadas() == [primero]
+    m.reloj[0] += espera                                # vuelve a los 15 s: el primero sigue quieto, no traba a los otros
+    m.ventana.trabajar()
+    assert m.sitio.reservadas() == [primero, segundo, tercero] and len(m.recodificadas) == 3
+    assert not list(m.carpeta.glob("*"))
+
+
+def test_recodificar_se_corta_si_cierran_y_no_se_avisa_de_un_tema_roto(tmp_path, caplog):
+    a = carpeta_de("Rock", 4)
+    m = Mundo(tmp_path, [a], ventana=2)
+    vistos = []
+
+    def recodificar(origen, destino, parar=None):
+        vistos.append(parar)
+        m.ventana._parar.set()                          # cierran a mitad de la recodificación
+        raise ErrorPieza("la ventana se está cerrando")
+
+    m.ventana._recodificar = recodificar
+    m.ventana.al_oyentes(frozenset({"Rock"}))
+    with caplog.at_level("DEBUG", logger="cassette_fm"):
+        m.ventana.trabajar()
+    assert vistos == [m.ventana._parar] and not caplog.records and not m.ventana._quietos
+
+
+def test_iniciar_tambien_borra_los_enlaces_de_entrada_que_quedaron(tmp_path):
+    m = Mundo(tmp_path, [carpeta_de("Rock", 4)])
+    m.carpeta.mkdir()
+    (m.carpeta / "viejo.opus.src").symlink_to(tmp_path / "no-existe.mp3")
+    (m.carpeta / "otra-cosa.txt").write_bytes(b"x")
+    m.ventana.iniciar()
+    try:
+        assert [p.name for p in m.carpeta.iterdir()] == ["otra-cosa.txt"]
     finally:
         m.ventana.cerrar()

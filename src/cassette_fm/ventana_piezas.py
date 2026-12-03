@@ -69,7 +69,7 @@ class VentanaPiezas:
     def iniciar(self) -> None:
         self._carpeta.mkdir(parents=True, exist_ok=True)
         for resto in self._carpeta.iterdir():
-            if resto.is_file() and (resto.suffix == ".opus" or resto.name.endswith(".opus.tmp")):
+            if (resto.is_file() or resto.is_symlink()) and resto.name.endswith((".opus", ".opus.tmp", ".opus.src")):
                 resto.unlink(missing_ok=True)
         self._radio.escuchar_cambios(self._despertar.set)     # un rescan o un cambio de tema: se revisa la ventana
         self._hilo = threading.Thread(target=self._bucle, daemon=True, name="piezas-ventana")
@@ -117,11 +117,13 @@ class VentanaPiezas:
         ahora = self._reloj()
         with self._lock:
             oyentes, self._cambio = self._oyentes, False
-        emisoras = [e for e in self._radio.estaciones()
-                    if e.nombre in oyentes and e.fuente == "carpeta" and e.publicar and e.pistas
-                    and self._radio.publicada(e.nombre)]
+        candidatas = [e for e in self._radio.estaciones()
+                      if e.nombre in oyentes and e.fuente == "carpeta" and e.publicar and e.pistas]
+        emisoras = [e for e in candidatas if self._radio.publicada(e.nombre)]
         if not emisoras:
-            return None
+            # con oyentes pero todavía sin publicar (el aviso del sitio puede llegar antes que la cadena de esta PC, y
+            # publicarla no despierta a la radio): se vuelve a mirar en un rato, en vez de esperar un cambio que no viene
+            return _SIN_SITIO if candidatas else None
         corte = min(inicio for e in emisoras for _, inicio in islice(transiciones(e, ahora), 1))
         if ahora < self._pausa_hasta:
             return self._pausa_hasta - ahora + _HOLGURA
@@ -193,14 +195,22 @@ class VentanaPiezas:
         try:
             try:
                 self._carpeta.mkdir(parents=True, exist_ok=True)
-                tamano = self._recodificar(ruta, destino)
+                tamano = self._recodificar(ruta, destino, parar=self._parar)
             except (ErrorPieza, OSError) as e:
+                if self._parar.is_set():
+                    return None
                 _log.warning("emisora %r: un tema no se pudo recodificar y se saltea (%s)", nombre, _motivo(e))
                 self._quietos[id] = self._reloj() + _ROTO_VALE
                 return None
             if self._parar.is_set():
                 return None
-            reserva = self._consultar({"tipo": "reservar_pieza", "pieza": id, "tamano": tamano}, "reserva")
+            try:
+                reserva = self._consultar({"tipo": "reservar_pieza", "pieza": id, "tamano": tamano}, "reserva")
+            except SinSitio:
+                # si el sitio no contesta justo a esta pieza (ignora la reserva), reintentar en 15 s la recodificaría
+                # para siempre y trabaría el resto de la ventana: se la deja en paz un rato
+                self._quietos[id] = self._reloj() + _REINTENTO
+                raise
             estado = reserva.get("estado")
             if estado == "sin_lugar" or estado == "cortado":
                 self._pausa_hasta = corte
