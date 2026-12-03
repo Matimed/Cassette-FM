@@ -353,6 +353,7 @@ class Radio:
                 self._reproductor.actualizar(self._estaciones[actual])   # sus pistas nuevas (Spotify)
         if self._planificador is not None:   # fuera del lock: no tiene por qué frenar a la radio
             self._planificador.al_rescan(nuevas)
+        self._avisar_cambio()    # una agenda que cambió (y la ventana de piezas del dueño) no esperan al próximo corte
 
     def estado(self) -> dict:
         with self._lock:

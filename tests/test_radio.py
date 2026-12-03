@@ -1704,3 +1704,19 @@ def test_dejar_un_aviso_dispara_el_aviso_de_cambio():
     radio.encender()
     rep.al_fallar(est("A"), "no suena")
     assert vistos[-1] is not None and vistos[-1]["texto"] == "no suena"
+
+
+def test_rescan_avisa_el_cambio_fuera_del_lock():
+    radio, _, _, _ = crear()
+    avisos = []
+
+    def avisar():
+        # desde otro hilo: si el rescan todavía tuviera el lock de la radio, esto no terminaría
+        hilo = threading.Thread(target=radio.estado)
+        hilo.start()
+        hilo.join(2)
+        avisos.append(not hilo.is_alive())
+
+    radio.escuchar_cambios(avisar)
+    radio.rescan()
+    assert avisos == [True]
