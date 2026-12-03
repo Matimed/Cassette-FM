@@ -16,6 +16,7 @@ from pathlib import Path
 
 import cassette_fm
 from cassette_fm import __version__, applet, atajos, config
+from cassette_fm.dial_logos import FUERA_DEL_AIRE
 
 # `on` es "escuchar acá" y `mute` "dejar de escuchar acá": la radio se duerme sola sin oyentes; el apagado de verdad es `stop`
 ACCIONES = {"next": "siguiente", "prev": "anterior", "on": "encender",
@@ -36,7 +37,10 @@ def _linea_estado(estado: dict) -> str:
     vol = f"(vol {estado['volumen']})"
     if not estado["encendida"]:
         return f"⏹ {'dormida' if 'oyentes' in estado else 'apagada'} {vol}"       # sin bus no se cuentan oyentes
-    pista = f" — {estado['pista']}" if estado.get("pista") else ""
+    if estado.get("fuera_del_aire"):
+        pista = f" — {FUERA_DEL_AIRE}"           # una emisora ajena sin piezas: en lugar de la pista
+    else:
+        pista = f" — {estado['pista']}" if estado.get("pista") else ""
     fuente = " · Spotify" if estado.get("fuente") == "spotify" else ""
     oyentes = ""
     if "oyentes" in estado:

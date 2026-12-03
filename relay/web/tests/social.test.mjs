@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   cadenaDeRuta, filasAhora, rotuloCadena, emisorasDelDial, esLaQueSuena, puedeSintonizar,
-  textoOyentes, textoTrafico, textoPiezas, avisoNuevo, conPc,
+  textoOyentes, textoTrafico, textoPiezas, textoPista, avisoNuevo, conPc,
 } from "../social.js";
 
 const CADENAS = {
@@ -150,6 +150,15 @@ test("test_texto_piezas_cortadas", () => {
 test("test_texto_piezas_sin_topes_no_muestra_nada", () => {
   const sin = PIEZAS({}, { limites: { mes: { clase_a: null, clase_b: null, salida: null }, dia: { clase_b: null, clase_c: null, salida: null } } });
   assert.deepEqual(textoPiezas(sin), { texto: "", nivel: "ok" });
+});
+
+test("test_texto_pista_fuera_del_aire", () => {
+  assert.equal(textoPista({ pista: "Artista - Tema", fuera_del_aire: true }), "fuera del aire");
+  assert.equal(textoPista({ pista: null, fuera_del_aire: true }), "fuera del aire");
+  assert.equal(textoPista({ pista: "Artista - Tema", fuera_del_aire: false }), "Artista - Tema");
+  assert.equal(textoPista({ pista: "Artista - Tema" }), "Artista - Tema");
+  assert.equal(textoPista({ pista: null }), "");
+  assert.equal(textoPista(null), "");
 });
 
 test("test_aviso_nuevo_solo_una_vez", () => {

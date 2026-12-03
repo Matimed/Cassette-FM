@@ -1163,7 +1163,9 @@ class Dial {
     _refrescarTextos() {
         this._cadena.visible = this._cadenas.length > 1;
         if (this._cadena.visible) this._cadena.text = AppletDir.logic.rotuloCadena(this._cadenas[this._i], this._i);
-        this._nombre.text = this._actual || "";
+        const cadena = this._cadenas[this._i];
+        this._nombre.text = AppletDir.logic.nombreDelDial(this._actual, this._estado, this._cadenas[0].usuario,
+                                                           cadena ? cadena.usuario : "");     // "· fuera del aire" si no tiene audio
         this._ayuda.text = this._muteada && this._volumen > 0 ? "Muteada" : AppletDir.logic.barraVolumen(this._volumen);
         this._centrar();
     }

@@ -207,8 +207,13 @@ def test_estado_sin_volumen_ni_rutas(relay, armar, tmp_path):
 def test_mensaje_estado_tiene_los_campos_del_status_de_la_lan_con_oyentes():
     m = mensaje_estado(RadioFalsa().estado() | {"oyentes": 2, "oyentes_red": 1}, 7)
     assert set(m) == {"tipo", "seq", "encendida", "estacion", "pista", "estaciones", "fuente", "segundo", "oyentes",
-                      "iconos", "sintonia", "desfase_reloj", "aviso"}
+                      "iconos", "sintonia", "desfase_reloj", "aviso", "fuera_del_aire"}
     assert m["seq"] == 7 and m["oyentes"] == 2
+
+
+def test_mensaje_estado_lleva_fuera_del_aire():
+    assert mensaje_estado(RadioFalsa().estado() | {"fuera_del_aire": True}, 1)["fuera_del_aire"] is True
+    assert mensaje_estado(RadioFalsa().estado(), 1)["fuera_del_aire"] is None      # una radio sin el campo
 
 
 def test_mensaje_estado_lleva_el_aviso():

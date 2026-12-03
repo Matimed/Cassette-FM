@@ -339,6 +339,22 @@ def test_estado_radio_sin_sintonia_no_tiene_usuario(relay):
     ws.close()
 
 
+def test_estado_radio_deja_pasar_fuera_del_aire_solo_si_es_verdadero(relay):
+    token = registrar(relay, "ana")
+    sesion = entrar(relay, token)
+
+    def radio():
+        return _json(relay.pedir("GET", "/api/estado", headers=sesion))["receptor"]["radio"]
+
+    ws = pc_en_linea(relay, token, estacion="Rock", fuera_del_aire=True, sintonia=_sintonia("juan", "Rock"))
+    assert radio()["fuera_del_aire"] is True
+    ws.send(json.dumps(estado(seq=2, estacion="Jazz", fuera_del_aire=False)))
+    assert esperar(lambda: radio()["estacion"] == "Jazz") and radio()["fuera_del_aire"] is False
+    ws.send(json.dumps(estado(seq=3, estacion="Pop", fuera_del_aire="sí")))        # lo que no es un booleano no sale a la web
+    assert esperar(lambda: radio()["estacion"] == "Pop") and radio()["fuera_del_aire"] is False
+    ws.close()
+
+
 def test_estado_con_receptor_y_lo_ultimo_al_irse(relay):
     token = registrar(relay, "ana", "escritorio")
     sesion = entrar(relay, token)

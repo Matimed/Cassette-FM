@@ -1331,6 +1331,14 @@ def test_los_otros_comandos_con_el_servicio_caido_no_lo_levantan(monkeypatch, ca
     assert main(["next", "--puerto", "1"]) == 1 and arranques == []
 
 
+def test_status_fuera_del_aire_reemplaza_la_pista():
+    from cassette_fm.cli import _linea_estado
+    sonando = {"encendida": True, "estacion": "A", "pista": "Artista - Tema", "volumen": 70, "fuente": "carpeta"}
+    assert _linea_estado(sonando | {"fuera_del_aire": True}) == "▶ A — fuera del aire (vol 70)"
+    assert _linea_estado(sonando | {"fuera_del_aire": False}) == "▶ A — Artista - Tema (vol 70)"
+    assert "fuera del aire" not in _linea_estado({"encendida": False, "volumen": 70, "fuera_del_aire": True})
+
+
 def test_status_con_oyentes_y_dormida():
     from cassette_fm.cli import _linea_estado
     assert _linea_estado({"encendida": False, "volumen": 70, "oyentes": 0}) == "⏹ dormida (vol 70)"

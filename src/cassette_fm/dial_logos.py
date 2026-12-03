@@ -8,6 +8,10 @@ from __future__ import annotations
 
 from typing import Callable
 
+# Lo que se ve en lugar de la pista cuando la emisora es de otra cadena y no tiene audio: el mismo texto en el applet
+# (logic.js), la terminal, este dial y la web.
+FUERA_DEL_AIRE = "fuera del aire"
+
 # --- las medidas y los tiempos de applet.js ---
 
 GRANDE = 160            # el logo de la emisora actual
@@ -257,7 +261,17 @@ class Dial:
             return None, self.aviso, " "
         cadena = rotulo_cadena(self.cadenas[self.i], self.i) if len(self.cadenas) > 1 else None
         ayuda = "Muteada" if self._muteada and self.volumen > 0 else barra_volumen(self.volumen)
-        return cadena, self.actual or "", ayuda
+        return cadena, self._nombre_actual(), ayuda
+
+    def _nombre_actual(self) -> str:
+        """La emisora centrada; si es la que suena y está fuera del aire, lo dice al lado."""
+        if not self.actual:
+            return ""
+        if (self.estado and self.estado.get("fuera_del_aire") and self.cadenas
+                and es_la_que_suena(self.estado, self.cadenas[0].get("usuario"), self.cadenas[self.i].get("usuario"),
+                                    self.actual)):
+            return f"{self.actual} · {FUERA_DEL_AIRE}"
+        return self.actual
 
     def fila(self, i: int | None = None) -> list[tuple[str, int]]:
         """Los logos que se ven de la cadena `i` (la actual si no se dice), con su desplazamiento."""

@@ -260,7 +260,7 @@
 <div id="aviso" role="status"></div>
 
 <script type="module">
-import { cadenaDeRuta, filasAhora, rotuloCadena, emisorasDelDial, esLaQueSuena, puedeSintonizar, textoOyentes, textoTrafico, textoPiezas, avisoNuevo, conPc } from "/web/social.js";
+import { cadenaDeRuta, filasAhora, rotuloCadena, emisorasDelDial, esLaQueSuena, puedeSintonizar, textoOyentes, textoTrafico, textoPiezas, textoPista, avisoNuevo, conPc } from "/web/social.js";
 
 const $ = (id) => document.getElementById(id);
 const audio = $("audio"), fila = $("fila");
@@ -531,16 +531,16 @@ function pintarTextos() {
   else if (estado && !enLinea) tema = "Tu PC está apagada o desconectada" + (radio && !nombre ? " (lo último: " + radio.estacion + ")" : "");
   else if (radio && !radio.encendida) tema = "Radio apagada · estática";
   else if (radio && nombre && !esLaQueSuena(radio, dialUsuario, nombre, usuario)) tema = "Sintonizando…";
-  else if (radio) tema = radio.pista || "";
+  else if (radio) tema = textoPista(radio);
   $("tema").textContent = tema;
   const ajena = !!dialUsuario && dialUsuario !== usuario;      // el dial muestra la cadena de lo que suena
   $("cadena-dial").hidden = !ajena; $("cadena-dial").textContent = ajena ? "Cadena de " + nombreCadena(dialUsuario) : "";
   setAmbiente(nombre && iconos[nombre] ? iconos[nombre] : null);
-  const clave = nombre + "|" + (radio && radio.pista);
+  const clave = nombre + "|" + textoPista(radio);
   if ("mediaSession" in navigator && nombre && clave !== ultimaFicha) {
     ultimaFicha = clave;
     const arte = iconos[nombre] ? [{ src: iconos[nombre], sizes: "512x512" }] : [];
-    navigator.mediaSession.metadata = new MediaMetadata({ title: (radio && radio.pista) || nombre, artist: nombre, album: "cassette-fm", artwork: arte });
+    navigator.mediaSession.metadata = new MediaMetadata({ title: textoPista(radio) || nombre, artist: nombre, album: "cassette-fm", artwork: arte });
   }
 }
 

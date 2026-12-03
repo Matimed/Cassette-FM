@@ -1,6 +1,10 @@
 // Lógica pura del applet de cassette-fm: sin dependencias de Cinnamon, así se prueba con Node.
 // En Cinnamon se usa como `AppletDir.logic.<función>`; en Node, con require().
 
+// Lo que se ve en lugar de la pista cuando la emisora es de otra cadena y no tiene audio (el mismo texto en el dial, la
+// terminal y la web).
+const FUERA_DEL_AIRE = "fuera del aire";
+
 function etiqueta(estado, mostrarEstacion) {
     if (!estado || !estado.encendida || !mostrarEstacion) return "";
     return estado.estacion || "";
@@ -13,7 +17,8 @@ function tooltip(estado) {
         lineas = ["Apagada · volumen " + estado.volumen];
     } else {
         lineas = [estado.estacion];
-        if (estado.pista) lineas.push(estado.pista);
+        if (estado.fuera_del_aire) lineas.push(FUERA_DEL_AIRE);
+        else if (estado.pista) lineas.push(estado.pista);
         lineas.push("Volumen " + estado.volumen);
     }
     if (estado.aviso) lineas.push(estado.aviso);     // modo remoto: por qué no hay radio o no se oye
@@ -333,7 +338,7 @@ function estadoRemoto(status, receptor, host, iconosLocales) {
     const d = status.datos;
     const estado = Object.assign(base, { estacion: d.estacion, pista: d.pista, estaciones: d.estaciones || [],
                                          fuente: d.fuente, segundo: d.segundo, iconos: {},
-                                         usuario: d.usuario || null });
+                                         usuario: d.usuario || null, fuera_del_aire: d.fuera_del_aire === true });
     // los logos ya bajados a esta PC (lan_receiver.py icons), solo los que el servidor sigue publicando
     for (const nombre of Object.keys(d.iconos || {})) {
         if (iconosLocales && iconosLocales[nombre]) estado.iconos[nombre] = iconosLocales[nombre];
@@ -401,6 +406,12 @@ function cadenasODeEstado(respuesta, estado) {
 // ¿Es esta (usuario, emisora) la que suena? `propio` es el usuario de la cadena propia (cadenas[0].usuario).
 function esLaQueSuena(estado, propio, usuario, emisora) {
     return !!estado && !!estado.encendida && estado.estacion === emisora && (estado.usuario || propio) === usuario;
+}
+
+// El nombre de la emisora centrada en el dial; si es la que suena y está fuera del aire, lo dice al lado.
+function nombreDelDial(actual, estado, propio, usuario) {
+    if (!actual) return "";
+    return estado && estado.fuera_del_aire && esLaQueSuena(estado, propio, usuario, actual) ? actual + " · " + FUERA_DEL_AIRE : actual;
 }
 
 function rotuloCadena(cadena, i) {
@@ -504,6 +515,6 @@ if (typeof module !== "undefined") {
         filaDial, teclaDial, muteada, crearCola, barraVolumen, iconoDe, volumenTrasRespuesta, receptorTrasVolumen,
         parsearUrlServidor, idEstacion, planRemoto, estadoRemoto, parsearReceptor, parsearIconos, musicaSonando,
         TIMEOUT_MS, TIMEOUT_SINTONIZAR_MS, timeoutDe, claveEmisora, cadenasODeEstado, esLaQueSuena, rotuloCadena,
-        rotuloOyentes, menuCadenas, cadenasDelDial, pasoCiclico, emisoraAlEntrar, dialInicial, pedidoSintonizar, firmaLogos, rutaLogo,
+        rotuloOyentes, nombreDelDial, FUERA_DEL_AIRE, menuCadenas, cadenasDelDial, pasoCiclico, emisoraAlEntrar, dialInicial, pedidoSintonizar, firmaLogos, rutaLogo,
     };
 }

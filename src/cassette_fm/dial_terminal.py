@@ -7,6 +7,8 @@ import time
 from dataclasses import dataclass
 from typing import Callable
 
+from cassette_fm.dial_logos import FUERA_DEL_AIRE
+
 REFRESCO_SEGUNDOS = 5.0
 PASO_VOLUMEN = 5
 AYUDA = "↑↓ emisora · ←→ cadena · Enter sintoniza · +− volumen · Espacio escuchar/parar · q salir"
@@ -20,6 +22,7 @@ class Fila:
     emisora: str | None = None  # None: es el título de una cadena
     suena: bool = False
     oyentes: str = ""
+    fuera_del_aire: bool = False    # suena, pero es de otra cadena y no tiene audio
 
 
 def armar_filas(cadenas: list[dict], estado: dict) -> list[Fila]:
@@ -36,8 +39,18 @@ def armar_filas(cadenas: list[dict], estado: dict) -> list[Fila]:
             suena = sonando is not None and e.get("nombre") == sonando[1] and (
                 sonando[0] is None if i == 0 else sonando[0] == usuario)
             oyentes = ", ".join(o.get("nombre") or o.get("usuario") or "" for o in e.get("oyentes") or [])
-            filas.append(Fila(e["nombre"], i, usuario, e["nombre"], suena, oyentes))
+            filas.append(Fila(e["nombre"], i, usuario, e["nombre"], suena, oyentes,
+                              suena and bool(estado.get("fuera_del_aire"))))
     return filas
+
+
+def texto_de_fila(f: Fila) -> str:
+    """Lo que se dibuja de una emisora: la marca de la que suena, el nombre, quién más la escucha y, si no tiene audio,
+    que está fuera del aire."""
+    marca = "▶" if f.suena else " "
+    oyentes = f"  🎧 {f.oyentes}" if f.oyentes else ""
+    fuera = f"  · {FUERA_DEL_AIRE}" if f.fuera_del_aire else ""
+    return f"   {marca} {f.texto}{oyentes}{fuera}"
 
 
 def _emisoras(filas: list[Fila]) -> list[int]:
@@ -132,9 +145,7 @@ def _dibujar(ventana, filas: list[Fila], cursor: int, desde: int, abajo: str) ->
         if f.emisora is None:
             _poner(ventana, y, f" {f.texto}", curses.A_BOLD)
             continue
-        marca = "▶" if f.suena else " "
-        oyentes = f"  🎧 {f.oyentes}" if f.oyentes else ""
-        _poner(ventana, y, f"   {marca} {f.texto}{oyentes}", curses.A_REVERSE if i == cursor else 0)
+        _poner(ventana, y, texto_de_fila(f), curses.A_REVERSE if i == cursor else 0)
     _poner(ventana, alto - 2, f" {abajo}")
     _poner(ventana, alto - 1, f" {AYUDA}", curses.A_DIM)
     ventana.refresh()

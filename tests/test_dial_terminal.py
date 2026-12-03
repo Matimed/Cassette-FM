@@ -25,6 +25,15 @@ def test_armar_filas_como_cassette_cadenas():
     assert jazz.oyentes == "Ana"
 
 
+def test_la_fila_que_suena_fuera_del_aire_lo_dice():
+    filas = d.armar_filas(CADENAS, {"encendida": True, "estacion": "Rock", "usuario": "juan", "fuera_del_aire": True})
+    assert [(f.usuario, f.emisora) for f in filas if f.fuera_del_aire] == [("juan", "Rock")]
+    assert d.texto_de_fila(next(f for f in filas if f.fuera_del_aire)).endswith("fuera del aire")
+    normales = d.armar_filas(CADENAS, {"encendida": True, "estacion": "Rock", "usuario": "juan"})
+    assert not any(f.fuera_del_aire for f in normales)
+    assert "fuera del aire" not in "".join(d.texto_de_fila(f) for f in normales)
+
+
 def test_suena_la_propia_con_usuario_null():
     filas = d.armar_filas(CADENAS, {"encendida": True, "estacion": "Rock", "usuario": None})
     assert [(f.usuario, f.emisora) for f in filas if f.suena] == [("yo", "Rock")]

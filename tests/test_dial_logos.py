@@ -1,6 +1,11 @@
 """La lógica del dial de logos (fuera de Cinnamon): las funciones de applet/…/logic.js pasadas a Python, con los mismos
 casos de applet/tests/logic.test.js."""
+import re
+from pathlib import Path
+
 from cassette_fm import dial_logos as L
+
+RAIZ = Path(__file__).resolve().parents[1]
 
 CADENAS = [
     {"usuario": "yo", "nombre": "Yo", "emisoras": [{"nombre": "Rock", "icono": "/api/icono/yo/Rock?v=1", "oyentes": []},
@@ -192,3 +197,12 @@ def test_fuente_logo():
 def test_ease_out_quad():
     assert L.ease_out_quad(0) == 0 and L.ease_out_quad(1) == 1 and L.ease_out_quad(0.5) == 0.75
     assert L.ease_out_quad(-1) == 0 and L.ease_out_quad(2) == 1
+
+
+def test_fuera_del_aire_dice_lo_mismo_en_todas_las_puntas():
+    """El applet (logic.js), la terminal, el dial de logos y la web muestran el mismo texto."""
+    textos = []
+    for ruta in ("applet/cassette-fm@cassette-fm/logic.js", "relay/web/social.js"):
+        m = re.search(r'FUERA_DEL_AIRE = "([^"]+)"', (RAIZ / ruta).read_text(encoding="utf-8"))
+        textos.append(m.group(1))
+    assert textos == [L.FUERA_DEL_AIRE, L.FUERA_DEL_AIRE] == ["fuera del aire", "fuera del aire"]

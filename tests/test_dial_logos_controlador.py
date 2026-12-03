@@ -97,6 +97,16 @@ def test_abrir_con_la_radio_sonando_empieza_en_lo_que_suena(radio):
     assert _cierre(radio, dial) == [L.CIERRE_MS]
 
 
+def test_la_emisora_que_suena_fuera_del_aire_lo_dice_en_los_textos(radio):
+    radio.respuestas["/estado"] = (200, {**SONANDO, "fuera_del_aire": True})
+    dial = _dial(radio)
+    dial.abrir()
+    assert dial.textos()[1] == "Rock · fuera del aire"
+    assert L.FUERA_DEL_AIRE == "fuera del aire"
+    dial.estado = {**dial.estado, "fuera_del_aire": False}
+    assert dial.textos()[1] == "Rock"
+
+
 def test_abrir_en_la_cadena_ajena_que_suena(radio):
     radio.respuestas["/estado"] = (200, {**SONANDO, "estacion": "Rock", "usuario": "juan"})
     dial = _dial(radio)

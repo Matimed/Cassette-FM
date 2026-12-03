@@ -26,6 +26,33 @@ test("tooltip: apagada", () => {
   assert.equal(L.tooltip(apagada), "Apagada · volumen 70");
 });
 
+test("tooltip: fuera del aire reemplaza a la pista", () => {
+  assert.equal(L.tooltip({ ...encendida, fuera_del_aire: true }), "Regueton 2000\nfuera del aire\nVolumen 70");
+  assert.equal(L.tooltip({ ...encendida, pista: null, fuera_del_aire: true }), "Regueton 2000\nfuera del aire\nVolumen 70");
+  assert.equal(L.tooltip({ ...encendida, fuera_del_aire: false }), "Regueton 2000\nZion & Lennox - Ahora\nVolumen 70");
+  assert.equal(L.tooltip({ ...apagada, fuera_del_aire: true }), "Apagada · volumen 70");     // apagada: no vale
+  assert.equal(L.FUERA_DEL_AIRE, "fuera del aire");
+});
+
+test("nombreDelDial: la emisora que suena fuera del aire lo dice", () => {
+  const e = { encendida: true, estacion: "Rock", usuario: "juan", fuera_del_aire: true };
+  assert.equal(L.nombreDelDial("Rock", e, "yo", "juan"), "Rock · fuera del aire");
+  assert.equal(L.nombreDelDial("Rock", e, "yo", "yo"), "Rock");                        // la "Rock" tuya no es esa
+  assert.equal(L.nombreDelDial("Jazz", e, "yo", "juan"), "Jazz");
+  assert.equal(L.nombreDelDial("Rock", { ...e, fuera_del_aire: false }, "yo", "juan"), "Rock");
+  assert.equal(L.nombreDelDial("Rock", { ...e, encendida: false }, "yo", "juan"), "Rock");
+  assert.equal(L.nombreDelDial(null, e, "yo", "juan"), "");
+  assert.equal(L.nombreDelDial("Rock", null, "yo", "juan"), "Rock");
+});
+
+test("estadoRemoto: lleva fuera_del_aire de la radio", () => {
+  const status = { codigo: 200, datos: { encendida: true, estacion: "Rock", pista: "T", estaciones: ["Rock"], fuente: "carpeta",
+                                         segundo: 1, iconos: {}, fuera_del_aire: true } };
+  assert.equal(L.estadoRemoto(status, { escuchando: true, volumen: 5 }, "h").fuera_del_aire, true);
+  status.datos.fuera_del_aire = undefined;
+  assert.equal(L.estadoRemoto(status, { escuchando: true, volumen: 5 }, "h").fuera_del_aire, false);
+});
+
 test("tooltip: servicio caído", () => {
   assert.equal(L.tooltip(null), "cassette-fm no responde");
   assert.equal(L.tooltip(undefined), "cassette-fm no responde");

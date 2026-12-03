@@ -67,6 +67,11 @@ export function textoTrafico(trafico) {
   };
 }
 
+export const FUERA_DEL_AIRE = "fuera del aire";      // el mismo texto que el applet, el dial y la terminal
+
+/** Lo que va en lugar del tema de la tarjeta del receptor: la emisora de otra cadena sin audio está fuera del aire. */
+export const textoPista = (radio) => (radio && radio.fuera_del_aire ? FUERA_DEL_AIRE : (radio && radio.pista) || "");
+
 const RUBROS_PIEZAS = { clase_a: "subidas", clase_b: "lecturas", clase_c: "listados", salida: "bajada" };
 const AVISO_PIEZAS = 80;    // % de un tope a partir del cual se avisa (el sitio corta las firmas en el mismo punto)
 

@@ -21,12 +21,13 @@ class RadioFalsa:
         self.error = None
         self.aviso = None
         self.usuario = None
+        self.fuera_del_aire = False
 
     def estado(self):
         return {"encendida": True, "estacion": "Pop Hits F.M.", "pista": "Artista - Tema", "volumen": 70,
                 "monitor_local": True, "estaciones": list(NOMBRES), "fuente": "spotify", "segundo": 12.3,
                 "oyentes": 2, "oyentes_red": 1, "iconos": self.iconos(), "aviso": self.aviso,
-                "usuario": self.usuario}
+                "usuario": self.usuario, "fuera_del_aire": self.fuera_del_aire}
 
     def iconos(self):
         return {"Pop Hits F.M.": str(self.logo), "Más Gasolina F.M.": str(self.sin_logo)}
@@ -119,7 +120,7 @@ def test_status_trae_solo_los_campos_publicos(servidor):
     cuerpo = json.loads(datos)
     assert codigo == 200 and r.getheader("Content-Type").startswith("application/json")
     assert set(cuerpo) == {"encendida", "estacion", "pista", "estaciones", "fuente", "segundo", "oyentes", "iconos",
-                            "aviso", "usuario"}
+                            "aviso", "usuario", "fuera_del_aire"}
     assert cuerpo["oyentes"] == 2
     assert list(cuerpo["iconos"]) == ["Pop Hits F.M."] and cuerpo["estaciones"] == NOMBRES
     assert b"volumen" not in datos and b"monitor_local" not in datos and b"/home/usuario" not in datos
@@ -152,7 +153,12 @@ def test_el_estado_al_sitio_no_cambia():
 def test_estado_publico_no_inventa_campos():
     assert estado_publico({"volumen": 1, "monitor_local": True}) == {
         "encendida": None, "estacion": None, "pista": None, "estaciones": [], "fuente": None, "segundo": None,
-        "oyentes": None, "iconos": {}, "aviso": None}
+        "oyentes": None, "iconos": {}, "aviso": None, "fuera_del_aire": None}
+
+
+def test_status_lleva_fuera_del_aire(servidor):
+    servidor.radio.fuera_del_aire = True
+    assert json.loads(pedir(servidor, "GET", "/status")[2])["fuera_del_aire"] is True
 
 
 def test_status_lleva_el_aviso(servidor):

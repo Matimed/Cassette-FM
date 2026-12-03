@@ -598,6 +598,8 @@ class Receptor:
         if "aviso" in nuevo:
             nuevo["aviso"] = aviso_valido(nuevo["aviso"])
             self._aviso_desde = self._reloj() - nuevo["aviso"]["hace"] if nuevo["aviso"] is not None else None
+        if "fuera_del_aire" in nuevo:                        # una emisora MP3 ajena sin piezas: la web lo muestra tal cual
+            nuevo["fuera_del_aire"] = nuevo["fuera_del_aire"] is True
         if "desfase_reloj" in nuevo:
             nuevo["desfase_reloj"] = _desfase(nuevo["desfase_reloj"])
         anterior = self.estado or {}
