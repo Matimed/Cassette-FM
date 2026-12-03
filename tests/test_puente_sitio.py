@@ -1300,6 +1300,11 @@ def test_empuje_mas_viejo_que_la_respuesta_no_se_aplica(relay, armar):
     vieja = {"tipo": "agenda_ajena", "usuario": "juan", "emisora": "Rock", "agenda": {"version": "v1"}}
     otra = {"tipo": "agenda_ajena", "usuario": "juan", "emisora": "Jazz", "agenda": {"version": "j"}}
     nueva = {"tipo": "agenda_ajena", "usuario": "juan", "emisora": "Rock", "agenda": {"version": "v3"}}
+    # el hilo de las órdenes no entrega nada hasta que el control procesó la respuesta: si no, `vieja` se podía entregar
+    # antes de que la respuesta llegara (y entonces no era "más vieja que lo que trajo"), y el test dependía de la carrera
+    abierta = threading.Event()
+    entregar = p._entregar
+    p._entregar = lambda mensaje, llegada: (abierta.wait(5), entregar(mensaje, llegada))[1]
     hilo, resultado = _pedir_en_hilo(p)
     pedido = relay.recibir_tipo(c, "pedir_emisora")
     relay.mandar(c, vieja)
@@ -1307,6 +1312,8 @@ def test_empuje_mas_viejo_que_la_respuesta_no_se_aplica(relay, armar):
     relay.mandar(c, {"tipo": "emisora", "id": pedido["id"], "ok": True, "usuario": "juan", "emisora": "Rock",
                      "catalogo": {}, "agenda": {"version": "v2"}, "desfase_dueno": None})
     relay.mandar(c, nueva)
+    assert esperar(lambda: p._ultima_respuesta is not None)
+    abierta.set()
     hilo.join(3)
     assert recibidos.get(timeout=3) == otra and recibidos.get(timeout=3) == nueva
     assert recibidos.empty()
