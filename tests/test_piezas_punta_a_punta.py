@@ -206,7 +206,9 @@ def test_el_oyente_toca_la_pieza_que_sube_el_dueno_en_el_segundo_de_la_agenda(re
 
         # la pieza está en disco con los mismos bytes que el tema del dueño
         archivo = Path(carga[1]["url"])
-        assert archivo.parent == tmp_path / "cache" and archivo.suffix == ".opus" and not list(archivo.parent.glob("*.tmp"))
+        assert archivo.parent == tmp_path / "cache" and archivo.suffix == ".opus"
+        # las piezas siguientes pueden estar bajando todavía: un .tmp en curso vale, uno colgado no
+        assert esperar(lambda: not list(archivo.parent.glob("*.tmp")), 10)
         dueno_ahora = escanear_carpetas([("Rock", musica)])[0]
         pista_dueno, desde_dueno = next(secuencia(dueno_ahora, t))
         assert archivo.read_bytes() == pista_dueno.ruta.read_bytes()
