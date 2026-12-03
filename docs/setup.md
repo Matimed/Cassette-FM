@@ -10,7 +10,7 @@ al final.
 | [2](#2-emisoras-de-spotify-opcional) | **Spotify** | no | emisoras que son playlists tuyas | cuenta Premium |
 | [3](#3-dj-con-voz-opcional) | **DJ** (voz y, si querés, LLM) | no | un locutor que habla entre temas | ~1 GB de disco; Docker para el LLM |
 | [4](#4-escuchar-desde-otra-pc-opcional) | **Otra PC** (LAN o Tailscale) | no | la misma radio en una segunda computadora | una segunda PC con Cinnamon |
-| [5](#5-escuchar-desde-cualquier-lado-opcional) | **Sitio central** (cuenta + web) | no | escuchar desde el celular o el navegador, y compartir tus emisoras de Spotify con el grupo | un sitio montado (Render + Neon, con Docker) y su código del grupo |
+| [5](#5-escuchar-desde-cualquier-lado-opcional) | **Sitio central** (cuenta + web) | no | escuchar desde el celular o el navegador, y compartir tus emisoras (Spotify y carpetas) con el grupo | un sitio montado (Render + Neon, con Docker) y su código del grupo |
 
 > **Sobre el entorno.** cassette-fm se hizo y se probó en **Linux Mint (Cinnamon)** con PipeWire. El servicio y el
 > comando `cassette` no dependen de Cinnamon, pero el applet, el dial de logos y los atajos sí. En otro escritorio
@@ -36,8 +36,8 @@ Hacen dos cosas, una detrás de la otra:
 
 - **`instalar.sh`** (en la raíz del repo) comprueba primero que el Python sea 3.12 o más nuevo, detecta la distro y dice
   qué paquetes faltan y para qué, antes de pedir `sudo`.
-  Comprueba los elementos de GStreamer que usa el stream a la web (si faltan, limpia la caché de GStreamer y reinstala
-  los plugins), avisa si la PC no es x86_64, instala la radio (y el applet y los atajos si la sesión es Cinnamon; en otra sesión Wayland pregunta si suma el
+  Comprueba los elementos de GStreamer que usa el stream a la web y la recodificación de las piezas (si faltan, limpia la
+  caché de GStreamer y reinstala los plugins, con `gst-libav` si falta `avdec_aac`), avisa si la PC no es x86_64, instala la radio (y el applet y los atajos si la sesión es Cinnamon; en otra sesión Wayland pregunta si suma el
   módulo de Waybar y el atajo de Hyprland) y
   muestra cómo poner `~/.local/bin` en el `PATH`. Después sigue solo con `cassette setup`.
 - **`cassette setup`** dice antes qué hace falta: cuenta de Spotify Premium, una playlist creada por vos y el código del
@@ -85,6 +85,7 @@ sudo apt install python3-venv mpv pulseaudio-utils curl
 | Procesador **x86_64** | Spotify Soloist solo se baja para esa arquitectura | 2 |
 | `docker` | el servidor de LLM (Ollama) y el sitio central (solo quien lo monta) | 3, 5 |
 | `gst-launch-1.0` con `lamemp3enc` (paquetes `gstreamer1.0-tools` y `gstreamer1.0-plugins-good`) | codificar el audio que sale por la red | 4, 5 |
+| `opusenc`, `oggmux` y `decodebin` (`gstreamer1.0-plugins-base` y `-good`) y `avdec_aac` (**`gstreamer1.0-libav`**, `gst-libav` en Arch) | recodificar los temas de tus emisoras de carpetas a piezas Opus; sin `avdec_aac` los `.m4a` no se recodifican y quedan sin pieza | 5 |
 | `notify-send` (`libnotify-bin`) | solo si activás `avisos = true` | — |
 
 Si `~/.local/bin` no está en tu `PATH`, agregalo para que funcione el comando `cassette` (en bash, cerrá y abrí la
@@ -422,7 +423,8 @@ Para escuchar y manejar la radio desde el teléfono con datos, una tablet o una 
 en ellos: existe un **sitio central** (el contenedor de [`relay/`](../relay/README.md)) donde se encuentran las radios de
 varias personas. Cada PC se registra con una cuenta y se conecta **hacia afuera** al sitio (no abre puertos ni expone su
 IP); el sitio atiende a los oyentes con una web en forma de dial, que en Android se puede instalar como app. Quien
-publica sus emisoras de Spotify las comparte con el grupo; las de carpetas no se publican.
+publica sus emisoras las comparte con el grupo: las de Spotify (cada oyente las toca con su Spotify) y las de carpetas (el
+audio viaja como *piezas* por un bucket S3, nunca por el sitio; ver [`arquitectura.md`](arquitectura.md#escuchar-por-la-red)).
 
 Hay dos papeles. **Quien monta el sitio** (una vez, para todo el grupo) hace el paso 5.1. **Quien solo se suma**
 a un sitio que ya existe, salta directo al 5.2.
@@ -445,6 +447,29 @@ a un sitio que ya existe, salta directo al 5.2.
    `cassette registrar http://127.0.0.1:8080`, porque `http://` solo se acepta contra esta misma PC). Sin `DATABASE_URL`
    el sitio anda igual pero **todo queda en memoria y se pierde al reiniciar**.
 
+3. **El almacenamiento de las piezas** (solo si el grupo comparte emisoras de carpetas; sin esto el sitio anda igual, pero
+   esas emisoras no se publican y la PC lo avisa en el log). Es un bucket S3 **privado**; se eligió **Backblaze B2**,
+   cuya cuenta gratis no pide tarjeta y trae topes diarios en US$ 0 que el proveedor hace cumplir (el costo cero lo
+   garantiza B2). El sitio habla S3, así que otro proveedor compatible sirve con las mismas variables.
+   1. En [backblaze.com](https://www.backblaze.com) creá la cuenta gratis y, en *Caps & Alerts*, comprobá que los topes
+      diarios estén en US$ 0 (10 GB guardados, 1 GB de bajada, 2 500 operaciones clase B y 2 500 clase C por día).
+   2. Creá un bucket **privado** (por ejemplo `cassette-fm-piezas`) y anotá su *endpoint S3*
+      (`https://s3.<región>.backblazeb2.com`) y la región (el tramo del medio, como `us-east-005`).
+   3. Creá una *Application Key* **limitada a ese bucket**, con lectura y escritura (`listFiles`, `readFiles`, `writeFiles`,
+      `deleteFiles`): el sitio lista `temas/` al arrancar para reconciliar, sube y borra, y firma links. Anotá el `keyID` y
+      la `applicationKey` (la clave se muestra una sola vez).
+   4. Poné en el bucket la **regla de ciclo de vida** de 7 días: *Lifecycle Settings* → configuración propia, prefijo
+      `temas/`, ocultar a los 7 días y borrar al día siguiente. Es la red de seguridad por si el sitio pierde su índice;
+      lo normal es que el sitio borre antes lo menos usado.
+   5. Cargá en Render las variables `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY_ID` y
+      `S3_SECRET_ACCESS_KEY` (`S3_ENDPOINT`, `S3_BUCKET` y las dos claves van juntas o ninguna; ver
+      [`relay/README.md`](../relay/README.md#variables)). Los topes por defecto del sitio ya son los de la cuenta gratis de
+      B2 (`PIEZAS_LIMITE_B_DIA`, `PIEZAS_LIMITE_C_DIA` y `PIEZAS_LIMITE_SALIDA_DIA_GB`) y los mensuales van en 0 (sin
+      tope). Las claves **solo viven en el sitio**: ninguna PC las ve.
+
+   Con el bucket andando, `cassette cuenta` en una PC registrada dice «el sitio guarda las piezas de las emisoras de
+   carpetas».
+
 ### 5.2 Registrar esta PC
 
 En cada PC que se sume (la primera del grupo y las demás):
@@ -456,7 +481,7 @@ cassette registrar https://tu-servicio.onrender.com
 Pide el **usuario** (el de tu cadena: 3 a 32 letras minúsculas, números o guiones), tu **nombre** (el que se ve en la web)
 y el **código del grupo** (sin eco). Crea la cuenta, guarda la clave de esta PC en
 `~/.config/cassette-fm/cuenta.token` (modo 600) y los datos no secretos en `cuenta.json`, y **esta PC pasa a publicar** las
-emisoras de Spotify de la cuenta. Después reiniciá el servicio para que se conecte:
+emisoras de la cuenta. Después reiniciá el servicio para que se conecte:
 
 ```bash
 systemctl --user restart cassette-fm

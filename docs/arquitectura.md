@@ -260,14 +260,16 @@ sistema de claves).
   suman con otro link de un solo uso que da la web. El administrador del sitio (`ADMIN_PASSWORD`) borra cuentas y emite
   links de recuperación. Después de 5 intentos fallidos en un minuto, código, links y clave de administración quedan
   bloqueados un minuto.
-- **Protocolo 2.** Un WebSocket de control permanente (`/casa/control`): la PC manda su estado (emisora sintonizada, tema,
-  oyentes) y **publica su cadena**: las emisoras de Spotify de `estaciones.json` (las de carpetas no) con su catálogo, su
-  agenda y su logo, cada una con una versión para no reenviar lo que no cambió. Recibe órdenes (sintonizar, siguiente,
+- **Protocolo 3.** Un WebSocket de control permanente (`/casa/control`): la PC manda su estado (emisora sintonizada, tema,
+  oyentes) y **publica su cadena**: las emisoras de Spotify de `estaciones.json` y las de carpetas (con `"publicar": false`
+  una carpeta se queda afuera) con su catálogo, su agenda y su logo, cada una con una versión para no reenviar lo que no
+  cambió. El número viaja en el `hola` y las dos puntas piden el mismo: el 3 sumó las piezas (abajo) y no es compatible con
+  el 2, así que una PC y un sitio de versiones distintas no se hablan. Recibe órdenes (sintonizar, siguiente,
   anterior; nunca apagar ni cambiar el volumen de esta PC). Se reconecta sola y manda un `latido` cada 2 minutos para que
   el plan gratuito de Render no duerma el sitio.
 - **Emisoras de otras cadenas** ([plan 2](superpowers/plans/2026-11-29-receptor-emisoras-ajenas.md)). Cada cuenta ve
   las cadenas de las demás y puede sintonizar sus emisoras. Una emisora se identifica por **(usuario, nombre)**: «mi Rock» y
-  «el Rock de Juan» son dos emisoras. Mensajes nuevos del protocolo 2 (todo por el mismo WebSocket de control):
+  «el Rock de Juan» son dos emisoras. Mensajes que sumó la etapa de las cadenas ajenas (ya en el protocolo 2; todo por el mismo WebSocket de control):
   - *PC → sitio*: `pedir_emisora {id, usuario, emisora}` (el sitio contesta con ese `id`; tope de 30 por minuto y por PC,
     los de más reciben un error) y, en el `estado`, la `sintonia` (`{usuario, emisora}` de lo que suena, también la propia)
     y el `desfase_reloj` de la PC (hora del sitio − hora de la PC, medido por ida y vuelta).
@@ -278,7 +280,8 @@ sistema de claves).
     `directorio {version, cadenas}` (quién tiene qué emisoras, con la versión de cada logo) y `presencia {version,
     escuchando}` (quién escucha qué) se reparten a todas las PCs, **a lo sumo una vez por segundo** y solo si cambiaron.
   - **Cómo suena una ajena.** La radio de quien escucha reproduce *la agenda del dueño* con **su propio receptor**: el
-    sitio solo da el catálogo (temas en orden, de Spotify), el corrimiento y los pedidos, y no pasa audio. Para que dos
+    sitio solo da el catálogo (temas en orden, de Spotify o de carpeta), el corrimiento y los pedidos, y no pasa audio
+    (en las de carpeta, el audio viaja como piezas; ver abajo). Para que dos
     receptores suenen dentro de 1–2 s, la ajena corre con el **reloj del dueño**: el ajuste es `desfase_reloj` propio −
     `desfase_dueno` (los dos medidos contra la hora del sitio, así no hace falta que los relojes de las PCs coincidan).
     Cuando el dueño pide un tema o corre la agenda, `agenda_ajena` llega en menos de un segundo y la radio se reacomoda sin
@@ -293,14 +296,92 @@ sistema de claves).
     sintonizar otra falla en el acto («no hay conexión con el sitio central») y las propias andan igual. Al reconectar,
     la PC vuelve a pedir (una vez) la emisora ajena que suena y se pone al día con lo que cambió mientras estuvo afuera
     (agenda, catálogo, desfases de reloj, o apagarse con el aviso si el dueño la borró); la presencia que había se
-    descarta al perder el control. Sin Spotify configurado, sintonizar una ajena falla con un 409 claro.
+    descarta al perder el control. Sin Spotify configurado, sintonizar una ajena de Spotify falla con un 409 claro (una de carpetas no lo necesita).
   - **Presencia.** «Escuchando» es estar sintonizado en una emisora *publicada* con al menos un oyente (del receptor o de la
     web). Una cuenta figura una vez y nunca te mostrás a vos mismo. **Nadie cambia la emisora de otro**: el sitio solo manda
     órdenes a los receptores de la cuenta de la sesión (con `?pc=` de otra cuenta, 404).
   - Del lado de la PC: `ajenas.py` (directorio, presencia, sintonizar y reacomodar), `vista_cadenas.py` (las cadenas con la
     forma del sitio para la API local y la LAN, con el logo de cada emisora ajena bajado y cacheado) y `Radio.sintonizar_ajena`.
-- **Lo publicado vive en Postgres** (Neon, que se despierta solo): cuentas, cadenas, logos y el contador de tráfico del
-  mes. El sitio lo lee al arrancar y lo tiene en memoria, así casi no consulta la base. Si se reinicia, las cuentas y las
+- **Cadenas MP3: las piezas** ([diseño](superpowers/specs/2026-12-01-cadenas-mp3-r2-design.md),
+  [plan](superpowers/plans/2026-12-01-cadenas-mp3-r2.md), [relevamiento](relevamiento/piezas-r2-y-webrtc.md)). Las
+  emisoras de carpetas se comparten sin copiar la biblioteca a la nube ni pasar audio por Render: el dueño sube a un bucket
+  S3 privado **los próximos temas, recodificados, a medida que alguien los necesita**, y el sitio solo lleva las cuentas y
+  firma links.
+  - **El catálogo MP3.** Cada tema se publica con un **id** (HMAC-SHA256 de su ruta absoluta con un secreto local de la PC,
+    `~/.config/cassette-fm/piezas.secreto`, modo 600; 32 hexadecimales), la duración y sus etiquetas: nunca la ruta ni el
+    nombre del archivo. La emisora no se publica si tiene más de 10 000 temas o alguno sin duración válida (sacar un tema
+    desfasaría al oyente en silencio) y, si el sitio no tiene almacenamiento, las de carpetas no se publican (la PC lo dice en
+    el log y en `cassette cuenta`).
+  - **El mismo orden en las dos puntas.** La agenda ordena los temas por `Pista.clave`, que en el dueño es la ruta y el
+    oyente no tiene. El dueño publica los temas **ya en su orden base** y la emisora ajena se arma con `Estacion.orden_fijo`:
+    la agenda toma ese orden sin reordenar por `clave`, y la duración del ciclo se suma con `math.fsum` (exacta e
+    independiente del orden), así el ciclo da el mismo número en las dos puntas aunque las duraciones hayan hecho ida y
+    vuelta por JSON. La emisora local del dueño no cambia de orden por publicarse.
+  - **La pieza** es un tema recodificado a Ogg Opus 96 kbps estéreo (~2,9 MB por 4 min) con GStreamer (`opusenc`, y
+    `avdec_aac` de gst-libav para los `.m4a`), a baja prioridad (`nice -n 19`), sin normalizar (el oyente aplica su propio
+    `dynaudnorm`). Vive en el bucket como `temas/<cuenta>/<id>.opus`. Un tema de más de 4000 s (≈ 50 MB, el tope por pieza)
+    va en el catálogo pero nunca se sube: el oyente oye estática durante él.
+  - **La ventana** (`ventana_piezas.py`, en la PC dueña). El sitio le avisa (`oyentes_mp3`) qué emisoras suyas escucha algún
+    receptor que no sea la propia PC que publica, aunque su radio local esté dormida. Mientras haya, un hilo calcula con la
+    agenda el tema actual y los próximos `ventana_mp3` (20), consulta cuáles faltan, recodifica y sube **de a una** (la del
+    tema actual primero) con tope de velocidad (`subida_piezas_kbps`). Se recalcula en cada corte de la agenda y cuando
+    cambia el catálogo (un rescan); si la subida del tema que suena falla por algo pasajero, se reintenta cada 60 s (hasta 3
+    veces por tema y por corte). Un tema que no se puede leer o recodificar se saltea con un aviso y se deja en paz 30 min.
+    Recodifica antes de reservar para firmar el tamaño exacto.
+  - **La bajada** (`bajada_piezas.py`, en la PC oyente). Para el tema que suena y los dos que siguen pide links al sitio (un
+    pedido por pieza como mucho cada 30 s), baja cada pieza entera con un GET (sin `Range`) a una caché local
+    (`~/.cache/cassette-fm/piezas`), verifica el tamaño anunciado antes de renombrarla y la toca con su propio mpv desde el
+    segundo de la agenda. Solo abre links `http(s)` y con un abridor que no sigue redirecciones a otros esquemas. Una pieza
+    que se baja y falla espera el doble cada vez (30 s a 10 min). La caché se recorta al `cache_piezas_mb` (lo más viejo
+    primero, nunca lo que suena ni lo que sigue) y borra lo que lleva más de 7 días. Mientras falta la pieza del tema actual
+    (sintonía en frío: unos segundos) suena la estática y entra en el segundo justo cuando llega; el sitio le avisa por el
+    control apenas queda lista.
+  - **Fuera del aire.** Si falta la pieza del tema actual y el sitio contesta `fuera_del_aire` (la PC dueña está desconectada)
+    o `limite`/`cortado` (el tope de abajo), la radio lo marca en su estado (`fuera_del_aire`, solo con una ajena sintonizada)
+    y el applet, el dial y la web muestran «fuera del aire» en lugar de la pista. Se apaga cuando llega la pieza o se deja la
+    emisora. Con la PC dueña apagada la emisora sigue sonando mientras haya piezas ya subidas.
+  - **Los mensajes** (protocolo 3, por el mismo WebSocket de control; `id` es el de la conversación):
+
+    | Dirección | Mensaje | Respuesta o efecto |
+    |---|---|---|
+    | sitio → PC | `bienvenida` con `piezas: bool` | la PC publica emisoras MP3 solo con `true` |
+    | sitio → PC que publica | `oyentes_mp3 {emisoras}` | las emisoras MP3 suyas que escucha otro receptor; se manda al cambiar |
+    | PC que publica → sitio | `consultar_piezas {id, ids}` (hasta 100) | `piezas_estado {id, estados}`: cada id `lista`, `reservada` o `falta` |
+    | PC que publica → sitio | `reservar_pieza {id, pieza, tamano}` | `reserva {id, estado}`: `subila` (con `url` y `encabezados` del PUT), `ya_esta`, `sin_lugar` o `cortado` |
+    | PC que publica → sitio | `pieza_subida {id, pieza}` | `pieza_verificada {id, ok}` tras un `HEAD` (existe y tiene el tamaño reservado) |
+    | oyente → sitio | `pedir_piezas {id, usuario, emisora, ids}` (hasta 5) | `piezas {id, piezas}`: cada una `lista` (con `url` y `tamano`), `pendiente`, `fuera_del_aire`, `limite` o `cortado` |
+    | sitio → oyente | `piezas {usuario, emisora, piezas}` sin `id` | empuje: las que estaban `pendiente` y quedaron listas, o `fuera_del_aire` si se desconectó la PC que publica |
+
+    El sitio rechaza (sin firmar nada y con un aviso por minuto al log) los ids que no sean del catálogo MP3 publicado de
+    esa cuenta, los tamaños que no sean enteros de 1 a 50 000 000, y `consultar_piezas`, `reservar_pieza` y `pieza_subida`
+    de una PC que no publica; sin almacenamiento contesta `sin_piezas`. Un `pedir_piezas` nuevo olvida los pendientes del
+    anterior.
+  - **El sitio y el tope.** El índice de piezas (tamaño, estado, subida, último uso) vive en memoria y se guarda en
+    Postgres cada 10 minutos si cambió (y al apagar), no por cada pedido, para no mantener despierto a Neon; al arrancar
+    se carga y se reconcilia con el bucket (se borra lo huérfano, nunca lo modificado hace menos de 30 min). Antes de
+    reservar, si no entra, borra lo menos usado (nunca lo reservado ni lo usado en los últimos 10 min); el total no pasa de
+    `PIEZAS_MAX_GB` (9). Los links de subida valen 300 s y llevan firmados el tamaño y el tipo (`audio/ogg`); los de bajada,
+    120 s, y solo para cuentas con sesión, de piezas listas de emisoras publicadas, con un tope de links por hora por cuenta
+    (`PIEZAS_LINKS_HORA`, 240). Una PC no quema la cuota compartida: 100 reservas vigentes, 3 verificaciones por reserva y
+    300 operaciones por hora. Al borrar una cuenta se borran sus piezas.
+  - **El tope diario y el corte.** El sitio cuenta cada link firmado y cada pedido al bucket, por mes y **por día UTC**
+    (rubros `dia:AAAA-MM-DD:rubro`, en la misma tabla `uso_piezas`), y al **80 %** de cualquier tope **deja de firmar** (el
+    estado `cortado`) hasta que vuelva a haber margen: el diario a las 00:00 UTC, el mensual al mes siguiente. Un tope en 0
+    no corta. Todo lo demás del sitio sigue andando; las emisoras MP3 ajenas quedan fuera del aire. Hay además un corte manual
+    que dura hasta `POST /admin/piezas/reanudar`; el automático no se levanta a mano. Los topes que cuentan son los de la
+    cuenta gratuita de B2 (abajo): 1 GB de bajada, 2 500 operaciones clase B (`GetObject`, `HeadObject`) y 2 500 clase C
+    (`ListObjectsV2`) por día; la clase A (`PutObject`, `DeleteObject`) no tiene tope. Capacidad: ~1 GB por día son ~330
+    temas, unas 20 horas de escucha por día entre todos los oyentes de emisoras MP3 ajenas. El uso se ve en `/api/estado` y
+    en la web (en ámbar desde el 80 %).
+  - **Por qué B2.** El sitio habla S3 (endpoint, bucket y claves por variables de entorno), así que el proveedor se cambia
+    sin tocar código. Se eligió **Backblaze B2 sin tarjeta**: su cuenta gratis tiene topes diarios en US$ 0 que el proveedor
+    hace cumplir, así que el costo cero lo garantiza B2 y no hay a quién cobrarle. R2 (el candidato original) tiene mejores
+    números pero no topes duros y su activación probablemente pide tarjeta; el tope de la app es solo para que el corte sea
+    prolijo (la web y el receptor dicen *fuera del aire* en vez de mostrar links que fallan con 403). Las credenciales viven
+    solo en el sitio. La «revocación de la clave» del diseño se resolvió con dejar de firmar: con links de 120 y 300 s anula
+    todo lo que circula en 5 minutos, sin poner en Render una credencial con poder sobre la cuenta del proveedor.
+- **Lo publicado vive en Postgres** (Neon, que se despierta solo): cuentas, cadenas, logos, el contador de tráfico del
+  mes y el índice de piezas con su uso. El sitio lo lee al arrancar y lo tiene en memoria, así casi no consulta la base. Si se reinicia, las cuentas y las
   cadenas siguen ahí y la PC se reconecta sin volver a subir lo que no cambió. En memoria queda lo que es del momento:
   las conexiones, el audio y las órdenes pendientes. Sin `DATABASE_URL` anda todo en memoria (para probar).
 - **Sin gasto con nadie escuchando:** el audio sale solo mientras el sitio avisa que hay oyentes, con un WebSocket por
@@ -347,6 +428,8 @@ src/cassette_fm/        la radio (paquete `cassette-fm`, comando `cassette`)
 ├─ audio_router.py, vigilante.py             el bus de audio y el sueño por falta de oyentes
 ├─ lan_*.py, puente_sitio.py, cuenta.py      escuchar por la red: LAN, el sitio central y la cuenta
 ├─ ajenas.py, vista_cadenas.py               emisoras de otras cadenas, directorio y presencia
+├─ piezas.py, subida_piezas.py, ventana_piezas.py   cadenas MP3, el lado del dueño: ids, recodificar y subir, la ventana
+├─ bajada_piezas.py                          cadenas MP3, el lado del oyente: baja las piezas a la caché local
 ├─ mpris.py, atajos.py, applet.py, avisos.py integración con Cinnamon
 ├─ cli.py, emisora_nueva.py                  el comando `cassette`
 └─ dj/                                       el servicio DJ (paquete aparte, comando `cassette-dj`)

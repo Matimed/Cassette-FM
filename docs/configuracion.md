@@ -17,6 +17,7 @@ Se respetan `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `XDG_CACHE_HOME` y `XDG_DATA_HO
 | `~/.config/cassette-fm/estaciones.json` | las emisoras | vos, o `cassette nueva/borrar/renombrar/icono` |
 | `~/.config/cassette-fm/iconos/` | logos de las emisoras | `cassette icono` |
 | `~/.config/cassette-fm/soloist.key` | API key de Soloist (modo 600, **secreta**) | vos |
+| `~/.config/cassette-fm/piezas.secreto` | el secreto con el que se calculan los ids de los temas publicados (modo 600, **secreto**; se crea solo) | la radio |
 | `~/.config/cassette-fm/lan.token` | clave de oyente de la LAN (`cassette lan`) | la radio |
 | `~/.config/cassette-fm/cuenta.json` | el sitio central, tu usuario y el número de esta PC (sin secretos) | `cassette registrar` |
 | `~/.config/cassette-fm/cuenta.token` | la clave de esta PC en el sitio central (modo 600, **secreta**) | `cassette registrar` |
@@ -26,7 +27,7 @@ Se respetan `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `XDG_CACHE_HOME` y `XDG_DATA_HO
 | `~/.local/state/cassette-fm/estado.json` | última emisora, volumen, monitor y agendas de las peticiones | la radio |
 | `~/.local/state/cassette-fm/spotify-token.json` | sesión de Spotify (se renueva sola) | `cassette spotify login` |
 | `~/.local/state/cassette-fm/reinicio.json` | marcador del último reinicio automático | la radio |
-| `~/.cache/cassette-fm/` | duraciones de los temas, `spotify.json` (temas e imagen de las playlists) y `logos-playlists/` (el logo automático de las emisoras de Spotify sin `icono`) | la radio |
+| `~/.cache/cassette-fm/` | duraciones de los temas, `spotify.json` (temas e imagen de las playlists), `logos-playlists/` (el logo automático de las emisoras de Spotify sin `icono`), `piezas/` (los temas bajados de emisoras MP3 de otras cadenas, con tope y borrado de lo viejo) y `piezas-subida/` (el espacio de trabajo al recodificar los tuyos) | la radio |
 | `~/.local/share/cassette-fm/soloist/` | el binario de Soloist y su sesión | `instalar-spotify.sh` |
 | `~/.local/state/cassette-dj/guiones.jsonl` | todo lo que dijo el DJ (no se borra nunca) | el servicio DJ |
 | `~/.local/state/cassette-dj/hechos.sqlite` | caché de clima y datos de MusicBrainz | el servicio DJ |
@@ -46,6 +47,9 @@ normalizar = true          # parejiza el volumen entre temas (filtro dynaudnorm 
 ajuste_volumen_db = 0      # nivel de las emisoras locales frente a la voz del DJ y Spotify (-30 a 30 dB)
 bus_audio = true           # todo el audio sale al sink virtual radio_virtual (ver arquitectura.md)
 segundos_hasta_dormir = 60 # sin oyentes tanto tiempo, la radio se duerme sola
+ventana_mp3 = 20           # cuántos temas por delante sube esta PC de una emisora de carpeta que otra PC escucha
+subida_piezas_kbps = 4000  # tope de velocidad al subir esas piezas al sitio (kilobits por segundo)
+cache_piezas_mb = 1024     # tope de la caché local de las piezas de emisoras MP3 de otras cadenas
 ```
 
 | Clave | Por defecto | Qué es |
@@ -57,6 +61,9 @@ segundos_hasta_dormir = 60 # sin oyentes tanto tiempo, la radio se duerme sola
 | `ajuste_volumen_db` | `0` | nivel de las emisoras locales frente a la voz del DJ y a Spotify |
 | `bus_audio` | `true` | usa el bus virtual `radio_virtual`. Sin él no hay retransmisión por red ni sueño automático |
 | `segundos_hasta_dormir` | `60` | tiempo sin oyentes antes de dormirse |
+| `ventana_mp3` | `20` | de 1 a 100. Cuántos temas por delante (el que suena y los siguientes de la agenda, ≈ 1 h 20 con 20) sube esta PC al sitio de una emisora de carpeta **mientras otra PC la escucha**. Más ventana aguanta cortes de subida más largos pero sube más temas que quizá nadie oiga (~3 MB cada uno) |
+| `subida_piezas_kbps` | `4000` | de 100 a 1 000 000. Tope de velocidad al subir una pieza, para que publicar no sature tu conexión. La recodificación va aparte, a baja prioridad de CPU |
+| `cache_piezas_mb` | `1024` | de 50 a 100 000. Tope de la caché de `~/.cache/cassette-fm/piezas/`, donde se guardan los temas que bajás de emisoras MP3 de otras cadenas. Al pasarse se borra lo más viejo (nunca lo que suena ni lo que sigue) y lo que lleva más de 7 días sin usarse se borra siempre |
 
 Los tres niveles (emisoras locales, voz del DJ con `[dj] ganancia_voz_db` y Spotify con `[spotify] ajuste_volumen_db`) se
 miden en el bus, antes del volumen del monitor, así que se pueden emparejar sin tocar el volumen de la radio. Con los
@@ -103,7 +110,8 @@ La conexión con el sitio no se configura acá: la fija `cassette registrar` en 
 de arriba y [`setup.md`](setup.md#5-escuchar-desde-cualquier-lado-opcional)). Sin esos archivos, la radio no se conecta a
 nada. Una sección de la nube de una versión vieja en `config.toml` es un error: borrala y registrá la PC.
 
-Las variables del sitio (`DATABASE_URL`, `CODIGO_GRUPO`, `ADMIN_PASSWORD`, `PORT` y las de tráfico) son del contenedor, no
+Las variables del sitio (`DATABASE_URL`, `CODIGO_GRUPO`, `ADMIN_PASSWORD`, `PORT`, las de tráfico y las del almacenamiento de
+piezas, `S3_*` y `PIEZAS_*`) son del contenedor, no
 de la PC: están en [`relay/README.md`](../relay/README.md#variables).
 
 ## `estaciones.json` (las emisoras)
@@ -113,7 +121,7 @@ Una lista en el orden en que se rotan:
 ```json
 [
   {"nombre": "Lentos", "fuente": {"carpeta": "~/Música/Lentos"}, "dj": {"idioma": "es", "voz": "daniela"}},
-  {"nombre": "Otra", "fuente": {"carpeta": "/media/disco/música/otra"}},
+  {"nombre": "Otra", "fuente": {"carpeta": "/media/disco/música/otra"}, "publicar": false},
   {"nombre": "Sing", "fuente": {"spotify": "https://open.spotify.com/playlist/<id>"}, "icono": "iconos/sing.png"}
 ]
 ```
@@ -124,6 +132,7 @@ Una lista en el orden en que se rotan:
 | `fuente` | una carpeta (`{"carpeta": …}`: ruta absoluta o con `~`, en cualquier lugar del disco) **o** una playlist de Spotify (`{"spotify": …}`: link o URI). Una emisora es una u otra, no se mezclan |
 | `dj` | (opcional) pisa los ajustes de `[dj]` del `config.toml` solo para esta emisora: `voz`, `idioma`, `personalidad`, `velocidad`, `frecuencia`, `posicion_voz`… (ver [`dj.md`](dj.md)) |
 | `icono` | (opcional) imagen PNG, JPG o SVG; ruta absoluta o relativa a `~/.config/cassette-fm/`. Sin él, una emisora de Spotify usa la imagen de su playlist (ver [Logos](uso.md#logos)) |
+| `publicar` | (opcional, `true` por defecto) `false` deja una emisora de **carpeta** fuera de tu cadena en el sitio central: nadie más la ve ni la escucha. Las de Spotify se publican siempre. Ver [Emisoras de carpetas en la cadena](uso.md#emisoras-de-carpetas-en-la-cadena) |
 
 - **La primera vez** el archivo se crea solo con las subcarpetas de `raiz_musica` y los `[dj.estaciones."X"]` que hubiera
   en el `config.toml`. Desde entonces `[dj.estaciones]` del `config.toml` se ignora (avisa una vez en el log).

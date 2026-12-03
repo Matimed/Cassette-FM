@@ -224,12 +224,12 @@ dispositivo tiene su propio volumen y su propia escucha.
 
 ### El sitio central
 
-Si esta PC está registrada en un sitio, la radio se conecta sola al arrancar y publica tus emisoras de Spotify. Los
+Si esta PC está registrada en un sitio, la radio se conecta sola al arrancar y publica tus emisoras (las de Spotify y las de carpetas). Los
 comandos de la cuenta:
 
 | Comando | Qué hace |
 |---|---|
-| `cassette registrar SITIO` | crea tu cuenta en el sitio (pide usuario, nombre y el código del grupo); esta PC publica tus emisoras de Spotify |
+| `cassette registrar SITIO` | crea tu cuenta en el sitio (pide usuario, nombre y el código del grupo); esta PC publica tus emisoras |
 | `cassette registrar --link LINK` | suma esta PC a una cuenta que ya existe, con el link que da la web (**Sumar una PC**) o el administrador |
 | `cassette web` | te da el link para entrar a la web desde el celular o el navegador (un solo uso, vence en 10 minutos; con QR si hay `qrencode`) |
 | `cassette cuenta` | el sitio, tu usuario, las PCs de la cuenta y si el puente está conectado; `--cerrar-sesiones` cierra todas las sesiones de la web y `--borrar` borra la cuenta con todo lo que publicaste |
@@ -240,8 +240,9 @@ La web entra con ese link, sin contraseña. Muestra el dial con la emisora que s
 **Desasociar** una, con confirmación) y tiene **Sumar una PC**. Si tu PC está apagada o desconectada lo dice, y si se
 acabó el tráfico del mes el audio se corta («Se terminó el audio de este mes») y lo demás sigue andando.
 
-En el dial de la web solo tienen logo las emisoras de Spotify, que son las que se publican en el sitio (con su logo, si
-tienen uno); las de carpeta aparecen igual, pero con sus iniciales en vez del logo.
+En el dial de la web cada emisora publicada lleva su logo (el `icono` de `estaciones.json` o, en las de Spotify, la imagen de
+su playlist); la que no tiene aparece con sus iniciales. La web no reproduce las emisoras de carpetas de otros: las escucha
+tu receptor (una PC con cassette-fm), y la web lo escucha a él.
 
 **La web social.** Debajo del dial:
 
@@ -261,6 +262,9 @@ tienen uno); las de carpeta aparecen igual, pero con sus iniciales en vez del lo
   «Audio del mes: 1,2 de 5 GB (25 %)». Desde el 80 % aparece además una franja arriba del dial, y desde el 95 % el audio
   se corta pero la radio sigue sonando en tu PC.
 - **Por qué no suena**: si la PC no pudo cargar una emisora, la web muestra el aviso una sola vez («Rock: …»).
+- **Piezas**: en el menú ⋮ (y debajo del dial) se ve cuánto del almacenamiento de las emisoras de carpetas se usó hoy, por
+  ejemplo «Piezas de hoy: bajada 12 % del tope». Desde el 80 % de cualquier tope aparece una franja arriba del dial y el
+  sitio deja de firmar bajadas hasta que el tope se renueve (ver «Fuera del aire»).
 
 La presencia se consulta cada 3 s y las cadenas cada 15 s, solo con la página a la vista, y un 304 no trae cuerpo: dejar
 la pestaña abierta en segundo plano no gasta tráfico del sitio (salvo el estado cada 15 s mientras se escucha).
@@ -279,14 +283,47 @@ cassette tune juan/Rock      # la emisora «Rock» de la cadena de juan
 («AC/DC») sigue andando con `cassette tune AC/DC`. La API local lo ofrece también como `GET /api/cadenas`,
 `GET /api/presencia` y `POST /api/sintonizar {"usuario", "estacion"}`.
 
-- Suena **la agenda de su dueño** en tu receptor, con el audio de tu Spotify y sin las voces del DJ: si el dueño pide un tema
-  o corre la agenda, te llega solo. Tu volumen y tu escucha son tuyos.
+- Suena **la agenda de su dueño** en tu receptor, sin las voces del DJ: con el audio de tu Spotify si es una emisora de
+  Spotify, o con las piezas que baja tu PC si es una de carpetas (ver abajo). Si el dueño pide un tema o corre la agenda,
+  te llega solo. Tu volumen y tu escucha son tuyos.
 - Si Soloist no puede cargar un tema, lo saltea solo en tu receptor y en el próximo corte te reenganchás con la agenda.
 - Un pedido que hagas en una ajena es solo para vos: no lo ve nadie más y se pierde al volver a sintonizarla o cuando el dueño cambia su agenda.
 - Si el dueño la borra o la renombra, tu radio se apaga con un aviso. Sin conexión con el sitio, la que suena sigue y
   sintonizar otra ajena falla con «no hay conexión con el sitio central» (tus emisoras andan igual); al volver la conexión
-  se pone al día sola. Para escuchar una ajena hace falta Spotify configurado.
+  se pone al día sola. Para escuchar una ajena **de Spotify** hace falta Spotify configurado; para una de carpetas, no.
 - Nadie puede cambiarte la emisora, ni vos a nadie: cada cuenta maneja solo sus propios receptores.
+
+### Emisoras de carpetas en la cadena
+
+Las emisoras de carpetas de la PC que publica también entran en la cadena (si el sitio tiene almacenamiento de piezas:
+`cassette cuenta` lo dice), y cualquiera del grupo las sintoniza con `cassette tune juan/Rock` o desde el dial, **sin
+Spotify**. Para no publicar una, ponele `"publicar": false` en `estaciones.json` y `cassette rescan`.
+
+**Si publicás.** No hay nada que hacer: mientras alguien más (otro usuario, u otra PC tuya) escuche una emisora tuya,
+tu PC va recodificando y subiendo en segundo plano los próximos temas (el que suena y unos 20 por delante), a baja
+prioridad de CPU y con tope de velocidad de subida. Tu PC tiene que estar prendida y conectada: si la apagás, la emisora
+sigue sonando para los demás mientras queden piezas ya subidas y después pasa a *fuera del aire*. Tu propia radio no
+cambia: seguís escuchando tus carpetas directo del disco, con el mismo orden de siempre. De tu PC solo sale audio de
+temas de emisoras publicadas, y nunca una ruta ni un nombre de archivo (cada tema se identifica con un código que no deja
+adivinar la ruta). Un tema de más de ~67 minutos no se sube. Los `.m4a` se recodifican con gst-libav (lo instala el
+instalador).
+
+**Si escuchás una ajena.** Tu PC baja a `~/.cache/cassette-fm/piezas/` el tema que suena y los dos siguientes y los toca
+con su propio mpv, en el mismo segundo que el dueño (1–2 s de diferencia). Al sintonizar en frío suena la estática unos
+segundos, mientras el dueño recodifica y sube el tema, y entra en el segundo justo cuando llega. La caché tiene tope
+(`cache_piezas_mb`) y se vacía sola de lo que lleva más de 7 días.
+
+**Fuera del aire.** Cuando la emisora ajena no tiene la pieza del tema que tiene que sonar, el applet, el dial (el de
+logos y el de la terminal), `cassette status` y la tarjeta de la web muestran «fuera del aire» en lugar del tema. Pasa
+cuando:
+
+- la PC del dueño está apagada o desconectada y ya se acabaron las piezas subidas, o
+- el sitio dejó de firmar bajadas, porque se llegó al 80 % de un tope diario del almacenamiento gratuito (se renueva a las
+  00:00 UTC, las 21:00 de Buenos Aires) o a tu límite por hora de links.
+
+Una emisora tuya nunca aparece fuera del aire. La radio reintenta sola (cada 30 s, y cada 5 min con un tope) y vuelve en
+cuanto llega la pieza; no hace falta tocar nada. Con los topes del plan gratuito alcanzan unas 20 horas de escucha de
+emisoras MP3 ajenas por día entre todo el grupo.
 
 ## Si algo falla
 

@@ -1,9 +1,10 @@
 # Sitio central de cassette-fm
 
 El sitio donde se encuentran las radios de todos. Cada PC se registra con una cuenta y se conecta **hacia afuera** al
-sitio con su token (el puente, protocolo 2); el sitio le pasa las órdenes de la web (sintonizar, siguiente, anterior),
+sitio con su token (el puente, protocolo 3); el sitio le pasa las órdenes de la web (sintonizar, siguiente, anterior),
 reparte el audio de cada PC a los oyentes de su cuenta, guarda la cadena que publica cada una (catálogo, agenda y logo
-de cada emisora de Spotify; de las de carpeta no guarda nada, y la web las muestra con sus iniciales) y cuenta el tráfico del mes para cortar el audio antes del límite del hosting. La PC sube
+de cada emisora; de las de carpeta, el audio no pasa por acá: viaja como piezas por un bucket S3 donde el sitio solo reserva
+lugar, firma links y cuenta lo que se usa) y cuenta el tráfico del mes para cortar el audio antes del límite del hosting. La PC sube
 cada calidad una sola vez, y solo mientras alguien la escucha.
 
 Diseño: [`docs/superpowers/specs/2026-11-26-plataforma-social-design.md`](../docs/superpowers/specs/2026-11-26-plataforma-social-design.md).
@@ -19,6 +20,24 @@ Diseño: [`docs/superpowers/specs/2026-11-26-plataforma-social-design.md`](../do
 | `LIMITE_TRAFICO_GB` | Tráfico de salida por mes que da el hosting, en GB (10⁹ bytes). Por defecto 5 (el de Render gratis). |
 | `CORTE_TRAFICO` | Fracción del límite a la que se corta el audio (todo lo demás sigue andando). Por defecto 0.95. |
 | `AVISO_TRAFICO` | Fracción del límite a la que la web avisa. Por defecto 0.80; tiene que ser menor que `CORTE_TRAFICO`. |
+| `S3_ENDPOINT` | El endpoint S3 del bucket de las piezas, `https://host` (sin camino ni usuario). Con B2: `https://s3.<región>.backblazeb2.com`. |
+| `S3_BUCKET` | El nombre del bucket (privado). |
+| `S3_ACCESS_KEY_ID` | El `keyID` de una clave limitada a ese bucket, con lectura, escritura, listado y borrado. |
+| `S3_SECRET_ACCESS_KEY` | La clave secreta de la anterior. |
+| `S3_REGION` | La región con la que se firma. Por defecto `auto` (R2); con B2 es la del endpoint (`us-east-005`). |
+| `PIEZAS_MAX_GB` | Lo máximo que guarda el sitio en el bucket, en GB (10⁹ bytes; acepta decimales). Por defecto 9; antes de reservar borra lo menos usado. |
+| `PIEZAS_LINKS_HORA` | Links de bajada que entrega por hora a cada cuenta. Por defecto 240. |
+| `PIEZAS_LIMITE_B_DIA` | Operaciones clase B (`GetObject`, `HeadObject`) por día UTC de la cuenta gratis. Por defecto 2500. |
+| `PIEZAS_LIMITE_C_DIA` | Operaciones clase C (`ListObjectsV2`) por día UTC. Por defecto 2500. |
+| `PIEZAS_LIMITE_SALIDA_DIA_GB` | GB de bajada por día UTC. Por defecto 1. |
+| `PIEZAS_LIMITE_A`, `PIEZAS_LIMITE_B` | Operaciones clase A y B por mes. Por defecto 0. |
+| `PIEZAS_LIMITE_SALIDA_GB` | GB de bajada por mes. Por defecto 0. |
+
+Las cuatro `S3_*` obligatorias (`S3_ENDPOINT`, `S3_BUCKET`, `S3_ACCESS_KEY_ID` y `S3_SECRET_ACCESS_KEY`) van juntas o ninguna:
+sin ellas el sitio anda igual pero **no ofrece piezas**, y las emisoras de carpetas no se publican. En todos los `PIEZAS_LIMITE_*`,
+**0 es «sin límite»** y nunca corta. Los topes por día (UTC) y por mes son los del plan gratuito del proveedor, y el sitio
+**deja de firmar links al 80 % de cualquiera** (ver «El almacenamiento de las piezas»). Los valores por defecto son los de la
+cuenta gratis de Backblaze B2, que solo tiene topes diarios, que el proveedor hace cumplir.
 
 Ni las claves ni la URL de la base aparecen en el log, tampoco cuando la base no contesta.
 
@@ -34,6 +53,33 @@ memoria, así que casi no la consulta.
    `postgresql://<usuario>:<clave>@<host>.neon.tech/<base>?sslmode=require`
 
 Las tablas se crean solas la primera vez.
+
+### El almacenamiento de las piezas
+
+Las emisoras de carpetas se comparten como **piezas**: cada tema, recodificado a Ogg Opus por la PC de su dueño, se sube a un
+bucket S3 privado y los oyentes lo bajan de ahí. El audio **no pasa por el sitio**: el sitio lleva el índice (en memoria, y
+en Postgres cada 10 minutos si cambió), reserva lugar, borra lo menos usado y firma links.
+
+- **El bucket** (cómo crearlo en Backblaze B2, con su clave limitada y la regla de 7 días bajo `temas/`):
+  [`docs/setup.md`](../docs/setup.md#51-montar-el-sitio-una-sola-vez). Los objetos son `temas/<cuenta>/<id>.opus`.
+- **Qué firma el sitio.** Subida: solo a la PC que publica, para una pieza que reservó, con el tamaño y el tipo firmados y
+  300 s de vida. Bajada: a cuentas con sesión, de piezas listas de emisoras publicadas, con 120 s de vida y hasta
+  `PIEZAS_LINKS_HORA` por hora y cuenta. Una PC no quema la cuota: 100 reservas vigentes, 3 verificaciones por reserva y 300
+  operaciones por hora.
+- **El tope.** El sitio cuenta cada link firmado y cada pedido al bucket, por mes y por día UTC (`uso_piezas`). Al 80 % de
+  cualquier tope, o de `PIEZAS_MAX_GB`, deja de firmar: las emisoras MP3 ajenas quedan *fuera del aire* y la web lo dice, y
+  el resto del sitio sigue andando. El corte por un tope del día se levanta solo a las 00:00 UTC.
+- **El uso** se ve en `GET /api/estado`, en `piezas`: `{usado, max, mes, dia, limites, cortado, aviso}`. `cortado` es el
+  motivo del corte (o `null`).
+- **`POST /admin/piezas/reanudar`** (con la clave de administración, ver «Administración») levanta un **corte manual**
+  (que el sitio lee al arrancar de la clave `corte_piezas` de la tabla `ajustes`: hoy no hay ruta para fijarlo, se escribe
+  ahí a mano) y contesta `{"cortado": motivo-o-null}`. No levanta un corte por tope
+  del plan: ese se va solo cuando el mes o el día lo permiten, y la respuesta trae el motivo que sigue vigente. Sin
+  clave, 401.
+
+```fish
+curl -s -X POST -H @$h https://<servicio>.onrender.com/admin/piezas/reanudar     # con el archivo de encabezados de «Administración»
+```
 
 ## Probarlo en esta PC
 
@@ -135,7 +181,7 @@ el splash oscuro; la reproducción sigue con la pantalla apagada y se maneja des
 | `GET /entrar/<link>` | cualquiera | La página con el botón *Entrar* (no gasta el link ni dice de quién es). |
 | `POST /entrar` (formulario, campo `link`) | cualquiera | El botón: gasta el link, pone la cookie y manda a `/`; si el link no vale, a `/?entrar=vencido` (o `/?entrar=bloqueado`). Un formulario de otro sitio (`Origin` ajeno) recibe 403. |
 | `POST /api/salir` | sesión | Borra la cookie. |
-| `GET /api/estado` | sesión | `{usuario, nombre, receptor, receptores, calidades, trafico}`; con `?pc=<id>` el `receptor` es esa PC (de tu cuenta, en línea o no; 404 si no es tuya). La web guarda la elegida y la manda en todas sus llamadas. |
+| `GET /api/estado` | sesión | `{usuario, nombre, receptor, receptores, calidades, trafico, piezas}` (`piezas` es `null` sin almacenamiento); con `?pc=<id>` el `receptor` es esa PC (de tu cuenta, en línea o no; 404 si no es tuya). La web guarda la elegida y la manda en todas sus llamadas. |
 | `POST /api/sintonizar` `{usuario?, estacion}` | sesión | Orden al receptor elegido (o al de `?pc=<id>`, que tiene que ser de tu cuenta: si no, 404); también `/api/siguiente` y `/api/anterior`. Sin `usuario` (o con el tuyo) es una emisora tuya; con el de otra cuenta, la receptora pide la emisora al sitio. 404 si ese usuario o esa emisora no existen en la cadena publicada; 503 sin receptor en línea. |
 | `GET /api/cadenas` | sesión | Con `ETag`/`If-None-Match` (304 si no cambió). `{cadenas: [{usuario, nombre, emisoras: [{nombre, icono, oyentes: [{usuario, nombre}]}]}]}`: las cadenas de todos, la tuya primero, con el logo (`icono` es una ruta `/api/icono/…?v=`) y quién escucha cada emisora, sin contarte a vos. |
 | `GET /api/presencia` | sesión | `{escuchando: [{usuario, nombre, sintonia: {usuario, emisora}}]}`: quién escucha qué (una vez por cuenta, sin quien pregunta). Con `ETag`/`If-None-Match`: 304 si no cambió. |
@@ -150,6 +196,7 @@ el splash oscuro; la reproducción sigue con la pantalla apagada y se maneja des
 | `GET /admin/cuentas` | administración | `[{usuario, nombre, pcs}]`. |
 | `DELETE /admin/cuentas/<usuario>` | administración | Borra una cuenta. |
 | `POST /admin/cuentas/<usuario>/link-pc` | administración | `{url}` para asociar una PC nueva a esa cuenta. |
+| `POST /admin/piezas/reanudar` | administración | Levanta un corte manual de las piezas: `{cortado}` con el motivo que sigue vigente, o `null`. 404 si el sitio no tiene piezas. |
 | `GET /salud` | cualquiera | `ok`. |
 
 El *receptor elegido* es, entre las PCs de la cuenta conectadas, la que tiene oyentes de la web; si ninguna, la que dice
@@ -160,7 +207,8 @@ Los pedidos JSON van con `Content-Type: application/json` y hasta 4 KB.
 otra cuenta. Por el control (`/casa/control`) el sitio contesta `pedir_emisora` con el catálogo, la agenda y el desfase de
 reloj del dueño; empuja `agenda_ajena` y `emisora_quitada` solo a las PCs sintonizadas en esa emisora y reparte el
 `directorio` y la `presencia` a todas, a lo sumo una vez por segundo y solo si cambiaron (el tráfico cuenta). Los mensajes
-están en [`docs/arquitectura.md`](../docs/arquitectura.md#escuchar-por-la-red).
+están en [`docs/arquitectura.md`](../docs/arquitectura.md#escuchar-por-la-red), junto con los de las piezas (`oyentes_mp3`,
+`reservar_pieza`, `pedir_piezas`…).
 
 ## Administración
 

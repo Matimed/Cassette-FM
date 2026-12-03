@@ -271,9 +271,47 @@ cuenta de la parte E; sin ella se prueba la cadena propia.
 
    (Con la fecha de tu copia.)
 
+## H. Emisoras de carpetas (las piezas en Backblaze B2)
+
+Para que las emisoras de carpetas se compartan, el sitio de desarrollo necesita el bucket de B2 (diseño en
+[`2026-12-01-cadenas-mp3-r2-design.md`](superpowers/specs/2026-12-01-cadenas-mp3-r2-design.md); el bucket, la clave y la
+regla de 7 días, en [`setup.md`](setup.md#51-montar-el-sitio-una-sola-vez)). **Lo que hay que cargar en Render** (servicio
+`cassette-fm-dev` → *Environment*), sin escribir ningún valor secreto en el repo ni en un chat:
+
+| Variable | Valor |
+|---|---|
+| `S3_ENDPOINT` | `https://s3.us-east-005.backblazeb2.com` |
+| `S3_REGION` | `us-east-005` (la del endpoint: sin ella se firma con `auto`, y con B2 hay que poner la región real) |
+| `S3_BUCKET` | `cassette-fm-piezas-dev` |
+| `S3_ACCESS_KEY_ID` | el `keyID` de la clave limitada a ese bucket (lectura, escritura, listado y borrado) |
+| `S3_SECRET_ACCESS_KEY` | la `applicationKey` de esa clave (B2 la muestra una sola vez: guardala en `~/.config/cassette-fm-dev/sitio-dev.env`, que ya es modo 600, y no en el repo) |
+| `PIEZAS_LIMITE_B_DIA` | `2500` (clase B por día: lo que tiene la cuenta gratis) |
+| `PIEZAS_LIMITE_C_DIA` | `2500` (clase C por día) |
+| `PIEZAS_LIMITE_SALIDA_DIA_GB` | `1` (bajada por día) |
+| `PIEZAS_LIMITE_A`, `PIEZAS_LIMITE_B`, `PIEZAS_LIMITE_SALIDA_GB` | `0` (sin tope mensual: B2 gratis no los tiene) |
+
+Los cuatro últimos grupos son los valores por defecto de la imagen, así que no hace falta cargarlos salvo que quieras
+cambiar un tope; las cinco `S3_*` sí. `PIEZAS_MAX_GB` (9 por defecto) tampoco hace falta. Después, *Manual Deploy* →
+*Deploy latest reference* con la imagen `:dev` reconstruida (ver «Cuando cambie el código del sitio»).
+
+**Comprobar que el sitio las ve.** En el log de Render no tiene que aparecer ningún error de configuración al arrancar, y
+`cassette-dev cuenta` en esta PC tiene que decir «el sitio guarda las piezas de las emisoras de carpetas» (si dice que no
+tiene almacenamiento, faltan las `S3_*` o están incompletas).
+
+**La prueba.** Con la notebook como segunda cuenta (parte E) y una emisora de carpeta de esta PC:
+
+1. En la notebook, `cassette tune <usuario de esta PC>/<emisora de carpeta>`. Al principio suena la estática; anotá cuántos
+   segundos tarda en entrar el tema (el dueño lo recodifica y sube en frío).
+2. Comparalo al oído con esta PC (`cassette-dev on`, misma emisora): tiene que haber 1–2 s de diferencia como mucho.
+3. Cortá la red de esta PC 5 minutos: la notebook no tiene que notarlo (la ventana ya subió ~20 temas).
+4. Apagá `cassette-fm-dev` en esta PC y esperá a que se acaben las piezas subidas: la notebook tiene que mostrar «fuera del
+   aire» (applet, `cassette status`, la web).
+5. Mirá `/api/estado` (campo `piezas`) o el menú ⋮ de la web, y comparalo con el panel de B2 (*Caps & Alerts*, *Reports*):
+   las operaciones y la bajada tienen que cuadrar con lo contado.
+
 ## Volver atrás
 
-- Sitio de desarrollo: borrarlo en Render y el proyecto en Neon. No afecta a nada más.
+- Sitio de desarrollo: borrarlo en Render y el proyecto en Neon (y, si ya no lo vas a usar, el bucket de B2 y su clave). No afecta a nada más.
 - Instancia de desarrollo: `systemctl --user disable --now cassette-fm-dev cassette-soloist-dev` y borrar
   `~/.local/share/cassette-fm/dev`.
 - La radio de siempre no cambia en ningún caso; su respaldo de antes de separarla está en
