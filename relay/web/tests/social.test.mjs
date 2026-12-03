@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   cadenaDeRuta, filasAhora, rotuloCadena, emisorasDelDial, esLaQueSuena, puedeSintonizar,
-  textoOyentes, textoTrafico, avisoNuevo, conPc,
+  textoOyentes, textoTrafico, textoPiezas, avisoNuevo, conPc,
 } from "../social.js";
 
 const CADENAS = {
@@ -112,6 +112,44 @@ test("test_texto_trafico", () => {
     { texto: "Se terminó el audio de este mes: la radio sigue sonando en tu PC", nivel: "cortado" });
   assert.equal(textoTrafico({ usado: 0, limite: 2.5 * G, aviso: false, cortado: false }).texto, "Audio del mes: 0,0 de 2,5 GB (0 %)");
   assert.deepEqual(textoTrafico(null), { texto: "", nivel: "ok" });
+});
+
+const PIEZAS = (dia, extra = {}) => ({
+  usado: 0, max: 9 * 1_000_000_000, aviso: false, cortado: null,
+  mes: { clase_a: 3, clase_b: 40, clase_c: 1, salida: 0, almacenamiento: 0 },
+  dia: { clase_b: 0, clase_c: 0, salida: 0, ...dia },
+  limites: { mes: { clase_a: null, clase_b: null, salida: null }, dia: { clase_b: 2500, clase_c: 2500, salida: 1_000_000_000 } },
+  ...extra,
+});
+
+test("test_texto_piezas", () => {
+  assert.deepEqual(textoPiezas(null), { texto: "", nivel: "ok" });
+  assert.deepEqual(textoPiezas(undefined), { texto: "", nivel: "ok" });
+  assert.deepEqual(textoPiezas(PIEZAS({ clase_b: 25 })), { texto: "Piezas de hoy: lecturas 1 % del tope", nivel: "ok" });
+  // el rubro más usado del día manda
+  assert.equal(textoPiezas(PIEZAS({ clase_b: 25, salida: 300_000_000 })).texto, "Piezas de hoy: bajada 30 % del tope");
+  assert.equal(textoPiezas(PIEZAS({ clase_c: 1000 })).texto, "Piezas de hoy: listados 40 % del tope");
+});
+
+test("test_texto_piezas_avisa_al_80_por_ciento_de_cualquier_rubro", () => {
+  assert.deepEqual(textoPiezas(PIEZAS({ clase_b: 2000 })), { texto: "Piezas de hoy: lecturas 80 % del tope", nivel: "aviso" });
+  assert.deepEqual(textoPiezas(PIEZAS({ clase_b: 1999 })), { texto: "Piezas de hoy: lecturas 79 % del tope", nivel: "ok" });
+  assert.equal(textoPiezas(PIEZAS({ salida: 800_000_000 })).nivel, "aviso");
+  assert.equal(textoPiezas(PIEZAS({ clase_c: 2000 })).nivel, "aviso");
+  const mensual = PIEZAS({}, { mes: { clase_a: 0, clase_b: 90, clase_c: 0, salida: 0 },
+    limites: { mes: { clase_a: null, clase_b: 100, salida: null }, dia: { clase_b: null, clase_c: null, salida: null } } });
+  assert.deepEqual(textoPiezas(mensual), { texto: "Piezas del mes: lecturas 90 % del tope", nivel: "aviso" });
+});
+
+test("test_texto_piezas_cortadas", () => {
+  const t = textoPiezas(PIEZAS({ clase_b: 2000 }, { cortado: "el uso del día de clase_b llegó al 80 % del plan gratuito", aviso: true }));
+  assert.equal(t.nivel, "cortado");
+  assert.match(t.texto, /^Piezas en pausa: el uso del día de clase_b/);
+});
+
+test("test_texto_piezas_sin_topes_no_muestra_nada", () => {
+  const sin = PIEZAS({}, { limites: { mes: { clase_a: null, clase_b: null, salida: null }, dia: { clase_b: null, clase_c: null, salida: null } } });
+  assert.deepEqual(textoPiezas(sin), { texto: "", nivel: "ok" });
 });
 
 test("test_aviso_nuevo_solo_una_vez", () => {

@@ -166,6 +166,7 @@ class Api:
         r.add_get("/admin/cuentas", self.admin_cuentas)
         r.add_delete("/admin/cuentas/{usuario}", self.admin_borrar)
         r.add_post("/admin/cuentas/{usuario}/link-pc", self.admin_link_pc)
+        r.add_post("/admin/piezas/reanudar", self.admin_reanudar_piezas)
 
     # --- credenciales ---
 
@@ -408,7 +409,8 @@ class Api:
                 "pc": receptor.pc.id, "nombre": receptor.pc.nombre, "en_linea": receptor.en_linea,
                 "visto_hace": receptor.visto_hace(),
                 "radio": self._radio(receptor)},
-            "receptores": receptores, "calidades": list(CALIDADES), "trafico": self._trafico.estado()})
+            "receptores": receptores, "calidades": list(CALIDADES), "trafico": self._trafico.estado(),
+            "piezas": None if self._piezas is None else self._piezas.estado()})
 
     async def _orden(self, request: web.Request, tipo: str, **campos) -> web.Response:
         receptor = self._receptor(request)
@@ -587,3 +589,12 @@ class Api:
         if cuenta is None:
             return _error(404, "ese usuario no existe")
         return await self._link_pc(request, cuenta.id)
+
+    async def admin_reanudar_piezas(self, request: web.Request) -> web.Response:
+        """Levanta un corte manual de las piezas. Un corte por tope del plan (mes o día) no se levanta a mano: la
+        respuesta trae el motivo que sigue vigente, si lo hay."""
+        if self._piezas is None:
+            return _error(404, "este sitio no tiene piezas")
+        self._piezas.reanudar()
+        _log.warning("administración: se reanudaron las piezas")
+        return web.json_response({"cortado": self._piezas.motivo_del_corte()})

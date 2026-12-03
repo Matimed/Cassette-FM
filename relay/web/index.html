@@ -134,12 +134,12 @@
 
   /* el dial social: la franja del tráfico, la cadena de lo que suena, Ahora y las cadenas */
   body:not(.login) #app { justify-content: flex-start; padding-top: calc(calc(64 * var(--u)) + env(safe-area-inset-top)); padding-bottom: calc(calc(36 * var(--u)) + env(safe-area-inset-bottom)); }
-  #franja { padding: calc(8 * var(--u)) calc(16 * var(--u)); border-radius: calc(12 * var(--u)); font-size: .85rem; text-align: center; max-width: 100%; }
-  #franja.aviso { background: #d9822b33; color: #ffd9a8; }
-  #franja.cortado { background: #b3403a55; color: #ffd6d0; }
+  #franja, #franja-piezas { padding: calc(8 * var(--u)) calc(16 * var(--u)); border-radius: calc(12 * var(--u)); font-size: .85rem; text-align: center; max-width: 100%; }
+  #franja.aviso, #franja-piezas.aviso { background: #d9822b33; color: #ffd9a8; }
+  #franja.cortado, #franja-piezas.cortado { background: #b3403a55; color: #ffd6d0; }
   #cadena-dial { font-size: .75rem; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--acento); }
-  #trafico-pie { font-size: .75rem; color: var(--tenue); text-align: center; }
-  #trafico-menu { padding: calc(6 * var(--u)) calc(10 * var(--u)); font-size: .8rem; color: var(--tenue); max-width: calc(260 * var(--u)); }
+  #trafico-pie, #piezas-pie { font-size: .75rem; color: var(--tenue); text-align: center; }
+  #trafico-menu, #piezas-menu { padding: calc(6 * var(--u)) calc(10 * var(--u)); font-size: .8rem; color: var(--tenue); max-width: calc(260 * var(--u)); }
   #social { width: min(calc(860 * var(--u)), 100%); display: flex; flex-direction: column; gap: calc(18 * var(--u)); margin-top: calc(26 * var(--u)); }
   #social section { display: flex; flex-direction: column; gap: calc(10 * var(--u)); padding: calc(16 * var(--u)); border-radius: calc(18 * var(--u)); background: var(--caja);
     backdrop-filter: blur(calc(12 * var(--u))); -webkit-backdrop-filter: blur(calc(12 * var(--u))); }
@@ -171,7 +171,7 @@
   body.movil header { padding-left: calc(16 * var(--u)); padding-right: calc(8 * var(--u)); }
   body.movil #menu-btn { display: flex; }
   body.movil #barra, body.movil #cal-web { display: none; }
-  body.movil #trafico-pie { display: none; }
+  body.movil #trafico-pie, body.movil #piezas-pie { display: none; }
   body.movil #radio { gap: calc(14 * var(--u)); }
   body.movil #fila { -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 9%, #000 91%, transparent 100%); mask-image: linear-gradient(90deg, transparent 0, #000 9%, #000 91%, transparent 100%); }
   body.movil #textos { width: min(calc(340 * var(--u)), 100%); }
@@ -208,6 +208,7 @@
     <button id="sumar-menu">Sumar una PC</button>
     <hr>
     <div id="trafico-menu" hidden></div>
+    <div id="piezas-menu" hidden></div>
     <button id="salir-menu">Salir</button>
   </div>
 
@@ -226,6 +227,7 @@
 
   <main id="radio" hidden>
     <div id="franja" role="status" hidden></div>
+    <div id="franja-piezas" role="status" hidden></div>
     <div id="fila" role="listbox" aria-label="Emisoras">
       <div id="halo"></div>
       <div id="sobre"><span><svg class="i"><use href="#i-play"/></svg></span></div>
@@ -249,6 +251,7 @@
     </div>
     <div id="pcs" hidden></div>
     <div id="trafico-pie" hidden></div>
+    <div id="piezas-pie" hidden></div>
     <audio id="audio" preload="none"></audio>
   </main>
 
@@ -257,7 +260,7 @@
 <div id="aviso" role="status"></div>
 
 <script type="module">
-import { cadenaDeRuta, filasAhora, rotuloCadena, emisorasDelDial, esLaQueSuena, puedeSintonizar, textoOyentes, textoTrafico, avisoNuevo, conPc } from "/web/social.js";
+import { cadenaDeRuta, filasAhora, rotuloCadena, emisorasDelDial, esLaQueSuena, puedeSintonizar, textoOyentes, textoTrafico, textoPiezas, avisoNuevo, conPc } from "/web/social.js";
 
 const $ = (id) => document.getElementById(id);
 const audio = $("audio"), fila = $("fila");
@@ -842,6 +845,14 @@ function pintarTrafico(trafico) {
   $("franja").hidden = t.nivel === "ok"; $("franja").textContent = t.texto; $("franja").className = t.nivel;
 }
 
+/* ---------- piezas: el uso del almacenamiento de las emisoras de carpetas ---------- */
+function pintarPiezas(piezas) {
+  const t = textoPiezas(piezas);
+  $("piezas-menu").textContent = $("piezas-pie").textContent = t.texto;
+  $("piezas-menu").hidden = !t.texto; $("piezas-pie").hidden = !t.texto || t.nivel !== "ok";        // con aviso ya está la franja
+  $("franja-piezas").hidden = t.nivel === "ok"; $("franja-piezas").textContent = t.texto; $("franja-piezas").className = t.nivel;
+}
+
 /* ---------- estado ---------- */
 let firmaCal = "", ultimoEstado = 0;
 // La lista del dial es la cadena de lo que suena; lo que suena y el pedido en curso mandan sobre dónde está el dial.
@@ -875,6 +886,7 @@ async function actualizar(primera) {
   estado = e; usuario = e.usuario || ""; enLinea = !!(e.receptor && e.receptor.en_linea);
   pintarPcs(e.receptores || [], e.receptor);
   pintarTrafico(e.trafico);
+  pintarPiezas(e.piezas);
   if (sinAudio && escuchando && puedeEscuchar()) { sinAudio = false; abrirAudio(); }     // volvió la PC o el mes: retoma el audio
   const cal = (e.calidades && e.calidades.length ? e.calidades : [32, 64, 96, 160]);
   if (JSON.stringify(cal) !== firmaCal) { firmaCal = JSON.stringify(cal); pintarCalidades(cal); }

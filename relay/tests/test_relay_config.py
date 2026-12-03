@@ -92,9 +92,10 @@ S3_COMPLETO = {"S3_ENDPOINT": "https://s3.ejemplo.com", "S3_ACCESS_KEY_ID": "id-
 def test_sin_variables_s3_no_hay_almacenamiento():
     a = desde_entorno(BASE)
     assert a.s3 is None
-    assert (a.piezas_max_bytes, a.piezas_links_hora, a.piezas_limite_a, a.piezas_limite_b) == (
-        9_000_000_000, 240, 1_000_000, 10_000_000)
-    assert (a.piezas_limite_salida, a.piezas_corte, a.piezas_guardar_cada) == (None, 0.80, 600.0)
+    assert (a.piezas_max_bytes, a.piezas_links_hora) == (9_000_000_000, 240)
+    assert (a.piezas_limite_a, a.piezas_limite_b, a.piezas_limite_salida) == (0, 0, None)      # B2: sin topes mensuales
+    assert (a.piezas_limite_b_dia, a.piezas_limite_c_dia, a.piezas_limite_salida_dia) == (2500, 2500, 1_000_000_000)
+    assert (a.piezas_corte, a.piezas_guardar_cada) == (0.80, 600.0)
 
 
 def test_lee_el_almacenamiento_s3():
@@ -158,3 +159,25 @@ def test_endpoint_s3_invalido_es_error_sin_el_valor(crudo):
     with pytest.raises(ErrorConfig, match="S3_ENDPOINT") as e:
         desde_entorno({**BASE, **S3_COMPLETO, "S3_ENDPOINT": crudo})
     assert (crudo == "https://" or crudo not in str(e.value)) and "clave-secreta" not in str(e.value)
+
+
+def test_limites_diarios_y_mensuales_de_las_piezas():
+    a = desde_entorno({**BASE, "PIEZAS_LIMITE_B_DIA": "100", "PIEZAS_LIMITE_C_DIA": "200",
+                       "PIEZAS_LIMITE_SALIDA_DIA_GB": "0.5", "PIEZAS_LIMITE_A": "5", "PIEZAS_LIMITE_B": "6"})
+    assert (a.piezas_limite_b_dia, a.piezas_limite_c_dia, a.piezas_limite_salida_dia) == (100, 200, 500_000_000)
+    assert (a.piezas_limite_a, a.piezas_limite_b) == (5, 6)
+
+
+def test_un_limite_en_cero_es_sin_limite():
+    a = desde_entorno({**BASE, "PIEZAS_LIMITE_B_DIA": "0", "PIEZAS_LIMITE_C_DIA": "0", "PIEZAS_LIMITE_SALIDA_DIA_GB": "0",
+                       "PIEZAS_LIMITE_A": "0", "PIEZAS_LIMITE_B": "0", "PIEZAS_LIMITE_SALIDA_GB": "0"})
+    assert (a.piezas_limite_b_dia, a.piezas_limite_c_dia, a.piezas_limite_salida_dia) == (0, 0, None)
+    assert (a.piezas_limite_a, a.piezas_limite_b, a.piezas_limite_salida) == (0, 0, None)
+
+
+@pytest.mark.parametrize("extra", [{"PIEZAS_LIMITE_B_DIA": "-1"}, {"PIEZAS_LIMITE_C_DIA": "1.5"},
+                                   {"PIEZAS_LIMITE_SALIDA_DIA_GB": "-1"}, {"PIEZAS_LIMITE_A": "mucho"},
+                                   {"PIEZAS_LIMITE_B": "-3"}])
+def test_limites_diarios_invalidos(extra):
+    with pytest.raises(ErrorConfig, match=next(iter(extra))):
+        desde_entorno({**BASE, **extra})

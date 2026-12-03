@@ -1,11 +1,13 @@
 import asyncio
 import calendar
 import dataclasses
+import json
 import time
 
 import pytest
 
-from ayudas_relay import AJUSTES_RAPIDOS, CUENTAS, PIEZAS, RelayEnHilo, S3Falso, bearer, esperar, registrar
+from ayudas_relay import (ADMIN, AJUSTES_RAPIDOS, CUENTAS, PIEZAS, RelayEnHilo, S3Falso, bearer, entrar, esperar,
+                          registrar)
 from cassette_relay.almacen import AlmacenMemoria
 from cassette_relay.config import Ajustes, ConfigS3
 from cassette_relay.s3 import S3
@@ -347,7 +349,7 @@ def test_cambio_de_mes_reinicia_contadores_pero_no_un_corte_manual():
         assert piezas.cortado()                                     # por uso
         reloj.t = _t(2027, 1, 2)
         assert not piezas.cortado()
-        assert piezas.uso_del_mes() == {"clase_a": 0, "clase_b": 0, "salida": 0, "almacenamiento": 1}
+        assert piezas.uso_del_mes() == {"clase_a": 0, "clase_b": 0, "clase_c": 0, "salida": 0, "almacenamiento": 1}
         assert piezas.bajada(2, 1, A)["estado"] == "lista"
         piezas.cortar("el proveedor dice que el uso real pasó el 90 %")
         assert piezas.cortado()
@@ -395,6 +397,128 @@ def test_sucio_dice_si_hay_algo_que_guardar():
     correr(escenario)
 
 
+# --- topes diarios de B2 ---
+
+def test_dos_mil_links_de_bajada_en_el_dia_cortan_y_a_las_cero_utc_vuelve_a_firmar():
+    async def escenario(piezas, s3, reloj):
+        await subir(piezas, s3, 1, A, 1)                 # el head de la verificación es 1 de clase B
+        for i in range(1998):
+            assert piezas.bajada(2 + i, 1, A)["estado"] == "lista"
+        assert piezas.uso_del_dia()["clase_b"] == 1999 and not piezas.cortado()
+        assert piezas.bajada(5000, 1, A)["estado"] == "lista"       # el 2.000.º del día: 80 % de 2.500
+        assert piezas.cortado() and piezas.bajada(5001, 1, A) == {"estado": "cortado"}
+        assert "clase_b" in piezas.motivo_del_corte() and "día" in piezas.motivo_del_corte()
+        assert (await piezas.reservar(1, B, 1)) == {"estado": "cortado"}
+        reloj.t = _t(2026, 12, 16, 0)                                # pasan las 00:00 UTC
+        assert not piezas.cortado() and piezas.motivo_del_corte() is None
+        assert piezas.uso_del_dia() == {"clase_b": 0, "clase_c": 0, "salida": 0}
+        assert piezas.bajada(5001, 1, A)["estado"] == "lista"
+        assert piezas.uso_del_mes()["clase_b"] == 2001               # el mes sigue sumando
+    correr(escenario, piezas_max_bytes=100, piezas_links_hora=10**6, piezas_limite_b=0, piezas_limite_a=0)
+
+
+def test_el_dia_se_corta_a_las_cero_utc_y_no_a_la_medianoche_local():
+    async def escenario(piezas, s3, reloj):
+        await subir(piezas, s3, 1, A, 1)
+        reloj.t = _t(2026, 12, 15, 23) + 3599                        # 23:59:59 UTC
+        for i in range(3):
+            assert piezas.bajada(2 + i, 1, A)["estado"] == "lista"
+        assert piezas.cortado()
+        reloj.t += 1                                                 # 00:00:00 UTC del día siguiente
+        assert not piezas.cortado()
+    correr(escenario, piezas_max_bytes=100, piezas_limite_b_dia=5, piezas_limite_a=0, piezas_limite_b=0)
+
+
+def test_ochocientos_megas_firmados_en_el_dia_cortan():
+    async def escenario(piezas, s3, reloj):
+        await subir(piezas, s3, 1, A, 50_000_000)
+        for i in range(15):
+            assert piezas.bajada(2 + i, 1, A)["estado"] == "lista"
+        assert piezas.uso_del_dia()["salida"] == 750_000_000 and not piezas.cortado()
+        assert piezas.bajada(20, 1, A)["estado"] == "lista"          # 800 MB: el 80 % de 1 GB
+        assert piezas.uso_del_dia()["salida"] == 800_000_000
+        assert piezas.cortado() and piezas.bajada(21, 1, A) == {"estado": "cortado"}
+        reloj.t += 86400
+        assert not piezas.cortado() and piezas.bajada(21, 1, A)["estado"] == "lista"
+    correr(escenario, piezas_max_bytes=1_000_000_000, piezas_limite_a=0, piezas_limite_b=0)
+
+
+def test_listar_cuenta_en_clase_c_y_no_en_clase_a():
+    async def escenario(piezas, s3, reloj):
+        await subir(piezas, s3, 1, A, 4)
+        s3.objetos[clave(1, A)] = 4
+        antes = piezas.uso_del_mes()["clase_a"]
+        await piezas.reconciliar()
+        assert piezas.uso_del_mes()["clase_a"] == antes
+        assert piezas.uso_del_mes()["clase_c"] == 1 and piezas.uso_del_dia()["clase_c"] == 1
+    correr(escenario, piezas_max_bytes=100)
+
+
+def test_dos_mil_listados_de_clase_c_cortan_el_dia():
+    async def escenario(piezas, s3, reloj):
+        for _ in range(4):
+            await piezas.reconciliar()
+        assert piezas.cortado() and "clase_c" in piezas.motivo_del_corte()
+        reloj.t += 86400
+        assert not piezas.cortado()
+    correr(escenario, piezas_max_bytes=100, piezas_limite_c_dia=5)
+
+
+def test_el_dia_sobrevive_a_un_reinicio():
+    async def escenario(piezas, s3, reloj, almacen):
+        await subir(piezas, s3, 1, A, 4)
+        for i in range(3):
+            piezas.bajada(2 + i, 1, A)
+        await piezas.guardar(almacen)
+        assert (await almacen.uso("2026-12"))["dia:2026-12-15:clase_b"] == 4
+        otra = Piezas(s3, piezas._ajustes, reloj=reloj)
+        await otra.cargar(almacen)
+        assert otra.uso_del_dia() == piezas.uso_del_dia() == {"clase_b": 4, "clase_c": 0, "salida": 12}
+        assert otra.cortado()                                          # 4 de 5 es el 80 %
+        await otra.guardar(almacen)                                    # lo recién cargado no se suma otra vez
+        assert (await almacen.uso("2026-12"))["dia:2026-12-15:clase_b"] == 4
+    con_almacen(escenario, piezas_max_bytes=100, piezas_limite_b_dia=5)
+
+
+def test_un_limite_en_cero_nunca_corta():
+    async def escenario(piezas, s3, reloj):
+        await subir(piezas, s3, 1, A, 5)
+        for i in range(30):
+            assert piezas.bajada(2 + i, 1, A)["estado"] == "lista"
+            await piezas.reconciliar()
+        assert not piezas.cortado() and piezas.motivo_del_corte() is None
+    correr(escenario, piezas_max_bytes=100, piezas_limite_a=0, piezas_limite_b=0, piezas_limite_salida=0,
+           piezas_limite_b_dia=0, piezas_limite_c_dia=0, piezas_limite_salida_dia=0)
+
+
+def test_el_corte_diario_no_es_el_manual():
+    async def escenario(piezas, s3, reloj):
+        await subir(piezas, s3, 1, A, 1)
+        for i in range(3):
+            piezas.bajada(2 + i, 1, A)
+        assert piezas.cortado()
+        piezas.reanudar()                                              # el manual no levanta el diario
+        assert piezas.cortado()
+        piezas.cortar("a mano")
+        reloj.t += 86400
+        assert piezas.cortado() and piezas.motivo_del_corte() == "a mano"   # y el diario no levanta el manual
+    correr(escenario, piezas_max_bytes=100, piezas_limite_b_dia=5, piezas_limite_a=0, piezas_limite_b=0)
+
+
+def test_estado_resume_el_uso_los_limites_y_el_corte():
+    async def escenario(piezas, s3, reloj):
+        await subir(piezas, s3, 1, A, 3)
+        e = piezas.estado()
+        assert e["usado"] == 3 and e["max"] == 100 and e["cortado"] is None
+        assert e["mes"] == piezas.uso_del_mes() and e["dia"] == piezas.uso_del_dia()
+        assert e["limites"] == {"mes": {"clase_a": None, "clase_b": None, "salida": None},
+                                "dia": {"clase_b": 2500, "clase_c": 2500, "salida": 1_000_000_000}}
+        assert e["aviso"] is False
+        piezas.cortar("a mano")
+        assert piezas.estado()["cortado"] == "a mano" and piezas.estado()["aviso"] is True
+    correr(escenario, piezas_max_bytes=100, piezas_limite_a=0, piezas_limite_b=0)
+
+
 # --- persistencia en el almacén y reconciliación con el bucket ---
 
 class AlmacenContado(AlmacenMemoria):
@@ -425,6 +549,11 @@ class AlmacenContado(AlmacenMemoria):
         if self.falla_al_cargar:
             raise ConnectionError("postgres://usuario:secreta@host/base")
         return await super().piezas()
+
+
+def _del_mes(uso):
+    """Los contadores del mes, sin los del día (`dia:AAAA-MM-DD:rubro`) que se guardan en la misma tabla."""
+    return {k: v for k, v in uso.items() if not k.startswith("dia:")}
 
 
 def con_almacen(escenario, **ajustes):
@@ -468,8 +597,8 @@ def test_lo_guardado_vuelve_al_cargar():
         assert otra.cortado() and otra.motivo_del_corte() == "a mano"
         assert not otra.sucio
         await otra.guardar(almacen)                           # lo recién cargado no se vuelve a sumar
-        assert (await almacen.uso("2026-12")) == {k: v for k, v in piezas.uso_del_mes().items()
-                                                  if k != "almacenamiento" and v}
+        assert _del_mes(await almacen.uso("2026-12")) == {k: v for k, v in piezas.uso_del_mes().items()
+                                                          if k != "almacenamiento" and v}
     con_almacen(escenario)
 
 
@@ -484,7 +613,7 @@ def test_guardar_manda_solo_lo_que_cambio_desde_el_ultimo_guardado():
         reloj.t += 2000
         await piezas.reservar(1, B, 2)                         # una reserva sola suma clase A, pero no toca las piezas
         await piezas.guardar(almacen)
-        assert await almacen.uso("2026-12") == {"clase_a": 2, "clase_b": 2, "salida": 2}
+        assert _del_mes(await almacen.uso("2026-12")) == {"clase_a": 2, "clase_b": 2, "salida": 2}
         piezas.reanudar()
         await piezas.guardar(almacen)
         assert await almacen.corte_piezas() is None
@@ -593,10 +722,10 @@ def test_reconciliar_respeta_las_reservas_y_cuenta_las_paginas():
         assert (await piezas.reservar(1, A, 4))["estado"] == "subila"
         s3.subir(clave(1, A))                                  # subió, todavía no avisó
         s3.objetos.update({clave(2, f"{i:032x}"): 1 for i in range(2500)})
-        antes = piezas.uso_del_mes()["clase_a"]
+        antes = piezas.uso_del_mes()["clase_c"]
         await piezas.reconciliar()
         assert clave(1, A) in s3.objetos and piezas.consultar(1, [A]) == {A: "reservada"}
-        assert piezas.uso_del_mes()["clase_a"] - antes == 3    # 2501 objetos: 3 páginas de a mil
+        assert piezas.uso_del_mes()["clase_c"] - antes == 3    # 2501 objetos: 3 páginas de a mil
         assert len(s3.borradas) == 2500
     con_almacen(escenario, piezas_max_bytes=100)
 
@@ -848,3 +977,66 @@ def test_tope_de_operaciones_por_hora_cuenta_reservas_y_verificaciones_juntas():
         s3.subir(clave(1, ids[67]))
         assert await piezas.subida(1, ids[67]) is True
     correr(escenario, piezas_max_bytes=10_000)
+
+
+# --- el corte manual y el uso a la vista ---
+
+def test_reanudar_levanta_un_corte_manual_solo_con_la_clave_de_admin():
+    s3 = S3Falso()
+    r = RelayEnHilo(**AJUSTES_RAPIDOS, s3=s3)
+    try:
+        r.en_loop(lambda: r.app[PIEZAS].cortar("el proveedor avisó"))
+        assert r.en_loop(lambda: r.app[PIEZAS].cortado())
+        assert r.pedir("POST", "/admin/piezas/reanudar")[0] == 401
+        assert r.pedir("POST", "/admin/piezas/reanudar", headers=bearer("otra-clave-larga"))[0] == 401
+        assert r.en_loop(lambda: r.app[PIEZAS].cortado())
+        estado, _, cuerpo = r.pedir("POST", "/admin/piezas/reanudar", headers=bearer(ADMIN))
+        assert estado == 200 and json.loads(cuerpo) == {"cortado": None}
+        assert not r.en_loop(lambda: r.app[PIEZAS].cortado())
+    finally:
+        r.cerrar()
+
+
+def test_reanudar_no_levanta_un_corte_por_uso_y_lo_dice():
+    r = RelayEnHilo(**AJUSTES_RAPIDOS, s3=S3Falso(), piezas_limite_c_dia=1)
+    try:
+        r.en_loop(lambda: r.app[PIEZAS].reconciliar())
+        estado, _, cuerpo = r.pedir("POST", "/admin/piezas/reanudar", headers=bearer(ADMIN))
+        assert estado == 200 and "clase_c" in json.loads(cuerpo)["cortado"]
+    finally:
+        r.cerrar()
+
+
+def test_reanudar_sin_almacenamiento_es_404():
+    r = RelayEnHilo(**AJUSTES_RAPIDOS)
+    try:
+        assert r.pedir("POST", "/admin/piezas/reanudar", headers=bearer(ADMIN))[0] == 404
+    finally:
+        r.cerrar()
+
+
+def test_api_estado_trae_el_uso_de_las_piezas():
+    s3 = S3Falso()
+    r = RelayEnHilo(**AJUSTES_RAPIDOS, s3=s3, piezas_max_bytes=1000)
+    try:
+        sesion = entrar(r, registrar(r, "ana"))
+        _subir_en_el_sitio(r, _cuenta_id(r, "ana"), A, 4)
+        e = json.loads(r.pedir("GET", "/api/estado", headers=sesion)[2])
+        p = e["piezas"]
+        assert (p["usado"], p["max"], p["cortado"], p["aviso"]) == (4, 1000, None, False)
+        assert p["mes"]["clase_a"] == 1 and p["dia"]["clase_b"] == 1
+        assert p["limites"]["dia"] == {"clase_b": 2500, "clase_c": 2500, "salida": 1_000_000_000}
+        r.en_loop(lambda: r.app[PIEZAS].cortar("a mano"))
+        p = json.loads(r.pedir("GET", "/api/estado", headers=sesion)[2])["piezas"]
+        assert p["cortado"] == "a mano" and p["aviso"] is True
+    finally:
+        r.cerrar()
+
+
+def test_api_estado_sin_almacenamiento_no_trae_piezas():
+    r = RelayEnHilo(**AJUSTES_RAPIDOS)
+    try:
+        sesion = entrar(r, registrar(r, "ana"))
+        assert json.loads(r.pedir("GET", "/api/estado", headers=sesion)[2])["piezas"] is None
+    finally:
+        r.cerrar()

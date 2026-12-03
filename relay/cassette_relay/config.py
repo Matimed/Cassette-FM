@@ -49,9 +49,14 @@ class Ajustes:
     s3: ConfigS3 | None = None    # el almacenamiento de las piezas; sin él, el sitio no ofrece piezas
     piezas_max_bytes: int = 9_000_000_000  # tope de lo que guarda el sitio en el bucket (PIEZAS_MAX_GB)
     piezas_links_hora: int = 240  # links de bajada por hora y por cuenta
-    piezas_limite_a: int = 1_000_000      # operaciones clase A por mes del plan gratuito
-    piezas_limite_b: int = 10_000_000     # operaciones clase B por mes del plan gratuito
-    piezas_limite_salida: int | None = None  # bytes de salida por mes del plan (None: sin límite)
+    # Topes del plan gratuito, por mes y por día UTC. 0 (o None) = sin tope: nunca cortan. Con B2 los mensuales van en 0
+    # (la cuenta gratis solo tiene topes diarios, que el proveedor hace cumplir); el sitio corta antes, al `piezas_corte`.
+    piezas_limite_a: int = 0              # operaciones clase A por mes
+    piezas_limite_b: int = 0              # operaciones clase B por mes
+    piezas_limite_salida: int | None = None  # bytes de salida por mes (None o 0: sin límite)
+    piezas_limite_b_dia: int = 2500       # operaciones clase B (`GetObject`, `HeadObject`) por día UTC
+    piezas_limite_c_dia: int = 2500       # operaciones clase C (`ListObjectsV2`) por día UTC
+    piezas_limite_salida_dia: int | None = 1_000_000_000  # bytes de bajada por día UTC (None o 0: sin límite)
     piezas_corte: float = 0.80    # fracción de cualquier rubro del plan a la que se deja de firmar
     piezas_guardar_cada: float = 600.0  # s entre dos guardados del índice en la base (si cambió)
     piezas_reintento: float = 300.0  # s entre dos intentos de cargar el índice de la base y reconciliarlo con el bucket
@@ -130,6 +135,26 @@ def _entero(env: Mapping[str, str], nombre: str, por_defecto: str) -> int:
     return valor
 
 
+def _entero_o_cero(env: Mapping[str, str], nombre: str, por_defecto: str) -> int:
+    """Un entero de 0 en adelante; 0 es "sin límite"."""
+    crudo = (env.get(nombre) or por_defecto).strip()
+    try:
+        valor = int(crudo)
+    except ValueError:
+        raise ErrorConfig(f"{nombre} tiene que ser un número entero (0 es sin límite)") from None
+    if valor < 0:
+        raise ErrorConfig(f"{nombre} tiene que ser un número entero (0 es sin límite)")
+    return valor
+
+
+def _bytes_o_none(env: Mapping[str, str], nombre: str, por_defecto: str) -> int | None:
+    """Un límite en GB (con decimales) pasado a bytes; 0 es "sin límite" (None)."""
+    gb = _numero(env, nombre, por_defecto)
+    if not 0 <= gb < 1e6:
+        raise ErrorConfig(f"{nombre} tiene que ser un número de GB (0 es sin límite)")
+    return round(gb * _GB) or None
+
+
 def desde_entorno(env: Mapping[str, str]) -> Ajustes:
     codigo = _clave(env, "CODIGO_GRUPO", "el código que da acceso al grupo para registrarse")
     admin = _clave(env, "ADMIN_PASSWORD", "la clave de la administración del sitio")
@@ -150,14 +175,13 @@ def desde_entorno(env: Mapping[str, str]) -> Ajustes:
     max_gb = _numero(env, "PIEZAS_MAX_GB", "9")
     if not 0 < max_gb < 1e6:
         raise ErrorConfig("PIEZAS_MAX_GB tiene que ser mayor que 0 (y razonable)")
-    salida = None
-    if (env.get("PIEZAS_LIMITE_SALIDA_GB") or "").strip():
-        gb_salida = _numero(env, "PIEZAS_LIMITE_SALIDA_GB", "0")
-        if not 0 < gb_salida < 1e6:
-            raise ErrorConfig("PIEZAS_LIMITE_SALIDA_GB tiene que ser mayor que 0 (y razonable)")
-        salida = round(gb_salida * _GB)
     base = (env.get("DATABASE_URL") or "").strip() or None
     return Ajustes(codigo_grupo=codigo, clave_admin=admin, base_datos=base, puerto=puerto,
                    limite_trafico=round(gb * _GB), corte_trafico=corte, aviso_trafico=aviso,
                    s3=_s3(env), piezas_max_bytes=round(max_gb * _GB),
-                   piezas_links_hora=_entero(env, "PIEZAS_LINKS_HORA", "240"), piezas_limite_salida=salida)
+                   piezas_links_hora=_entero(env, "PIEZAS_LINKS_HORA", "240"), piezas_limite_a=_entero_o_cero(env, "PIEZAS_LIMITE_A", "0"),
+                   piezas_limite_b=_entero_o_cero(env, "PIEZAS_LIMITE_B", "0"),
+                   piezas_limite_salida=_bytes_o_none(env, "PIEZAS_LIMITE_SALIDA_GB", "0"),
+                   piezas_limite_b_dia=_entero_o_cero(env, "PIEZAS_LIMITE_B_DIA", "2500"),
+                   piezas_limite_c_dia=_entero_o_cero(env, "PIEZAS_LIMITE_C_DIA", "2500"),
+                   piezas_limite_salida_dia=_bytes_o_none(env, "PIEZAS_LIMITE_SALIDA_DIA_GB", "1"))

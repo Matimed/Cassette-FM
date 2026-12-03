@@ -8,9 +8,10 @@ lleva las cuentas. El tope se garantiza así:
   usado; el índice cuenta lo reservado y lo listo, y nunca pasa `piezas_max_bytes`. Una pieza que no se pudo borrar
   sigue contando (como una reserva que se reintenta), y una reserva vencida se borra del almacenamiento antes de soltar
   su lugar.
-- **Operaciones y salida:** cada link firmado y cada pedido al almacenamiento se cuenta; al llegar a `piezas_corte`
-  del plan gratuito de cualquier rubro, el sitio deja de firmar (`cortado`) hasta el mes siguiente. Un corte manual
-  (`cortar`) dura hasta `reanudar`.
+- **Operaciones y salida:** cada link firmado y cada pedido al almacenamiento se cuenta, por mes y por día UTC; al
+  llegar a `piezas_corte` de un tope del plan gratuito de cualquier rubro, el sitio deja de firmar (`cortado`) hasta
+  el mes siguiente (topes mensuales) o hasta las 00:00 UTC (los diarios de B2: 1 GB de bajada, 2.500 clase B, 2.500
+  clase C). Un tope en 0 no corta. Un corte manual (`cortar`) dura hasta `reanudar`; el automático no se levanta a mano.
 - **Una PC no quema la cuota compartida:** cada reserva admite `MAX_VERIFICACIONES` verificaciones, y cada cuenta
   `OPERACIONES_HORA` entre reservas firmadas y verificaciones por hora; pasado el tope, `reservar` da `sin_lugar` y
   `subida` da False sin preguntarle al almacenamiento.
@@ -44,7 +45,8 @@ RESERVA = 900.0             # s que vale una reserva si la PC no avisa `pieza_su
 VIGENCIA_SUBIDA = 300       # s que vale el link de subida (lo firma `S3.url_subida`)
 PROTEGIDA = 600.0           # s que una pieza no se borra después de usarse (subida o link de bajada)
 HORA = 3600.0
-RUBROS = ("clase_a", "clase_b", "salida")
+RUBROS = ("clase_a", "clase_b", "clase_c", "salida")     # lo que se cuenta por mes
+DIARIOS = ("clase_b", "clase_c", "salida")                # y por día UTC: los topes diarios de la cuenta gratis de B2
 
 
 _ID = re.compile(r"[0-9a-f]{32}")
@@ -97,44 +99,66 @@ class Piezas:
         self._corte_cambiado = False
         self._cargada = False                               # `cargar` ya pudo leer la base
 
-    # --- el mes y los contadores ---
+    # --- el mes, el día y los contadores ---
 
     def _mes(self) -> str:
         return time.strftime("%Y-%m", time.gmtime(self._reloj()))
 
+    def _dia(self) -> str:
+        return time.strftime("%Y-%m-%d", time.gmtime(self._reloj()))
+
     def _sumar(self, rubro: str, n: int) -> None:
+        """Suma `n` al rubro del mes y, si tiene tope diario, al del día UTC (`dia:AAAA-MM-DD:rubro`, guardado en la fila
+        del mes que contiene a ese día, así la tabla del almacén no cambia)."""
         mes = self._mes()
+        claves = [rubro] + ([f"dia:{self._dia()}:{rubro}"] if rubro in DIARIOS else [])
         for tabla in (self._uso, self._deltas):
             por_rubro = tabla.setdefault(mes, {})
-            por_rubro[rubro] = por_rubro.get(rubro, 0) + n
+            for clave in claves:
+                por_rubro[clave] = por_rubro.get(clave, 0) + n
 
     def uso_del_mes(self) -> dict[str, int]:
         uso = self._uso.get(self._mes(), {})
-        return {"clase_a": uso.get("clase_a", 0), "clase_b": uso.get("clase_b", 0), "salida": uso.get("salida", 0),
-                "almacenamiento": self._bytes}
+        return {**{rubro: uso.get(rubro, 0) for rubro in RUBROS}, "almacenamiento": self._bytes}
 
-    def _limites(self) -> dict[str, int | None]:
+    def uso_del_dia(self) -> dict[str, int]:
+        uso = self._uso.get(self._mes(), {})
+        dia = self._dia()
+        return {rubro: uso.get(f"dia:{dia}:{rubro}", 0) for rubro in DIARIOS}
+
+    def _limites_mes(self) -> dict[str, int | None]:
         a = self._ajustes
-        return {"clase_a": a.piezas_limite_a, "clase_b": a.piezas_limite_b, "salida": a.piezas_limite_salida}
+        return {"clase_a": a.piezas_limite_a or None, "clase_b": a.piezas_limite_b or None,
+                "salida": a.piezas_limite_salida or None}
+
+    def _limites_dia(self) -> dict[str, int | None]:
+        a = self._ajustes
+        return {"clase_b": a.piezas_limite_b_dia or None, "clase_c": a.piezas_limite_c_dia or None,
+                "salida": a.piezas_limite_salida_dia or None}
 
     def _excedido(self) -> str | None:
-        """El primer rubro que llegó al `piezas_corte` de su plan gratuito (la salida solo si hay límite)."""
-        uso = self.uso_del_mes()
-        for rubro, limite in self._limites().items():
-            if limite is not None and uso[rubro] >= self._ajustes.piezas_corte * limite:
-                return rubro
+        """El motivo del primer rubro (del mes, o del día UTC) que llegó al `piezas_corte` de su tope; los topes en 0
+        (None) no cortan. El corte por el día se levanta solo a las 00:00 UTC."""
+        for periodo, uso, limites in (("mes", self.uso_del_mes(), self._limites_mes()),
+                                      ("día", self.uso_del_dia(), self._limites_dia())):
+            for rubro, limite in limites.items():
+                if limite is not None and uso[rubro] >= self._ajustes.piezas_corte * limite:
+                    return (f"el uso del {periodo} de {rubro} llegó al {round(self._ajustes.piezas_corte * 100)} % "
+                            "del plan gratuito")
         return None
 
     def cortado(self) -> bool:
         return self._corte is not None or self._excedido() is not None
 
     def motivo_del_corte(self) -> str | None:
-        if self._corte is not None:
-            return self._corte
-        rubro = self._excedido()
-        if rubro is None:
-            return None
-        return f"el uso del mes de {rubro} llegó al {round(self._ajustes.piezas_corte * 100)} % del plan gratuito"
+        return self._corte if self._corte is not None else self._excedido()
+
+    def estado(self) -> dict:
+        """Lo que muestra la web: el uso, los topes (None: sin tope) y el motivo del corte, si lo hay."""
+        motivo = self.motivo_del_corte()
+        return {"usado": self._bytes, "max": self._ajustes.piezas_max_bytes, "mes": self.uso_del_mes(),
+                "dia": self.uso_del_dia(), "limites": {"mes": self._limites_mes(), "dia": self._limites_dia()},
+                "cortado": motivo, "aviso": motivo is not None}
 
     def cortar(self, motivo: str) -> None:
         """Deja de firmar hasta `reanudar` (el motivo se ve en la web)."""
@@ -387,7 +411,7 @@ class Piezas:
         async with self._lock:
             inicio = self._reloj()
             objetos = await self._s3.listar("temas/")
-            self._sumar("clase_a", max(1, -(-len(objetos) // 1000)))        # una página cada mil objetos
+            self._sumar("clase_c", max(1, -(-len(objetos) // 1000)))        # una página cada mil objetos (clase C)
             en_bucket: dict[tuple[int, str], int] = {}
             for clave, tamano, modificado in objetos:
                 dueno = _de_clave(clave)

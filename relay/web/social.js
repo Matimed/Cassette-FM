@@ -67,6 +67,27 @@ export function textoTrafico(trafico) {
   };
 }
 
+const RUBROS_PIEZAS = { clase_a: "subidas", clase_b: "lecturas", clase_c: "listados", salida: "bajada" };
+const AVISO_PIEZAS = 80;    // % de un tope a partir del cual se avisa (el sitio corta las firmas en el mismo punto)
+
+/** El uso de las piezas (lo que el sitio firma del almacenamiento de las emisoras de carpetas): el rubro más usado de
+ * los topes del día y del mes, en ámbar desde el 80 % y en rojo si el sitio dejó de firmar. */
+export function textoPiezas(piezas) {
+  if (!piezas) return { texto: "", nivel: "ok" };
+  if (piezas.cortado) return { texto: "Piezas en pausa: " + piezas.cortado, nivel: "cortado" };
+  let mejor = null;
+  for (const [periodo, etiqueta] of [["dia", "Piezas de hoy"], ["mes", "Piezas del mes"]]) {
+    const limites = (piezas.limites && piezas.limites[periodo]) || {}, uso = (piezas[periodo]) || {};
+    for (const [rubro, limite] of Object.entries(limites)) {
+      if (!(limite > 0)) continue;
+      const pct = Math.floor(((uso[rubro] || 0) * 100) / limite);
+      if (!mejor || pct > mejor.pct) mejor = { pct, rubro, etiqueta };
+    }
+  }
+  if (!mejor) return { texto: "", nivel: "ok" };
+  return { texto: `${mejor.etiqueta}: ${RUBROS_PIEZAS[mejor.rubro]} ${mejor.pct} % del tope`, nivel: mejor.pct >= AVISO_PIEZAS ? "aviso" : "ok" };
+}
+
 /** El aviso de por qué no suena una emisora se muestra una sola vez (por PC e id); lo viejo no, en la primera consulta. */
 export function avisoNuevo(aviso, ultimoMostrado, pc) {
   if (!aviso) return { texto: null, clave: null };
