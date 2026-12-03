@@ -1063,3 +1063,16 @@ def test_sumar_lee_el_reloj_una_vez_y_no_pierde_la_cuenta_del_dia_en_el_cambio_d
     reloj.t = medianoche - 0.001                                     # el 30/11: el conteo es de ese mes y de ese día
     assert piezas.uso_del_dia()["clase_b"] == 1 and piezas.uso_del_mes()["clase_b"] == 1
 
+
+def test_con_el_corte_activo_la_subida_no_pregunta_al_almacenamiento():
+    async def escenario(piezas, s3, reloj):
+        await piezas.reservar(1, A, 4)
+        s3.subir(clave(1, A))
+        piezas.cortar("a mano")
+        heads = s3.heads
+        assert await piezas.subida(1, A) is False
+        assert s3.heads == heads                                     # ni un HEAD (clase B) con el corte puesto
+        assert piezas.usado() == 4                                   # sigue reservada: vence y se borra sola
+        piezas.reanudar()
+        assert await piezas.subida(1, A) is True                     # sin gastar una de sus verificaciones
+    correr(escenario)

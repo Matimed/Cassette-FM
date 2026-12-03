@@ -316,6 +316,8 @@ class Piezas:
             return True
         if (p.reserva_vence or 0) <= self._reloj():
             return False                                # vencida: la próxima reserva la borra y suelta su lugar
+        if self.cortado():
+            return False                                # sin HEAD con el corte puesto: sigue reservada hasta que venza
         if p.verificaciones >= MAX_VERIFICACIONES or not self._operar(cuenta_id):
             return False                                # sin HEAD: una PC no gasta clase B de más
         p.verificaciones += 1
