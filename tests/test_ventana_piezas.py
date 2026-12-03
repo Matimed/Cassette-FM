@@ -510,3 +510,19 @@ def test_cuando_el_tema_que_suena_ya_esta_en_el_sitio_no_hay_reintento(tmp_path)
     m.ventana.al_oyentes(frozenset({"Rock"}))
     espera = m.ventana.trabajar()
     assert espera == pytest.approx(next(transiciones(a, AHORA))[1] - AHORA, abs=1.0)
+
+
+def test_al_cortarse_el_control_olvida_lo_que_creia_subido(tmp_path):
+    """Un sitio que se reinicia sin haber guardado su índice (o un control que se corta) ya no tiene lo que esta PC le
+    subió: al volver los oyentes se le pregunta de nuevo, en vez de dar todo por subido 15 minutos y dejar al oyente con
+    la estática esperando una pieza que nadie sube."""
+    a = carpeta_de("Rock", 10)
+    m = Mundo(tmp_path, [a], ventana=2)
+    m.ventana.al_oyentes(frozenset({"Rock"}))
+    m.ventana.trabajar()
+    assert len(m.sitio.reservadas()) == 2
+    m.ventana.al_oyentes(frozenset())                  # `_sin_control` del puente: se dan por idos
+    m.ventana.al_oyentes(frozenset({"Rock"}))          # reconecta y el sitio (vacío) vuelve a avisar
+    m.sitio.mensajes.clear()
+    m.ventana.trabajar()
+    assert m.sitio.reservadas() == m.ids_de(a, [0, 1])

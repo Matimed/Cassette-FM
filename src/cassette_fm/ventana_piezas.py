@@ -56,6 +56,7 @@ class VentanaPiezas:
         self._lock = threading.Lock()
         self._oyentes: frozenset[str] = frozenset()
         self._cambio = False                       # cambiaron los oyentes desde que arrancó la pasada (bajo `_lock`)
+        self._olvidar = False                      # se quedó sin oyentes: lo que se dio por subido se vuelve a preguntar
         self._despertar = threading.Event()
         self._parar = threading.Event()
         self._hilo: threading.Thread | None = None
@@ -90,6 +91,9 @@ class VentanaPiezas:
             if nombres == self._oyentes:
                 return
             self._oyentes, self._cambio = nombres, True
+            if not nombres:
+                # también es lo que llega cuando se corta el control: el sitio pudo reiniciarse sin su índice
+                self._olvidar = True
         self._despertar.set()
 
     # --- el hilo ---
@@ -119,6 +123,9 @@ class VentanaPiezas:
         ahora = self._reloj()
         with self._lock:
             oyentes, self._cambio = self._oyentes, False
+            olvidar, self._olvidar = self._olvidar, False
+        if olvidar:
+            self._listas = {}
         candidatas = [e for e in self._radio.estaciones()
                       if e.nombre in oyentes and e.fuente == "carpeta" and e.publicar and e.pistas]
         emisoras = [e for e in candidatas if self._radio.publicada(e.nombre)]
