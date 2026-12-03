@@ -491,7 +491,10 @@ class Radio:
         # antes de que suene: el primer evento de la emisora nueva ya se encamina como ajena (o propia)
         self._ajena = (ajena[0], estacion, ajuste) if ajena is not None else None
         self._primera_pista = True
-        self._fuera_del_aire = False
+        misma = (ajena is not None and anterior_ajena is not None and anterior_ajena[0] == ajena[0]
+                 and anterior_ajena[1].nombre == estacion.nombre)
+        if not misma:       # re-sintonizar la misma ajena no se lo avisa de nuevo a la bajada: el aviso sigue valiendo
+            self._fuera_del_aire = False
         compartida = ajena is not None or bool(self.publicada(estacion.nombre))
         try:
             if compartida:

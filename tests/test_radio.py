@@ -1755,6 +1755,16 @@ def test_estado_de_la_radio_dice_fuera_del_aire():
     assert radio.estado()["fuera_del_aire"] is False
 
 
+def test_re_sintonizar_la_misma_ajena_conserva_el_fuera_del_aire():
+    radio, _, _, _ = crear()
+    _con_ajena_pieza(radio)
+    radio.poner_fuera_del_aire(True)
+    _con_ajena_pieza(radio)             # la misma emisora otra vez: la bajada de piezas no vuelve a avisar lo suyo
+    assert radio.estado()["fuera_del_aire"] is True
+    _con_ajena_pieza(radio, "Otra")     # otra emisora ajena: empieza de cero
+    assert radio.estado()["fuera_del_aire"] is False
+
+
 def test_ajena_sonando_solo_con_la_radio_prendida():
     radio, _, _, _ = crear()
     assert radio.ajena_sonando() is None
