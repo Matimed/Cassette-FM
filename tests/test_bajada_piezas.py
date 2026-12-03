@@ -290,3 +290,78 @@ def test_el_hilo_trabaja_y_se_cierra(carpeta, estacion):
         time.sleep(0.02)
     b.cerrar()
     assert sitio.mensajes and sitio.mensajes[0][0]["tipo"] == "pedir_piezas"
+
+
+def _siempre_lista(pista, url, tamano=10):
+    return Sitio(lambda m: {"tipo": "piezas", "piezas": [lista(pista, url, tamano)]})
+
+
+def test_una_pieza_que_baja_y_falla_espera_el_doble_cada_vez_hasta_diez_minutos(carpeta, estacion, servidor_http):
+    s = secu(estacion)
+    servidor_http.responder("/roto", b"", codigo=403)
+    hay(s[1])
+    hay(s[2])                                                            # las otras dos ya están: solo falla la actual
+    b, sitio, _, reloj = armar(carpeta, estacion, _siempre_lista(s[0], servidor_http.url + "/roto"))
+    esperas = []
+    for _ in range(8):
+        b.trabajar()
+        n = len(sitio.mensajes)
+        esperas.append(round(b._proximo[s[0].id_pieza] - reloj.t))
+        reloj.t = b._proximo[s[0].id_pieza] - 1
+        b.trabajar()
+        assert len(sitio.mensajes) == n                                  # un segundo antes de tiempo no pide
+        reloj.t += 1
+    assert esperas == [30, 60, 120, 240, 480, 600, 600, 600]
+
+
+def test_un_link_entregado_por_hora_se_acota_con_tres_piezas_rotas(carpeta, estacion, servidor_http):
+    s = secu(estacion)
+    servidor_http.responder("/roto", b"", codigo=403)
+    sitio = Sitio(lambda m: {"tipo": "piezas", "piezas": [lista(next(p for p in s if p.id_pieza == i),
+                                                                  servidor_http.url + "/roto", 10) for i in m["ids"]]})
+    b, sitio, _, reloj = armar(carpeta, estacion, sitio)
+    entregados = 0
+    inicio = reloj.t
+    while reloj.t - inicio < 3600:
+        b.trabajar()
+        reloj.t += 1
+    entregados = sum(len(m[0]["ids"]) for m in sitio.mensajes)
+    assert entregados <= 3 * 12                                         # eran 360 por hora con 30 s fijos
+
+
+def test_una_pieza_que_sirve_vuelve_a_empezar_el_retroceso(carpeta, estacion, servidor_http):
+    s = secu(estacion)
+    servidor_http.responder("/p", b"P" * 10)
+    hay(s[1])
+    hay(s[2])
+    b, sitio, avisos, reloj = armar(carpeta, estacion, _siempre_lista(s[0], servidor_http.url + "/p", 10))
+    b._vista = b._generacion                                             # (sin esto el primer pase vacía lo recordado)
+    b._entregas[s[0].id_pieza] = 4                                       # venía fallando
+    b._proximo[s[0].id_pieza] = reloj.t + 240
+    hay(s[0])                                                            # y esta vez quedó en la caché
+    b.trabajar()
+    assert b._entregas[s[0].id_pieza] == 4                               # todavía dentro del retroceso: no se sabe
+    reloj.t += 241
+    b.trabajar()
+    assert s[0].id_pieza not in b._entregas                              # sobrevivió al retroceso: sirvió
+    s[0].ruta.unlink()
+    b.trabajar()                                                         # la baja de nuevo: su retroceso vuelve a 30 s
+    assert b._entregas[s[0].id_pieza] == 1 and round(b._proximo[s[0].id_pieza] - reloj.t) == 30
+
+
+def test_un_link_que_no_es_http_no_se_abre(carpeta, estacion):
+    s = secu(estacion)
+    abiertos = []
+    for url in ("file:///etc/passwd", "ftp://x/y", "//host/x", "http://[mal", "/etc/passwd"):
+        b, _, avisos, _ = armar(carpeta, estacion, _siempre_lista(s[0], url), bajar=lambda *a, **k: abiertos.append(a))
+        b.trabajar()
+        assert not s[0].ruta.exists() and avisos["lista"] == 0
+    assert abiertos == []
+
+
+def test_deja_de_mirar_cada_poco_si_el_reproductor_descarto_una_pieza(carpeta, estacion):
+    s = secu(estacion)
+    for p in s[:3]:
+        hay(p)
+    b, sitio, _, reloj = armar(carpeta, estacion)
+    assert b.trabajar() <= 15

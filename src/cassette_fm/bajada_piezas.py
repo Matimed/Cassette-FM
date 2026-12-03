@@ -14,6 +14,7 @@ import os
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from itertools import islice
@@ -29,9 +30,11 @@ _log = logging.getLogger("cassette_fm")
 _NECESARIAS = 3          # el tema que suena y los dos que siguen
 _MAX_PEDIDO = 5          # ids por `pedir_piezas`: lo que acepta el sitio
 _ESPERA_PEDIDO = 30.0    # s entre dos pedidos de la misma pieza (el sitio entrega 240 links por hora y por cuenta)
+_ESPERA_MAX = 600.0      # s: tope del retroceso de una pieza que se baja y falla (30, 60, 120... cada link entregado cuenta)
 _ESPERA_LIMITE = 300.0   # s hasta volver a pedir cuando el sitio dice `limite` o `cortado` (o no tiene piezas)
 _HOLGURA = 0.2           # s de más al esperar un corte, para despertar ya del otro lado
 _MAX_ESPERA = 300.0
+_SONDEO = 15.0           # s: lo más que se tarda en notar que una pieza de la caché ya no está (la descartó el Reproductor)
 _BLOQUE = 64 * 1024
 _TIMEOUT_BAJADA = 60.0
 
@@ -67,6 +70,7 @@ class BajadaPiezas:
         # solo el hilo (o quien llame a `trabajar`, en los tests) toca lo que sigue
         self._proximo: dict[str, float] = {}       # id -> desde cuándo se puede volver a pedir
         self._estados: dict[str, str] = {}         # id -> lo último que contestó el sitio
+        self._entregas: dict[str, int] = {}        # id -> links entregados cuya pieza todavía no probó servir
         self._vista = 0                            # la generación de lo anterior: con otra emisora se vacía
 
     # --- ciclo de vida ---
@@ -175,11 +179,14 @@ class BajadaPiezas:
             return None
         usuario, estacion, ajuste = siguiendo
         if generacion != self._vista:                  # otra emisora: lo recordado de la anterior no vale
-            self._vista, self._proximo, self._estados = generacion, {}, {}
+            self._vista, self._proximo, self._estados, self._entregas = generacion, {}, {}, {}
         necesarias, actual, desde = self._necesarias(estacion, self._reloj() + ajuste)
         por_id = {p.id_pieza: p for p in necesarias}
         self._aplicar(empujes, por_id, estacion.nombre, generacion)
         ahora = self._monotonico()
+        for p in necesarias:      # una pieza que sigue en la caché pasado su retroceso sirvió: el próximo fallo vuelve a empezar
+            if self._entregas.get(p.id_pieza) and self._en_disco(p) and self._proximo.get(p.id_pieza, ahora) <= ahora:
+                del self._entregas[p.id_pieza]
         pedir = [p.id_pieza for p in necesarias
                  if not self._en_disco(p) and self._proximo.get(p.id_pieza, float("-inf")) <= ahora][:_MAX_PEDIDO]
         if pedir:
@@ -210,7 +217,7 @@ class BajadaPiezas:
         if faltan:
             ahora = self._monotonico()
             return max(_HOLGURA, min(self._proximo.get(p.id_pieza, ahora) for p in faltan) - ahora)
-        return max(_HOLGURA, min(_MAX_ESPERA, actual.duracion - desde + _HOLGURA))
+        return max(_HOLGURA, min(_MAX_ESPERA, _SONDEO, actual.duracion - desde + _HOLGURA))
 
     def _aplicar(self, entradas: list[dict], por_id: dict[str, Pista], emisora: str, generacion: int) -> None:
         """Lo que contestó el sitio (o empujó) por cada pieza: baja las listas y recuerda el resto."""
@@ -220,12 +227,18 @@ class BajadaPiezas:
             if pista is None or not isinstance(estado, str):
                 continue
             if estado == "lista":
-                if not self._en_disco(pista) and self._bajar_una(pista, e.get("url"), e.get("tamano"), emisora, generacion):
-                    self._estados.pop(id, None)
-                    try:
-                        self._al_lista()
-                    except Exception:
-                        _log.exception("bajada de piezas: error al avisar que llegó una pieza")
+                if not self._en_disco(pista):
+                    # cada link entregado cuesta de la cuota por hora: una pieza que se baja y no sirve (la descarga falla o
+                    # el Reproductor la descarta) espera el doble que la vez anterior, de 30 s hasta 10 min
+                    entregas = self._entregas[id] = self._entregas.get(id, 0) + 1
+                    self._proximo[id] = max(self._proximo.get(id, float("-inf")), self._monotonico()
+                                            + min(_ESPERA_MAX, _ESPERA_PEDIDO * 2 ** (entregas - 1)))
+                    if self._bajar_una(pista, e.get("url"), e.get("tamano"), emisora, generacion):
+                        self._estados.pop(id, None)
+                        try:
+                            self._al_lista()
+                        except Exception:
+                            _log.exception("bajada de piezas: error al avisar que llegó una pieza")
                 continue
             self._estados[id] = estado
             if estado in ("limite", "cortado"):
@@ -236,6 +249,16 @@ class BajadaPiezas:
         if (not isinstance(url, str) or isinstance(tamano, bool) or not isinstance(tamano, int)
                 or not 0 < tamano <= piezas.MAX_BYTES):
             _log.warning("emisora %r: el sitio mandó una pieza mal anunciada; se ignora", emisora)
+            return False
+        with self._lock:
+            if self._generacion != generacion or self._parar.is_set():
+                return False                           # ya no se sigue esa emisora: ni se abre la conexión
+        try:
+            http = urllib.parse.urlsplit(url).scheme in ("http", "https")
+        except ValueError:
+            http = False
+        if not http:
+            _log.warning("emisora %r: el sitio mandó un link que no es http(s); se ignora", emisora)
             return False
         destino = pista.ruta
         tmp = destino.with_name(destino.name + ".tmp")
