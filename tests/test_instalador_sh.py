@@ -44,6 +44,7 @@ def test_familia_y_paquetes(tmp_path):
 
     apt = _correr(tmp_path, "paquetes_de apt").stdout.split()
     assert "gstreamer1.0-plugins-good" in apt
+    assert "gstreamer1.0-libav" in apt            # decodifica los .m4a (AAC) al recodificar las piezas
     assert "xdg-utils" in apt
 
     falsos = tmp_path / "falsos"
@@ -51,6 +52,7 @@ def test_familia_y_paquetes(tmp_path):
     sin_pulseaudio = _correr(tmp_path, "paquetes_de pacman").stdout.split()
     assert "pipewire-pulse" in sin_pulseaudio
     assert "gst-plugins-good" in sin_pulseaudio
+    assert "gst-libav" in sin_pulseaudio
 
     _falso(falsos, "pacman", "exit 0")                       # pulseaudio sí está
     assert "pipewire-pulse" not in _correr(tmp_path, "paquetes_de pacman").stdout.split()
@@ -331,6 +333,6 @@ def test_instalar_sh_en_arch_instala_los_paquetes_del_dial_con_syu(tmp_path):
 def test_elementos_gst_incluye_los_de_la_recodificacion_de_piezas(tmp_path):
     """subida_piezas.comando_opus usa estos elementos: sin ellos el instalador tiene que avisar."""
     falsos = tmp_path / "falsos"
-    _falso(falsos, "gst-inspect-1.0", 'case "$2" in opusenc|oggmux|decodebin|filesrc|filesink) exit 1;; esac')
+    _falso(falsos, "gst-inspect-1.0", 'case "$2" in opusenc|oggmux|decodebin|filesrc|filesink|avdec_aac) exit 1;; esac')
     assert _correr(tmp_path, "elementos_gst_faltantes").stdout.split() == [
-        "opusenc", "oggmux", "decodebin", "filesrc", "filesink"]
+        "opusenc", "oggmux", "decodebin", "filesrc", "filesink", "avdec_aac"]
