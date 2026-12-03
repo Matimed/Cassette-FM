@@ -907,6 +907,7 @@ class Receptores:
             receptor = self._por_pc.pop(pc_id, None)
             if receptor is not None:
                 _log.info("PC %d dada de baja: se corta", pc_id)
+                self.pc_desconectada(receptor)      # `cerrar` suelta el control antes de que `atender_control` lo note
                 self._seguir(asyncio.get_running_loop().create_task(receptor.cerrar()))
         self.marcar_cambio()
 

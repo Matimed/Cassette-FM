@@ -422,6 +422,18 @@ def test_al_desconectarse_el_dueno_se_empuja_fuera_del_aire(mundo, s3):
     nada(beto.ws, "piezas", timeout=0.3)                       # y ya no quedan pendientes
 
 
+def test_al_dar_de_baja_la_pc_que_publica_se_empuja_fuera_del_aire(mundo, s3):
+    relay, ana, beto = mundo
+    assert [p["estado"] for p in pedir(beto, [A, B])["piezas"]] == ["pendiente", "pendiente"]
+    sesion = entrar(relay, ana.token)
+    pc_id = relay.en_loop(lambda: relay.app[CUENTAS].pc_de_token(ana.token)).id
+    assert relay.pedir("DELETE", f"/api/pcs/{pc_id}", headers=sesion)[0] == 204
+    empuje = beto.recibir("piezas")
+    assert empuje == {"tipo": "piezas", "usuario": "ana", "emisora": "Rock", "piezas": [
+        {"id": A, "estado": "fuera_del_aire"}, {"id": B, "estado": "fuera_del_aire"}]}
+    nada(beto.ws, "piezas", timeout=0.3)
+
+
 @pytest.mark.parametrize("pedido", [
     {"usuario": "ana", "emisora": "Jazz", "ids": [A]},                      # emisora de Spotify
     {"usuario": "ana", "emisora": "No existe", "ids": [A]},
