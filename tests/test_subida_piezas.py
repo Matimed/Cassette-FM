@@ -172,3 +172,159 @@ def test_subir_con_el_almacenamiento_caido_falla(tmp_path):
 
     with pytest.raises(ErrorPieza):
         subir("https://almacen/x?X-Amz-Signature=secreto", {"Content-Length": "3"}, archivo, 1000, abrir=abrir)
+
+
+# --- revisión grupo D ---
+
+@pytest.mark.skipif(not shutil.which("gst-launch-1.0") or not shutil.which("nice"), reason="sin GStreamer")
+@pytest.mark.parametrize("nombre", ["con\\barra.mp3", "con\ttab.mp3", "con\nsalto.mp3", "a ! b.mp3", "ñandú (en vivo).mp3"])
+def test_recodificar_de_verdad_con_nombres_que_rompen_el_parser_de_gst(tmp_path, crear_mp3, nombre):
+    origen = crear_mp3(tmp_path / "con\\barra" / nombre, segundos=2.0)
+    destino = tmp_path / "cache" / "ab.opus"
+    destino.parent.mkdir()
+    assert recodificar(origen, destino) > 0
+    assert [p.name for p in destino.parent.iterdir()] == ["ab.opus"]       # ni .tmp ni el enlace de entrada
+
+
+def test_recodificar_le_pasa_a_gst_un_enlace_y_no_la_ruta_del_tema(tmp_path):
+    origen, destino = tmp_path / "Secreto de Ana.mp3", tmp_path / "ab.opus"
+    origen.write_bytes(b"x")
+    vistos = []
+
+    def correr(comando, **kw):
+        enlace = Path(comando[comando.index("filesrc") + 1].removeprefix("location="))
+        vistos.append((enlace.is_symlink(), enlace.resolve()))
+        Path(comando[-1].removeprefix("location=")).write_bytes(b"O" * 10)
+        return subprocess.CompletedProcess(comando, 0, b"", b"")
+
+    recodificar(origen, destino, correr=correr)
+    assert vistos == [(True, origen.resolve())]
+    assert not list(tmp_path.glob("*.src")) and not list(tmp_path.glob("*.tmp"))
+
+
+def test_gst_no_ve_el_nombre_del_tema_ni_en_el_comando(tmp_path):
+    origen, destino = tmp_path / "Secreto de Ana.mp3", tmp_path / "ab.opus"
+    origen.write_bytes(b"x")
+    comandos = []
+
+    def correr(comando, **kw):
+        comandos.append(comando)
+        return subprocess.CompletedProcess(comando, 1, b"", b"")
+
+    with pytest.raises(ErrorPieza):
+        recodificar(origen, destino, correr=correr)
+    assert "Secreto" not in " ".join(comandos[0])
+
+
+@pytest.fixture
+def gst_que_tarda(monkeypatch):
+    """`comando_opus` pasa a ser un `sleep` largo; devuelve los procesos lanzados."""
+    from cassette_fm import subida_piezas
+    lanzados = []
+    original = subprocess.Popen
+
+    def popen(*a, **k):
+        p = original(*a, **k)
+        lanzados.append(p)
+        return p
+
+    monkeypatch.setattr(subida_piezas, "comando_opus", lambda origen, destino: ["sleep", "30"])
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    return lanzados
+
+
+def test_recodificar_mata_a_gst_al_cerrarse_la_ventana(tmp_path, gst_que_tarda):
+    import threading
+    import time
+    origen, destino = tmp_path / "t.mp3", tmp_path / "ab.opus"
+    origen.write_bytes(b"x")
+    parar = threading.Event()
+    threading.Timer(0.3, parar.set).start()
+    inicio = time.monotonic()
+    with pytest.raises(ErrorPieza):
+        recodificar(origen, destino, parar=parar)
+    assert time.monotonic() - inicio < 5
+    assert len(gst_que_tarda) == 1 and gst_que_tarda[0].poll() is not None       # no queda huérfano
+    assert not list(tmp_path.glob("*.opus*")) and not list(tmp_path.glob("*.src"))
+
+
+def test_recodificar_mata_a_gst_al_agotarse_el_tiempo(tmp_path, gst_que_tarda):
+    import threading
+    origen, destino = tmp_path / "t.mp3", tmp_path / "ab.opus"
+    origen.write_bytes(b"x")
+    with pytest.raises(ErrorPieza, match="tardó"):
+        recodificar(origen, destino, timeout=0.6, parar=threading.Event())
+    assert gst_que_tarda[0].poll() is not None
+    with pytest.raises(ErrorPieza, match="tardó"):                # y con el `subprocess.run` común
+        recodificar(origen, destino, timeout=0.6)
+    assert gst_que_tarda[1].poll() is not None
+
+
+@pytest.fixture
+def redirige(tmp_path):
+    """Un servidor que contesta a todo PUT a /a con una redirección y cuenta lo que le llega."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    vistos = []
+
+    class H(BaseHTTPRequestHandler):
+        codigo = 307
+
+        def log_message(self, *a):
+            pass
+
+        def do_PUT(self):
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            vistos.append(self.path)
+            self.send_response(self.server.codigo if self.path.startswith("/a") else 200)
+            self.send_header("Location", "/b")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    srv.daemon_threads = True
+    srv.codigo = 307
+    threading.Thread(target=lambda: srv.serve_forever(poll_interval=0.02), daemon=True).start()
+    srv.url, srv.vistos = f"http://127.0.0.1:{srv.server_address[1]}", vistos
+    yield srv
+    srv.shutdown()
+    srv.server_close()
+
+
+@pytest.mark.parametrize("codigo", [301, 302, 303, 307, 308])
+def test_subir_no_sigue_redirecciones(tmp_path, redirige, codigo):
+    archivo = tmp_path / "ab.opus"
+    archivo.write_bytes(b"abc")
+    redirige.codigo = codigo
+    with pytest.raises(ErrorPieza) as e:
+        subir(redirige.url + "/a?X-Amz-Signature=secreto", {"Content-Length": "3"}, archivo, 1000)
+    assert str(codigo) in str(e.value) and "secreto" not in str(e.value)
+    assert redirige.vistos == ["/a?X-Amz-Signature=secreto"]            # nunca llegó a /b
+
+
+@pytest.mark.parametrize("url", ["file:///etc/hostname", "ftp://almacen/x", "gopher://almacen/x", "almacen/x"])
+def test_subir_solo_a_http_o_https(tmp_path, url):
+    archivo = tmp_path / "ab.opus"
+    archivo.write_bytes(b"abc")
+    with pytest.raises(ErrorPieza):
+        subir(url, {"Content-Length": "3"}, archivo, 1000, abrir=lambda *a, **k: pytest.fail("no se abre"))
+
+
+def test_subir_cierra_la_respuesta_de_error(tmp_path):
+    archivo = tmp_path / "ab.opus"
+    archivo.write_bytes(b"abc")
+    cerrado = []
+
+    class Fp:
+        def read(self, *a):
+            return b""
+
+        def close(self):
+            cerrado.append(True)
+
+    def abrir(pedido, timeout=None):
+        raise urllib.error.HTTPError(pedido.full_url, 403, "no", {}, Fp())
+
+    with pytest.raises(ErrorPieza):
+        subir("https://almacen/x", {"Content-Length": "3"}, archivo, 1000, abrir=abrir)
+    assert cerrado

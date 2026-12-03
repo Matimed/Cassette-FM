@@ -3,12 +3,15 @@ ventana_piezas.py).
 
 Nada de lo que sale de acá (ni los mensajes de error, que van al log) lleva la ruta del tema ni el link firmado."""
 import logging
+import os
 import subprocess
+import threading
 import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from cassette_fm import piezas
 
@@ -39,21 +42,56 @@ def _sin_rutas(texto: str, *rutas: Path) -> str:
     return texto.strip()[-_COLA_ERROR:]
 
 
-def recodificar(origen: Path, destino: Path, correr=subprocess.run, timeout: float = 600) -> int:
+def _correr_cancelable(parar: threading.Event) -> Callable[..., subprocess.CompletedProcess]:
+    """Un `subprocess.run` que además mata a GStreamer en cuanto `parar` se activa (si no, al cerrar el servicio queda un
+    proceso huérfano recodificando hasta el final)."""
+    def correr(comando, stdin=None, capture_output=True, timeout=None):
+        limite = None if timeout is None else time.monotonic() + timeout
+        with subprocess.Popen(comando, stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proceso:
+            try:
+                while True:
+                    try:
+                        salida, error = proceso.communicate(timeout=0.5)
+                        return subprocess.CompletedProcess(comando, proceso.returncode, salida, error)
+                    except subprocess.TimeoutExpired:
+                        if parar.is_set():
+                            raise ErrorPieza("la ventana se está cerrando") from None
+                        if limite is not None and time.monotonic() >= limite:
+                            raise
+            except BaseException:
+                proceso.kill()
+                proceso.wait()
+                raise
+    return correr
+
+
+def recodificar(origen: Path, destino: Path, correr=None, timeout: float = 600,
+                parar: threading.Event | None = None) -> int:
     """Recodifica `origen` a `destino` (Ogg Opus) y devuelve su tamaño. Escribe a un temporal junto a `destino` y lo
     renombra, así nunca queda a medias; `ErrorPieza` si GStreamer falla o no termina, no hay salida o pasa
-    `piezas.MAX_BYTES` (y no queda nada)."""
+    `piezas.MAX_BYTES` (y no queda nada). GStreamer lee el tema por un enlace con nombre de id junto a `destino`: así
+    ninguna ruta, por rara que sea (con `\\` o tabuladores el parser de `gst-launch` la rompe), entra en su pipeline ni
+    en lo que cuenta al fallar. `correr` (por defecto `subprocess.run`, o uno que corta si `parar` se activa) es para
+    los tests."""
     origen, destino = Path(origen), Path(destino)
     tmp = destino.with_name(destino.name + ".tmp")
+    enlace = destino.with_name(destino.name + ".src")
+    if correr is None:
+        correr = subprocess.run if parar is None else _correr_cancelable(parar)
     try:
         try:
-            r = correr(comando_opus(origen, tmp), stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
+            enlace.unlink(missing_ok=True)
+            os.symlink(os.path.abspath(origen), enlace)
+        except OSError as e:
+            raise ErrorPieza(f"no se pudo preparar la recodificación ({type(e).__name__})") from None
+        try:
+            r = correr(comando_opus(enlace, tmp), stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
         except subprocess.TimeoutExpired:
             raise ErrorPieza(f"recodificar tardó más de {timeout:g} s") from None
         except OSError as e:
             raise ErrorPieza(f"no se pudo ejecutar gst-launch-1.0 ({type(e).__name__})") from None
         if r.returncode != 0:
-            detalle = _sin_rutas((r.stderr or b"").decode("utf-8", "replace"), origen, tmp, destino)
+            detalle = _sin_rutas((r.stderr or b"").decode("utf-8", "replace"), origen, enlace, tmp, destino)
             raise ErrorPieza(f"gst-launch-1.0 falló (código {r.returncode}){': ' + detalle if detalle else ''}")
         try:
             tamano = tmp.stat().st_size
@@ -70,6 +108,7 @@ def recodificar(origen: Path, destino: Path, correr=subprocess.run, timeout: flo
         return tamano
     finally:
         tmp.unlink(missing_ok=True)
+        enlace.unlink(missing_ok=True)
 
 
 class _Cuerpo:
@@ -104,6 +143,8 @@ def subir(url: str, encabezados: dict, archivo: Path, kbps: int, abrir=urllib.re
     firmados), a no más de `kbps` kilobits por segundo. Manda exactamente `Content-Length` bytes, leídos en bloques (el
     archivo no se carga entero). `ErrorPieza` ante cualquier fallo o un código que no sea 200."""
     archivo = Path(archivo)
+    if urlsplit(url).scheme not in ("http", "https"):
+        raise ErrorPieza("el link de subida no es http(s)")
     largo = next((v for k, v in encabezados.items() if k.lower() == "content-length"), None)
     try:
         largo = int(largo)
@@ -122,6 +163,7 @@ def subir(url: str, encabezados: dict, archivo: Path, kbps: int, abrir=urllib.re
                 if r.status != 200:
                     raise ErrorPieza(f"el almacenamiento contestó {r.status} a la subida")
     except urllib.error.HTTPError as e:
+        e.close()                                    # sin esto el socket queda abierto hasta que lo junte el GC
         raise ErrorPieza(f"el almacenamiento contestó {e.code} a la subida") from None
     except (urllib.error.URLError, OSError) as e:
         raise ErrorPieza(f"no se pudo subir la pieza ({type(getattr(e, 'reason', e)).__name__})") from None
