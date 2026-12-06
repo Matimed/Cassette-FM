@@ -71,22 +71,26 @@ def falta_client_id(archivo: Path) -> bool:
 _ENCABEZADO_SPOTIFY = re.compile(r"\s*\[\s*spotify\s*\]\s*(#.*)?")
 
 
-def _con_client_id(lineas: list[str], client_id: str, eol: str) -> list[str]:
-    """Las líneas del archivo con `client_id` puesto en `[spotify]`; todo lo demás queda igual."""
-    nueva = f'client_id = "{client_id}"{eol}'
+def _literal_toml(valor: str | bool) -> str:
+    return ("true" if valor else "false") if isinstance(valor, bool) else f'"{valor}"'
+
+
+def _con_clave_spotify(lineas: list[str], clave: str, valor: str | bool, eol: str) -> list[str]:
+    """Las líneas del archivo con `clave` puesta en `[spotify]`; todo lo demás queda igual."""
+    nueva = f"{clave} = {_literal_toml(valor)}{eol}"
     inicio = next((i for i, l in enumerate(lineas) if _ENCABEZADO_SPOTIFY.fullmatch(l.rstrip("\r\n"))), None)
     if inicio is None:
         return lineas + ([eol] if lineas else []) + [f"[spotify]{eol}", nueva]
     fin = next((i for i in range(inicio + 1, len(lineas)) if lineas[i].lstrip().startswith("[")), len(lineas))
     for i in range(inicio + 1, fin):
-        if re.match(r"\s*client_id\s*=", lineas[i]):
+        if re.match(rf"\s*{re.escape(clave)}\s*=", lineas[i]):
             return lineas[:i] + [nueva] + lineas[i + 1:]
     return lineas[:inicio + 1] + [nueva] + lineas[inicio + 1:]
 
 
-def escribir_client_id(archivo: Path, client_id: str) -> None:
-    """Pone `client_id` en la sección `[spotify]` sin tocar nada más (ni los fines de línea). Si el resultado no es un
-    TOML válido, deja el archivo como estaba y lanza ErrorConfig."""
+def escribir_spotify(archivo: Path, clave: str, valor: str | bool) -> None:
+    """Pone `clave` en la sección `[spotify]` sin tocar nada más (ni los fines de línea). Si el resultado no es un TOML
+    válido o la clave no quedó con ese valor, deja el archivo como estaba y lanza ErrorConfig."""
     existia = archivo.exists()
     if existia:
         with archivo.open(encoding="utf-8", newline="") as f:     # newline="": CRLF se conserva
@@ -97,23 +101,40 @@ def escribir_client_id(archivo: Path, client_id: str) -> None:
     lineas = original.splitlines(keepends=True)
     if lineas and not lineas[-1].endswith(("\n", "\r")):
         lineas[-1] += eol
-    texto = "".join(_con_client_id(lineas, client_id, eol))
+    texto = "".join(_con_clave_spotify(lineas, clave, valor, eol))
     archivo.parent.mkdir(parents=True, exist_ok=True)
     tmp = archivo.with_name(archivo.name + ".tmp")
     with tmp.open("w", encoding="utf-8", newline="") as f:
         f.write(texto)
     os.replace(tmp, archivo)
     try:
-        if tomllib.loads(texto).get("spotify", {}).get("client_id") != client_id:
-            raise ValueError("el client_id no quedó")
+        guardado = tomllib.loads(texto).get("spotify", {}).get(clave)
+        if guardado != valor or type(guardado) is not type(valor):
+            raise ValueError(f"{clave} no quedó")
     except (ValueError, tomllib.TOMLDecodeError):
         if existia:
             with archivo.open("w", encoding="utf-8", newline="") as f:
                 f.write(original)
         else:
             archivo.unlink(missing_ok=True)
-        raise ErrorConfig(f"no pude escribir el Client ID en {archivo}: revisalo a mano "
+        nombre = "el Client ID" if clave == "client_id" else f"`{clave}` de [spotify]"
+        raise ErrorConfig(f"no pude escribir {nombre} en {archivo}: revisalo a mano "
                           f"(el archivo quedó como estaba)") from None
+
+
+def escribir_client_id(archivo: Path, client_id: str) -> None:
+    """Pone `client_id` en la sección `[spotify]` (ver `escribir_spotify`)."""
+    escribir_spotify(archivo, "client_id", client_id)
+
+
+def spotify_inactivo(archivo: Path) -> bool:
+    """True si `[spotify] activo = false` está escrito (el usuario no tiene Premium)."""
+    try:
+        with archivo.open("rb") as f:
+            tabla = tomllib.load(f).get("spotify", {})
+    except (OSError, tomllib.TOMLDecodeError):
+        return False
+    return isinstance(tabla, dict) and tabla.get("activo") is False
 
 
 # --- los pasos -------------------------------------------------------------------------------------------------------
@@ -137,8 +158,29 @@ def _radio_hacer(e: Entorno) -> bool:
     return False
 
 
+def _sin_spotify(e: Entorno) -> bool:
+    return spotify_inactivo(e.rutas.config)
+
+
+def _premium_hecho(e: Entorno) -> bool:
+    return not falta_client_id(e.rutas.config) or _sin_spotify(e)
+
+
+def _premium_hacer(e: Entorno) -> bool:
+    if e.preguntar("¿Tenés Spotify Premium? (S/n) ").strip().casefold() not in ("n", "no"):
+        return True
+    try:
+        escribir_spotify(e.rutas.config, "activo", False)
+    except ErrorConfig as error:
+        e.decir(str(error))
+        return False
+    e.decir("Sin Premium escuchás las emisoras de carpetas de todas las cadenas y armás las tuyas con tu música.")
+    e.decir(f"✓ Spotify desactivado en {e.rutas.config}")
+    return True
+
+
 def _client_id_hecho(e: Entorno) -> bool:
-    return not falta_client_id(e.rutas.config)
+    return not falta_client_id(e.rutas.config) or _sin_spotify(e)
 
 
 def _client_id_hacer(e: Entorno) -> bool:
@@ -168,6 +210,8 @@ def _clave_soloist(e: Entorno) -> Path:
 
 
 def _soloist_hecho(e: Entorno) -> bool:
+    if _sin_spotify(e):
+        return True
     try:
         return bool(_clave_soloist(e).read_text().strip())
     except OSError:
@@ -194,12 +238,13 @@ def _soloist_hacer(e: Entorno) -> bool:
 
 
 paso_radio = Paso("Levantar la radio", _radio_hecho, _radio_hacer)
+paso_premium = Paso("Spotify Premium", _premium_hecho, _premium_hacer)
 paso_client_id = Paso("La app de Spotify (Client ID)", _client_id_hecho, _client_id_hacer)
 paso_soloist = Paso("La clave de Soloist", _soloist_hecho, _soloist_hacer)
 
 
 def _spotify_hecho(e: Entorno) -> bool:
-    return e.rutas.spotify_token.exists() and (e.unidades / "cassette-soloist.service").exists()
+    return _sin_spotify(e) or e.rutas.spotify_token.exists() and (e.unidades / "cassette-soloist.service").exists()
 
 
 def _spotify_hacer(e: Entorno) -> bool:
@@ -253,11 +298,14 @@ def _emisora_hecho(e: Entorno) -> bool:
 
 
 def _emisora_hacer(e: Entorno) -> bool:
-    e.decir("La playlist tiene que estar creada por vos: Spotify no deja leer las que armó Spotify (las «Mix», "
-            "«Descubrimiento semanal», etc.). Podés usar una tuya o armar una nueva con unos temas.")
+    if _sin_spotify(e):
+        pregunta = "Ruta de una carpeta con música (Enter para hacerlo después): "
+    else:
+        e.decir("La playlist tiene que estar creada por vos: Spotify no deja leer las que armó Spotify (las «Mix», "
+                "«Descubrimiento semanal», etc.). Podés usar una tuya o armar una nueva con unos temas.")
+        pregunta = "Link de una playlist de Spotify o ruta de una carpeta con música (Enter para hacerlo después): "
     while True:
-        link = e.preguntar("Link de una playlist de Spotify o ruta de una carpeta con música "
-                           "(Enter para hacerlo después): ").strip()
+        link = e.preguntar(pregunta).strip()
         if not link:
             e.decir("Listo: la creás después con `cassette nueva`.")
             return True
@@ -335,7 +383,7 @@ paso_spotify = Paso("Conectar Spotify (Soloist)", _spotify_hecho, _spotify_hacer
 paso_emisora = Paso("Tu primera emisora", _emisora_hecho, _emisora_hacer)
 paso_cuenta = Paso("Tu cadena en el sitio", _cuenta_hecho, _cuenta_hacer)
 
-PASOS = [paso_radio, paso_client_id, paso_soloist, paso_spotify, paso_emisora, paso_cuenta]
+PASOS = [paso_radio, paso_premium, paso_client_id, paso_soloist, paso_spotify, paso_emisora, paso_cuenta]
 
 
 def _cierre(e: Entorno) -> None:
@@ -363,8 +411,9 @@ def correr_asistente(e: Entorno) -> int:
         _cierre(e)
         return 0
     e.decir("Antes de empezar, vas a necesitar:")
-    e.decir("  · Spotify Premium.")
-    e.decir("  · Una playlist creada por vos.")
+    e.decir("  · Spotify Premium (opcional: sin Premium escuchás las emisoras de carpetas de todas las cadenas y armás "
+            "las tuyas con tu música).")
+    e.decir("  · Una playlist creada por vos (o una carpeta con música).")
     e.decir("  · El código del grupo, que te pasa quien te invitó.")
     if e.preguntar("¿Seguimos? (S/n) ").strip().casefold() in ("n", "no"):
         e.decir("Listo, cuando quieras: `cassette setup`")

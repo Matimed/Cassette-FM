@@ -6,8 +6,9 @@ import json
 
 from cassette_fm import asistente, config, cuenta
 from cassette_fm.asistente import (Entorno, PASOS, SITIO_POR_DEFECTO, URL_DASHBOARD, URL_SOLOIST, client_id_valido,
-                                   correr_asistente, escribir_client_id, falta_client_id, paso_client_id,
-                                   paso_cuenta, paso_emisora, paso_radio, paso_soloist, paso_spotify, redirect_uri)
+                                   correr_asistente, escribir_client_id, escribir_spotify, falta_client_id,
+                                   paso_client_id, paso_cuenta, paso_emisora, paso_premium, paso_radio, paso_soloist,
+                                   paso_spotify, redirect_uri)
 from cassette_fm.config import Rutas, ConfigSpotify, ErrorConfig
 
 
@@ -277,7 +278,7 @@ def todo_hecho(ent):
 
 
 def test_pasos_en_orden():
-    assert PASOS == [paso_radio, paso_client_id, paso_soloist, paso_spotify, paso_emisora, paso_cuenta]
+    assert PASOS == [paso_radio, paso_premium, paso_client_id, paso_soloist, paso_spotify, paso_emisora, paso_cuenta]
 
 
 def test_todo_hecho_no_pregunta_nada(todo_hecho):
@@ -310,7 +311,7 @@ def test_recorre_los_pasos_pendientes_en_orden(todo_hecho):
     assert e.dobles.registros == [(SITIO_POR_DEFECTO, None)]
     assert ["systemctl", "--user", "restart", config.unidad("cassette-fm")] in e.dobles.corridas
     vistas = [l for l in e.dobles.dicho if l.startswith("Paso ")]
-    assert [v.split(" · ")[0] for v in vistas] == ["Paso 5 de 6", "Paso 6 de 6"]
+    assert [v.split(" · ")[0] for v in vistas] == ["Paso 6 de 7", "Paso 7 de 7"]
     assert any("cassette nueva" in l for l in e.dobles.dicho)
     assert e.dobles.nuevas == []
 
@@ -605,3 +606,134 @@ def test_el_cierre_en_x11_no_habla_de_wayland(todo_hecho, monkeypatch):
     monkeypatch.setenv("XDG_CURRENT_DESKTOP", "GNOME")
     correr_asistente(todo_hecho)
     assert not any("--ventana" in l or "instalar-wayland" in l for l in todo_hecho.dobles.dicho)
+
+
+# --- sin Spotify Premium -----------------------------------------------------------------------------------------------
+
+def test_escribir_spotify_pone_activo_false_y_se_lee_con_config(tmp_path):
+    nuevo = tmp_path / "otra" / "config.toml"                       # sin archivo ni carpeta
+    escribir_spotify(nuevo, "activo", False)
+    assert nuevo.read_text() == "[spotify]\nactivo = false\n"
+    assert config.cargar_config(nuevo).spotify.activo is False
+
+    sin_spotify = tmp_path / "dj.toml"                               # sin [spotify]
+    sin_spotify.write_text("[dj]\nactivo = true\n")
+    escribir_spotify(sin_spotify, "activo", False)
+    assert sin_spotify.read_text() == "[dj]\nactivo = true\n\n[spotify]\nactivo = false\n"
+
+
+def test_escribir_spotify_reemplaza_un_activo_true_sin_duplicar_la_clave(tmp_path):
+    archivo = tmp_path / "config.toml"
+    archivo.write_text('[spotify]\nclient_id = "x"\nactivo = true  # antes\n[dj]\nactivo = true\n')
+    escribir_spotify(archivo, "activo", False)
+    assert archivo.read_text() == '[spotify]\nclient_id = "x"\nactivo = false\n[dj]\nactivo = true\n'
+    assert tomllib.loads(archivo.read_text())["spotify"] == {"client_id": "x", "activo": False}
+
+
+def test_escribir_spotify_sobre_un_archivo_roto_lo_deja_como_estaba(tmp_path):
+    archivo = tmp_path / "config.toml"
+    roto = "puerto = \n[spotify]\n"
+    archivo.write_text(roto)
+    with pytest.raises(ErrorConfig):
+        escribir_spotify(archivo, "activo", False)
+    assert archivo.read_text() == roto
+    assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_premium_hecho_con_client_id_o_con_activo_false(ent):
+    assert paso_premium.hecho(ent) is False                          # sin config
+    ent.rutas.config.parent.mkdir(parents=True)
+    ent.rutas.config.write_text("[spotify]\nactivo = true\n")
+    assert paso_premium.hecho(ent) is False
+    escribir_client_id(ent.rutas.config, "a" * 32)
+    assert paso_premium.hecho(ent) is True
+    ent.rutas.config.write_text("[spotify]\nactivo = false\n")
+    assert paso_premium.hecho(ent) is True
+
+
+def test_premium_con_si_sigue_sin_escribir_nada(ent):
+    ent.dobles.respuestas[:] = ["s"]
+    assert paso_premium.hacer(ent) is True
+    assert ent.dobles.preguntas == ["¿Tenés Spotify Premium? (S/n) "]
+    assert not ent.rutas.config.exists()
+    ent.dobles.respuestas[:] = [""]                                  # Enter: sí
+    assert paso_premium.hacer(ent) is True
+    assert not ent.rutas.config.exists()
+
+
+def test_premium_con_no_escribe_activo_false_y_lo_dice(ent):
+    ent.dobles.respuestas[:] = ["n"]
+    assert paso_premium.hacer(ent) is True
+    assert config.cargar_config(ent.rutas.config).spotify.activo is False
+    assert any("Sin Premium escuchás las emisoras de carpetas" in l for l in ent.dobles.dicho)
+    assert paso_premium.hecho(ent) is True
+
+
+def test_premium_con_no_reemplaza_un_activo_true_ya_escrito(ent):
+    ent.rutas.config.parent.mkdir(parents=True)
+    ent.rutas.config.write_text("[spotify]\nactivo = true\n")
+    ent.dobles.respuestas[:] = ["no"]
+    assert paso_premium.hacer(ent) is True
+    assert ent.rutas.config.read_text() == "[spotify]\nactivo = false\n"
+
+
+def test_premium_si_no_se_pudo_escribir_corta(ent):
+    ent.rutas.config.parent.mkdir(parents=True)
+    ent.rutas.config.write_text("puerto = \n")
+    ent.dobles.respuestas[:] = ["n"]
+    assert paso_premium.hacer(ent) is False
+    assert ent.rutas.config.read_text() == "puerto = \n"
+
+
+def test_sin_spotify_los_pasos_de_spotify_se_dan_por_hechos(ent):
+    escribir_spotify(ent.rutas.config, "activo", False)
+    for paso in (paso_premium, paso_client_id, paso_soloist, paso_spotify):
+        assert paso.hecho(ent) is True
+    assert paso_emisora.hecho(ent) is False                          # sin cuenta ni emisoras: se pregunta
+    ent.rutas.config.write_text("[spotify]\nactivo = true\n")
+    for paso in (paso_client_id, paso_soloist, paso_spotify):
+        assert paso.hecho(ent) is False
+
+
+def test_sin_spotify_la_emisora_pide_solo_una_carpeta(ent):
+    escribir_spotify(ent.rutas.config, "activo", False)
+    ent.dobles.respuestas[:] = ["/musica/Rock", "Rock"]
+    assert paso_emisora.hacer(ent) is True
+    assert ent.dobles.nuevas == [("Rock", "/musica/Rock")]
+    assert any("Ruta de una carpeta" in p for p in ent.dobles.preguntas)
+    todo = "\n".join(ent.dobles.dicho + ent.dobles.preguntas)
+    assert "playlist" not in todo.casefold() and "Spotify" not in todo
+
+
+def test_con_spotify_la_emisora_sigue_hablando_de_playlists(ent):
+    ent.dobles.respuestas[:] = [""]
+    paso_emisora.hacer(ent)
+    assert any("playlist" in l for l in ent.dobles.dicho)
+
+
+def test_las_emisoras_de_carpetas_no_dan_la_emisora_por_hecha(ent):
+    escribir_spotify(ent.rutas.config, "activo", False)
+    ent.rutas.emisoras.write_text(json.dumps([{"nombre": "Rock", "fuente": {"carpeta": "/musica/Rock"}}]))
+    assert paso_emisora.hecho(ent) is False                          # `estaciones.json` se llena solo con ~/Música
+
+
+def test_asistente_sin_premium_no_pide_nada_de_spotify(ent):
+    e = ent
+    e.dobles.estados[:] = [{"sitio": {"conectado": True}}]
+    # seguir, ¿Premium? no, carpeta de la emisora, su nombre, ¿ya tenés cuenta? no
+    e.dobles.respuestas[:] = ["", "n", "/musica/Rock", "Rock", "n"]
+    assert correr_asistente(e) == 0
+    assert e.dobles.abiertas == [] and e.dobles.secretos == []
+    assert e.dobles.nuevas == [("Rock", "/musica/Rock")]
+    assert config.cargar_config(e.rutas.config).spotify.activo is False
+    assert not any("instalar-spotify" in " ".join(c) for c in e.dobles.corridas)
+    vistas = [l.split(" · ")[1] for l in e.dobles.dicho if l.startswith("Paso ")]
+    assert vistas == ["Spotify Premium", "Tu primera emisora", "Tu cadena en el sitio"]
+
+
+def test_la_intro_dice_que_premium_es_opcional(ent):
+    ent.dobles.respuestas[:] = ["n"]
+    correr_asistente(ent)
+    assert any("Spotify Premium (opcional: sin Premium escuchás las emisoras de carpetas de todas las cadenas y "
+               "armás las tuyas con tu música)." in l for l in ent.dobles.dicho)
+    assert not any(l.strip() == "· Spotify Premium." for l in ent.dobles.dicho)
