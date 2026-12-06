@@ -13,6 +13,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from cassette_fm import config
+from cassette_fm.reproductor_spotify import OTRO_DISPOSITIVO
 
 _log = logging.getLogger("cassette_fm")
 
@@ -36,7 +37,7 @@ def _reiniciar_con_systemd() -> None:
 def merece_reinicio(estacion, motivo: str | None) -> bool:
     """¿Un reinicio puede arreglar este fallo? Lo que se traba es Spotify/Soloist; una carpeta sin temas, o Spotify abierto
     en otro dispositivo, siguen igual después de reiniciar."""
-    return estacion.fuente == "spotify" and "otro dispositivo" not in (motivo or "")
+    return estacion.fuente == "spotify" and motivo != OTRO_DISPOSITIVO
 
 
 def _leer(ruta: Path) -> dict | None:

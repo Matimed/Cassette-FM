@@ -324,6 +324,30 @@ def test_si_todas_son_de_la_misma_fuente_pasa_a_la_siguiente():
     assert radio.encendida and estado.estacion == "B"
 
 
+def test_si_spotify_pasa_a_otro_dispositivo_se_apaga_sin_probar_otra_emisora():
+    # el usuario se puso a escuchar Spotify por su cuenta (en la app de esta PC o en el celular): sintonizar otra emisora de
+    # Spotify le volvería a sacar el control, y una de carpeta le sonaría encima. Tampoco se reinicia el servicio
+    from cassette_fm.reproductor_spotify import OTRO_DISPOSITIVO
+    avisos, pedidos = [], []
+    radio, rep, _, estado = crear(nombres=("A", "B", "C"), fuentes={"A": "spotify", "B": "spotify"},
+                                  avisar=lambda e, t: avisos.append((e, t)))
+    radio.ultimo_recurso = lambda e, m: pedidos.append(e.nombre) or True
+    radio.encender()
+    rep.al_fallar(est("A", "spotify"), OTRO_DISPOSITIVO)
+    assert not radio.encendida and rep.sintonizadas() == ["A"] and pedidos == []
+    assert ("A", OTRO_DISPOSITIVO) in avisos
+
+
+def test_si_spotify_pasa_a_otro_dispositivo_durante_un_rescate_tambien_se_apaga():
+    from cassette_fm.reproductor_spotify import OTRO_DISPOSITIVO
+    radio, rep, _, estado = crear(nombres=("A", "B", "C"), fuentes={"A": "spotify", "B": "spotify", "C": "spotify"})
+    radio.encender()
+    rep.al_fallar(est("A", "spotify"), "Spotify no empezó a sonar en 10 s")     # pasa a B
+    rep.al_cambiar_pista(est("B", "spotify").pistas[0], est("B", "spotify"))    # B suena
+    rep.al_fallar(est("B", "spotify"), OTRO_DISPOSITIVO)
+    assert not radio.encendida and rep.sintonizadas() == ["A", "B"]
+
+
 def test_un_aviso_de_falla_de_otra_estacion_no_apaga_la_actual():
     radio, rep, _, _ = crear()
     radio.sintonizar("B")

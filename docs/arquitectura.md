@@ -140,8 +140,12 @@ Spotify o la red a veces tardan 10 s o más. La radio no se apaga de entrada, es
 1. a los 10 s vuelve a pedir el `play`;
 2. si sigue sin sonar, pasa a otra emisora (de otra fuente, si hay: otra de Spotify casi seguro falla igual) y avisa;
 3. si esa también falla, o no hay otra, **reinicia el servicio** (con Soloist, que es lo que suele trabarse) y al volver retoma;
-4. el reinicio tiene un freno: no se repite en 10 minutos, y ahí sí se apaga. No se reinicia si el motivo es Spotify abierto
-   en otro dispositivo.
+4. el reinicio tiene un freno: no se repite en 10 minutos, y ahí sí se apaga.
+
+Si Spotify pasa a sonar en otro dispositivo (la app de esta misma PC o el celular: el usuario tomó su cuenta), no es una
+falla que rescatar: la radio se apaga y avisa, sin pasar a otra emisora ni reiniciar. Pasar a otra de Spotify le volvería a
+sacar el control (el `play` por Soloist se lleva la reproducción) y, si esa sonaba, el próximo cambio del usuario la hacía
+saltar de nuevo, en un bucle que solo cortaba `cassette stop`.
 
 El marcador queda en `~/.local/state/cassette-fm/reinicio.json`; el código está en `recuperacion.py`.
 

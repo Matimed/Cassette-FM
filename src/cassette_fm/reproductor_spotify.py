@@ -19,6 +19,9 @@ from cassette_fm.agenda import con_pedido, desfase, plegar, secuencia, transicio
 from cassette_fm.biblioteca import Estacion, Pedido, Pista
 from cassette_fm.spotify.api import ErrorSpotify
 
+# el motivo de `al_fallar` cuando la cuenta pasa a sonar en otro dispositivo (el usuario la tomó): la radio no lo rescata
+OTRO_DISPOSITIVO = "Spotify se está escuchando en otro dispositivo"
+
 _log = logging.getLogger("cassette_fm")
 
 
@@ -447,7 +450,7 @@ class ReproductorSpotify:
         if resintonizar:
             self._resintonizar()
         if perdido is not None:
-            self._fallar(*perdido, "Spotify se está escuchando en otro dispositivo")
+            self._fallar(*perdido, OTRO_DISPOSITIVO)
 
     def _compartir(self, cambio: Callable[[Estacion], Estacion], local: Estacion) -> Estacion:
         """Con el lock tomado: un cambio de agenda que se publica (un pedido, un pliegue) en una sintonía compartida

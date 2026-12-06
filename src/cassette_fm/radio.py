@@ -16,6 +16,7 @@ from cassette_fm.agenda import desfase, plegar_vencidos, transiciones
 from cassette_fm.biblioteca import Estacion, Pedido, Pista
 from cassette_fm.clips import generar_clip_de_prueba
 from cassette_fm.piezas import titulo_publico
+from cassette_fm.reproductor_spotify import OTRO_DISPOSITIVO
 from cassette_fm.config import ConfigDJ, Estado
 from cassette_fm.intervenciones import Intervencion
 
@@ -728,7 +729,9 @@ class Radio:
 
     def _al_fallar(self, estacion, motivo: str | None = None) -> None:
         """Una emisora no puede sonar. En vez de apagar la radio: 1) se prueba con otra emisora (una sola vez seguida);
-        2) si no hay otra, o también falla, el último recurso (reiniciar el servicio); 3) recién si eso no se puede, se apaga."""
+        2) si no hay otra, o también falla, el último recurso (reiniciar el servicio); 3) recién si eso no se puede, se apaga.
+        Si Spotify pasó a otro dispositivo no es una falla que rescatar: el usuario lo tomó, y sintonizar otra emisora de
+        Spotify se lo volvería a sacar (y una de carpeta le sonaría encima). La radio se apaga y avisa."""
         with self._lock:
             if self._ajena is not None:
                 # una ajena que falla no prueba otra ni reinicia el servicio: la radio se apaga con el aviso
@@ -741,7 +744,8 @@ class Radio:
                 # el aviso llega con la estación que falló: si el usuario ya cambió, no se la toca
                 if not (self.encendida and self._estado.estacion == estacion.nombre):
                     return
-                alterna = None if self._probando_otra else self._alterna_de(estacion)
+                cedida = motivo == OTRO_DISPOSITIVO
+                alterna = None if self._probando_otra or cedida else self._alterna_de(estacion)
                 if alterna is not None:
                     try:
                         self._sintonizar(alterna, oir_aca=False, por_falla=True)    # sin tocar el monitor ni el volumen
@@ -751,7 +755,7 @@ class Radio:
                         alterna = None
                 reinicia = False
                 if alterna is None:
-                    reinicia = self._pedir_ultimo_recurso(estacion, motivo)
+                    reinicia = not cedida and self._pedir_ultimo_recurso(estacion, motivo)
                     if not reinicia:
                         self._apagar()
         if alterna is not None:
