@@ -1,11 +1,11 @@
 ---
 # CASSETTE-FM-v040
 title: Crear emisoras desde Wayland y desde la web (carpetas solo de las raíces de música)
-status: todo
+status: in-progress
 type: feature
 priority: normal
 created_at: 2026-12-06T22:19:25Z
-updated_at: 2026-12-06T22:19:31Z
+updated_at: 2026-12-06T22:29:56Z
 parent: CASSETTE-FM-k960
 blocked_by:
     - CASSETTE-FM-srr5
