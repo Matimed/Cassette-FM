@@ -1624,3 +1624,30 @@ def test_registrar_sin_aconsejar_el_reinicio(tmp_path, monkeypatch, capsys):
     assert "Reiniciá el servicio" not in salida and "cassette web" in salida
     assert cli._registrar(args, config.rutas()) == 0
     assert "Reiniciá el servicio" in capsys.readouterr().out
+
+
+def _lock_tomado(archivo) -> bool:
+    import fcntl
+    import os
+    fd = os.open(archivo.with_name(archivo.name + ".lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(fd)
+    return False
+
+
+def test_borrar_renombrar_e_icono_escriben_con_el_lock_de_estaciones_json(tmp_path, monkeypatch, capsys, servidor_http):
+    from cassette_fm import emisora_nueva
+    r, _ = _borrar(monkeypatch, tmp_path, servidor_http, respuesta="s")
+    visto = []
+    original = emisora_nueva.escribir
+    monkeypatch.setattr(emisora_nueva, "escribir", lambda a, e: (visto.append(_lock_tomado(a)), original(a, e)))
+    logo = tmp_path / "power.png"
+    logo.write_bytes(b"png")
+    assert main(["icono", "sing", str(logo)]) == 0
+    assert main(["renombrar", "sing", "Cantemos"]) == 0
+    assert main(["borrar", "cantemos"]) == 0
+    assert visto == [True, True, True] and not _lock_tomado(r.emisoras)

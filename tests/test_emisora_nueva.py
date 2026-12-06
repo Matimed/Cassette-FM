@@ -325,3 +325,85 @@ def test_crear_con_error_no_escribe_nada(tmp_path, monkeypatch, nombre, origen, 
     with pytest.raises(ErrorConfig):
         emisora_nueva.crear(rutas, cfg, nombre, str(carpeta) if origen == "CARPETA" else origen, voz=voz)
     assert not rutas.emisoras.exists()
+
+
+# --- escribir sin pisarse: lock de estaciones.json y temporal único ---
+
+def _lock_tomado(archivo) -> bool:
+    """¿Hay alguien con el lock de `archivo` (otro descriptor lo ve ocupado)?"""
+    import fcntl
+    import os
+    fd = os.open(archivo.with_name(archivo.name + ".lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(fd)
+    return False
+
+
+def test_dos_hilos_creando_emisoras_distintas_a_la_vez_quedan_las_dos(tmp_path, monkeypatch):
+    import threading
+    import time
+    rutas, cfg = _entorno_crear(tmp_path, monkeypatch, voces=None)
+    rutas.emisoras.parent.mkdir(parents=True, exist_ok=True)
+    rutas.emisoras.write_text("[]")
+    carpetas = {n: _carpeta_con_musica(tmp_path, n) for n in ("Uno", "Dos", "Tres")}
+    original = emisora_nueva.chequear_nombre
+
+    def lento(*a, **k):                  # entre leer y escribir pasa tiempo de sobra para que el otro hilo se cuele
+        r = original(*a, **k)
+        time.sleep(0.2)
+        return r
+    monkeypatch.setattr(emisora_nueva, "chequear_nombre", lento)
+    errores = []
+
+    def crear(nombre):
+        try:
+            emisora_nueva.crear(rutas, cfg, nombre, str(carpetas[nombre]))
+        except Exception as e:           # noqa: BLE001
+            errores.append(e)
+    hilos = [threading.Thread(target=crear, args=(n,)) for n in carpetas]
+    for h in hilos:
+        h.start()
+    for h in hilos:
+        h.join(30)
+    assert errores == []
+    assert sorted(e["nombre"] for e in json.loads(rutas.emisoras.read_text())) == ["Dos", "Tres", "Uno"]
+
+
+def test_escribir_no_usa_un_tmp_de_nombre_fijo_y_no_deja_restos_si_falla(tmp_path):
+    archivo = tmp_path / "e.json"
+    ajeno = tmp_path / "e.json.tmp"
+    ajeno.write_text("de otro")                      # un temporal de nombre fijo se lo pisaría
+    escribir(archivo, [{"nombre": "A"}])
+    assert ajeno.read_text() == "de otro" and json.loads(archivo.read_text()) == [{"nombre": "A"}]
+    with pytest.raises(TypeError):
+        escribir(archivo, [{"nombre": object()}])    # no se puede serializar: el original queda y no sobra nada
+    assert json.loads(archivo.read_text()) == [{"nombre": "A"}]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["e.json", "e.json.tmp"]
+
+
+def test_escribir_deja_el_archivo_con_los_permisos_de_siempre(tmp_path):
+    import os
+    import stat
+    archivo = tmp_path / "e.json"
+    archivo.write_text("[]")
+    os.chmod(archivo, 0o640)
+    escribir(archivo, [])
+    assert stat.S_IMODE(archivo.stat().st_mode) == 0o640
+
+
+def test_crear_toma_el_lock_hasta_escribir_y_lo_suelta_aunque_falle(tmp_path, monkeypatch):
+    rutas, cfg = _entorno_crear(tmp_path, monkeypatch, voces=None)
+    rutas.emisoras.parent.mkdir(parents=True, exist_ok=True)
+    rutas.emisoras.write_text("[]")
+    visto = []
+    original = emisora_nueva.escribir
+    monkeypatch.setattr(emisora_nueva, "escribir", lambda a, e: (visto.append(_lock_tomado(a)), original(a, e)))
+    emisora_nueva.crear(rutas, cfg, "Rock", str(_carpeta_con_musica(tmp_path, "Rock")))
+    assert visto == [True] and not _lock_tomado(rutas.emisoras)
+    with pytest.raises(ErrorConfig):                  # un nombre repetido falla dentro del lock
+        emisora_nueva.crear(rutas, cfg, "Rock", str(_carpeta_con_musica(tmp_path, "Otra")))
+    assert not _lock_tomado(rutas.emisoras)

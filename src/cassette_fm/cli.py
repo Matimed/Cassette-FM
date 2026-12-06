@@ -956,7 +956,14 @@ def _borrar(args, rutas, puerto: int) -> int:
         if respuesta.strip().casefold() not in _SI:
             print("No se borró nada.")
             return 1
-    emisora_nueva.escribir(rutas.emisoras, emisoras[:i] + emisoras[i + 1:])
+    try:
+        with emisora_nueva.bloqueado(rutas.emisoras):       # se vuelve a leer: durante la pregunta pudo cambiar
+            emisoras = emisora_nueva.leer_crudo(rutas.emisoras)
+            i = emisora_nueva.buscar(emisoras, nombre)
+            emisora_nueva.escribir(rutas.emisoras, emisoras[:i] + emisoras[i + 1:])
+    except config.ErrorConfig as e:
+        print(e, file=sys.stderr)
+        return 1
     print(f"✗ {nombre} · ya no está en estaciones.json")
     try:
         print(_linea_estado(_llamar(puerto, "POST", "/rescan", timeout=120)))
@@ -976,17 +983,18 @@ def _icono(args, rutas, puerto: int) -> int:
         print("indicá la imagen o --quitar (una de las dos)", file=sys.stderr)
         return 1
     try:
-        emisoras = emisora_nueva.leer_crudo(rutas.emisoras)
-        i = emisora_nueva.buscar(emisoras, args.nombre)
-        relativa = None if args.quitar else emisora_nueva.copiar_icono(Path(args.ruta), rutas.emisoras.parent)
+        with emisora_nueva.bloqueado(rutas.emisoras):
+            emisoras = emisora_nueva.leer_crudo(rutas.emisoras)
+            i = emisora_nueva.buscar(emisoras, args.nombre)
+            relativa = None if args.quitar else emisora_nueva.copiar_icono(Path(args.ruta), rutas.emisoras.parent)
+            emisora = {k: v for k, v in emisoras[i].items() if k != "icono"}
+            if relativa:
+                emisora["icono"] = relativa
+            emisoras[i] = emisora
+            emisora_nueva.escribir(rutas.emisoras, emisoras)
     except config.ErrorConfig as e:
         print(e, file=sys.stderr)
         return 1
-    emisora = {k: v for k, v in emisoras[i].items() if k != "icono"}
-    if relativa:
-        emisora["icono"] = relativa
-    emisoras[i] = emisora
-    emisora_nueva.escribir(rutas.emisoras, emisoras)
     de_spotify = isinstance(emisora.get("fuente"), dict) and "spotify" in emisora["fuente"]
     sin_manual = "el de su playlist de Spotify (si tiene imagen)" if de_spotify else "sin logo"
     print(f"🖼 {emisora['nombre'].strip()} · {relativa or sin_manual}")
@@ -1022,8 +1030,16 @@ def _renombrar(args, rutas, puerto: int) -> int:
     except _ErrorCli as e:
         print(e, file=sys.stderr)
         return 1
-    emisoras[i] = dict(emisoras[i], nombre=nuevo)
-    emisora_nueva.escribir(rutas.emisoras, emisoras)
+    try:
+        with emisora_nueva.bloqueado(rutas.emisoras):       # se vuelve a leer: entre la primera lectura y ahora pudo cambiar
+            emisoras = emisora_nueva.leer_crudo(rutas.emisoras)
+            i = emisora_nueva.buscar(emisoras, args.nombre)
+            nuevo = emisora_nueva.chequear_nombre(emisoras[:i] + emisoras[i + 1:], args.nuevo)
+            emisoras[i] = dict(emisoras[i], nombre=nuevo)
+            emisora_nueva.escribir(rutas.emisoras, emisoras)
+    except config.ErrorConfig as e:
+        print(e, file=sys.stderr)
+        return 1
     print(f"✎ {viejo} → {nuevo}")
     if antes is None:
         print("La radio no está corriendo: el cambio se ve al prenderla.")

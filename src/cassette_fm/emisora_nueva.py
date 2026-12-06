@@ -3,14 +3,18 @@
 La emisora sale de una playlist de Spotify o de una carpeta de música (`origen_de` decide cuál).
 La voz sale de los alias de `[voces]` del config de cassette-dj: al azar entre los que no usa ninguna emisora, para
 que cada una suene distinta. El idioma del DJ se deduce de la voz (una voz de Kokoro o Piper habla un solo idioma)."""
+import fcntl
 import json
 import os
 import random
 import re
 import shutil
+import stat
+import tempfile
 import unicodedata
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -200,13 +204,41 @@ def describir(emisora: dict) -> str:
     return "fuente desconocida"
 
 
-def escribir(archivo: Path, emisoras: list[dict]) -> None:
-    """Reescribe `estaciones.json` con `emisoras` (escritura atómica: nunca queda a medias)."""
+@contextmanager
+def bloqueado(archivo: Path) -> Iterator[None]:
+    """Lock exclusivo (`flock` sobre `<archivo>.lock`, en la misma carpeta) para leer, chequear y reescribir
+    `estaciones.json` sin que otro proceso (la radio por una orden del sitio, otro `cassette`) se cuele en el medio y
+    pierda un cambio. Se suelta al salir, falle lo que falle (también si muere el proceso: lo suelta el sistema). El
+    archivo `.lock` se deja (vacío): borrarlo mientras otro espera dejaría dos locks sobre archivos distintos."""
     archivo = Path(archivo)
     archivo.parent.mkdir(parents=True, exist_ok=True)
-    tmp = archivo.with_name(archivo.name + ".tmp")
-    tmp.write_text(json.dumps(emisoras, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, archivo)
+    fd = os.open(archivo.with_name(archivo.name + ".lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)                 # cerrar el descriptor suelta el lock
+
+
+def escribir(archivo: Path, emisoras: list[dict]) -> None:
+    """Reescribe `estaciones.json` con `emisoras` (escritura atómica: nunca queda a medias, y si falla no queda un temporal
+    tirado). Quien lee y después escribe lo hace dentro de `bloqueado(archivo)`."""
+    archivo = Path(archivo)
+    archivo.parent.mkdir(parents=True, exist_ok=True)
+    texto = json.dumps(emisoras, ensure_ascii=False, indent=2) + "\n"
+    try:
+        modo = stat.S_IMODE(archivo.stat().st_mode)
+    except OSError:
+        modo = 0o644
+    fd, tmp = tempfile.mkstemp(dir=archivo.parent, prefix=archivo.name + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(texto)
+        os.chmod(tmp, modo)
+        os.replace(tmp, archivo)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
 
 
 _IMAGENES = (".png", ".jpg", ".jpeg", ".svg")
@@ -252,31 +284,32 @@ def crear(rutas, cfg, nombre: str, origen: str, voz: str | None = None, idioma: 
     quien llama pide el rescan. La usan `cassette nueva` y las órdenes del sitio (`crear_emisora`)."""
     from cassette_fm import emisoras, servicio
     from cassette_fm.dj.config import cargar_config_dj, rutas_dj
-    # sin carpetas en ~/Música la radio no crea `estaciones.json`: la primera emisora de Spotify lo crea
-    definidas = leer_crudo(rutas.emisoras) if rutas.emisoras.exists() else []
-    if definidas:
-        emisoras.leer_emisoras(rutas.emisoras, cfg.dj)     # si ya está roto, la radio no la vería: no se toca
-    nombre = chequear_nombre(definidas, nombre)
-    tipo, origen = origen_de(origen)
-    archivo_dj = rutas_dj().config
-    alias = cargar_config_dj(archivo_dj).voces if archivo_dj.exists() else {}
-    sin_voces = voz is None and not voces_disponibles(alias, definidas)
-    if sin_voces:           # sin cassette-dj instalado: la emisora va sin DJ
-        eleccion, dj = None, {}
-    else:
-        eleccion = elegir_voz(alias, voces_en_uso(definidas), idioma, voz)
-        dj = {"idioma": eleccion.idioma, "voz": eleccion.voz}
-        config.campos_dj(rutas.emisoras, dj, f'"{nombre}".dj.', cfg.dj)   # lo que la radio aceptará al leerla
-    if tipo == "spotify":
-        temas = len(servicio.catalogo_spotify(cfg, rutas).pistas(emisoras.playlist_de(origen)))
-        if not temas:
-            raise ErrorPlaylistVacia("la playlist está vacía (o no tiene temas que se puedan reproducir)")
-        fuente, compartida = {"spotify": origen.strip()}, None
-    else:
-        temas = contar_temas(Path(origen))
-        fuente, compartida = {"carpeta": origen}, emisora_con_carpeta(definidas, origen)
-    ruta_icono = copiar_icono(Path(icono), rutas.emisoras.parent) if icono else None
-    guardar(rutas.emisoras, definidas, {
-        "nombre": nombre, "fuente": fuente,
-        **({"dj": dj} if dj else {}), **({"icono": ruta_icono} if ruta_icono else {})})
-    return Creada(nombre, tipo, temas, eleccion, compartida)
+    with bloqueado(rutas.emisoras):       # leer, chequear y escribir sin que otro `cassette` se cuele en el medio
+        # sin carpetas en ~/Música la radio no crea `estaciones.json`: la primera emisora de Spotify lo crea
+        definidas = leer_crudo(rutas.emisoras) if rutas.emisoras.exists() else []
+        if definidas:
+            emisoras.leer_emisoras(rutas.emisoras, cfg.dj)     # si ya está roto, la radio no la vería: no se toca
+        nombre = chequear_nombre(definidas, nombre)
+        tipo, origen = origen_de(origen)
+        archivo_dj = rutas_dj().config
+        alias = cargar_config_dj(archivo_dj).voces if archivo_dj.exists() else {}
+        sin_voces = voz is None and not voces_disponibles(alias, definidas)
+        if sin_voces:           # sin cassette-dj instalado: la emisora va sin DJ
+            eleccion, dj = None, {}
+        else:
+            eleccion = elegir_voz(alias, voces_en_uso(definidas), idioma, voz)
+            dj = {"idioma": eleccion.idioma, "voz": eleccion.voz}
+            config.campos_dj(rutas.emisoras, dj, f'"{nombre}".dj.', cfg.dj)   # lo que la radio aceptará al leerla
+        if tipo == "spotify":
+            temas = len(servicio.catalogo_spotify(cfg, rutas).pistas(emisoras.playlist_de(origen)))
+            if not temas:
+                raise ErrorPlaylistVacia("la playlist está vacía (o no tiene temas que se puedan reproducir)")
+            fuente, compartida = {"spotify": origen.strip()}, None
+        else:
+            temas = contar_temas(Path(origen))
+            fuente, compartida = {"carpeta": origen}, emisora_con_carpeta(definidas, origen)
+        ruta_icono = copiar_icono(Path(icono), rutas.emisoras.parent) if icono else None
+        guardar(rutas.emisoras, definidas, {
+            "nombre": nombre, "fuente": fuente,
+            **({"dj": dj} if dj else {}), **({"icono": ruta_icono} if ruta_icono else {})})
+        return Creada(nombre, tipo, temas, eleccion, compartida)
