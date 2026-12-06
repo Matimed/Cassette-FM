@@ -333,19 +333,22 @@ sistema de claves).
     (`~/.cache/cassette-fm/piezas`), verifica el tamaño anunciado antes de renombrarla y la toca con su propio mpv desde el
     segundo de la agenda. **El arranque en frío:** si lo que falta es la pieza del tema que suena y quedan más de 10 s de
     ese tema, no se espera a bajarla entera (con una red lenta son minutos de estática). Se piden con `Range` el
-    encabezado Ogg Opus (los primeros 16 KB: OpusHead y OpusTags) y el resto desde un byte estimado unos segundos antes del
-    segundo de la agenda (más un 3 % de margen por ser VBR), con el mismo link; un hilo (`piezas-corte`) le pasa a mpv por
+    encabezado Ogg Opus (los primeros 16 KB: OpusHead y OpusTags) y, en paralelo (con una red lenta cada GET tarda segundos
+    en contestar), el resto desde un byte estimado cerca del segundo de la agenda (con un margen chico por ser VBR), con el
+    mismo link; un hilo (`piezas-corte`) le pasa a mpv por
     un FIFO (en una carpeta 700 de `$XDG_RUNTIME_DIR/cassette-fm`) el encabezado y las páginas desde la que termina después
     de «ahora», y el Reproductor le hace `loadfile` al FIFO sin `start`: la posición real es `time-pos` más el segundo del
-    tema en que arranca el corte. Tarda del orden de 1 a 3 s con cualquier red que supere los 12 KB/s del Opus a 96 kbps.
+    tema en que arranca el corte. Si la estimación cayó un poco después de la agenda (hasta 15 s), el corte espera con la
+    estática a que la agenda llegue a su primera página: pasarse cuesta esa espera, y quedarse corto, bajar el margen antes
+    de sonar. Tarda del orden de 1 a 3 s con cualquier red que supere los 12 KB/s del Opus a 96 kbps.
     El corte no entra en la caché (es una pieza incompleta: se borra al terminar) y las piezas siguientes se bajan enteras
     y por adelantado, como siempre. Si el Range no se atiende (no es un 206 del tamaño anunciado), no se encuentra el
-    encabezado o la estimación se pasó del segundo de la agenda, se baja entera; si el corte se corta a la mitad la radio
+    encabezado o la estimación se pasó más de 15 s del segundo de la agenda, se baja entera; si el corte se corta a la mitad la radio
     vuelve a la estática hasta que termine el tema. Para el sitio el arranque son dos GET (el campo `arranque` del pedido: una
     clase B y un link de la cuota por hora más). Si la pieza actual estaba `pendiente` (el dueño la recodifica y sube en frío) y se había pedido con `arranque`, el
     sitio la empuja `lista` con `arranque: true` (y la cuenta como dos GET) y se arranca con ese link; un sitio viejo no lo
     marca, y entonces ese link no se usa: se la vuelve a pedir enseguida con `arranque`. El margen hacia atrás del byte de
-    arranque es el 3 % del tamaño con tope de ~10 s de audio. Solo abre links `http(s)` y con un abridor que no sigue redirecciones a otros esquemas. Una pieza
+    arranque es el 3 % del tamaño con tope de ~4 s de audio. Solo abre links `http(s)` y con un abridor que no sigue redirecciones a otros esquemas. Una pieza
     que se baja y falla espera el doble cada vez (30 s a 10 min). La caché se recorta al `cache_piezas_mb` (lo más viejo
     primero, nunca lo que suena ni lo que sigue) y borra lo que lleva más de 7 días. Mientras falta la pieza del tema actual
     (sintonía en frío) suena la estática hasta que llega el corte del arranque (unos segundos) o, si no se pudo arrancar,

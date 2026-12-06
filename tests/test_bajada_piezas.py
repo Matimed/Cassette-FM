@@ -587,6 +587,16 @@ def esperar_corte(b, segundos=5.0):
     assert not corte.hilo.is_alive()
 
 
+def rango_resto(servidor):
+    """El byte desde el que se pidió el resto (el encabezado se pide en paralelo: el orden de los dos GET no importa)."""
+    (rango,) = [r for r in servidor.pedidos if r is not None and r != "bytes=0-16383"]
+    return int(rango.removeprefix("bytes=").removesuffix("-"))
+
+
+def margen(tamano, duracion):
+    return min(0.03 * tamano, 4.0 * tamano / duracion)
+
+
 def sin_restos(carpeta, tmp_path):
     assert not list(carpeta.glob("*.tmp")) and not list(carpeta.glob("*.opus"))
     assert not list((tmp_path / "runtime").iterdir())
@@ -600,9 +610,9 @@ def test_el_arranque_pide_el_encabezado_y_el_resto_y_avisa_al_sitio(carpeta, est
     b.trabajar()
     esperar_corte(b)
     assert sitio.mensajes[0][0]["arranque"] == [actual.id_pieza]
-    assert len(servidor.pedidos) == 2 and servidor.pedidos[0] == "bytes=0-16383"
-    desde = int(servidor.pedidos[1].removeprefix("bytes=").removesuffix("-"))
-    esperado = int(len(datos) * (33.0 / actual.duracion) - 0.03 * len(datos))     # el segundo de la agenda más 3 s
+    assert len(servidor.pedidos) == 2 and "bytes=0-16383" in servidor.pedidos
+    desde = rango_resto(servidor)
+    esperado = int(len(datos) * (33.0 / actual.duracion) - margen(len(datos), actual.duracion))   # la agenda más 3 s
     assert desde == esperado and desde > fin
 
 
@@ -666,7 +676,8 @@ def test_con_un_200_en_vez_de_206_cae_a_la_bajada_entera(carpeta, estacion_larga
     with caplog.at_level("DEBUG", logger="cassette_fm"):
         b.trabajar()
     assert caplog.records and "SECRETO" not in caplog.text and "pieza/firmada" not in caplog.text
-    assert servidor.pedidos == ["bytes=0-16383", None]
+    assert sorted(servidor.pedidos[:2]) == sorted(["bytes=0-16383", f"bytes={rango_resto(servidor)}-"])
+    assert servidor.pedidos[2:] == [None]                                  # después, la pieza entera
     assert actual.ruta.read_bytes() == datos and avisos["lista"] == 1 and lector.avisos == []
     assert not list(carpeta.glob("*.tmp"))
 
@@ -1015,8 +1026,91 @@ def test_un_tema_largo_arranca_con_un_margen_acotado_en_segundos(carpeta, tmp_pa
     b, _, avisos, _ = en_frio(carpeta, estacion, tmp_path, servidor, lector)
     b.trabajar()
     esperar_corte(b)
-    desde = int(servidor.pedidos[1].removeprefix("bytes=").removesuffix("-"))
-    assert len(datos) * (33.0 / actual.duracion) - desde == pytest.approx(10 * len(datos) / actual.duracion, abs=2)   # 10 s
+    desde = rango_resto(servidor)
+    assert len(datos) * (33.0 / actual.duracion) - desde == pytest.approx(4 * len(datos) / actual.duracion, abs=2)   # 4 s
     assert lector.listo.wait(10) and bytes(lector.datos) == datos[:fin] + datos[inicios[30]:]
     assert avisos["lista"] == 0 and not actual.ruta.exists()
+    sin_restos(carpeta, tmp_path)
+
+
+def test_el_encabezado_y_el_resto_se_piden_en_paralelo(carpeta, estacion_larga, tmp_path):
+    actual = secu(estacion_larga)[0]
+    datos, fin, inicios = pieza_sintetica(actual.duracion)
+    resto_pedido, solapados = threading.Event(), []
+
+    class Paralelo(Servidor):
+        def __call__(self, pedido, timeout=None):
+            if pedido.get_header("Range") == "bytes=0-16383":
+                solapados.append(resto_pedido.wait(5))     # el GET del encabezado no contesta hasta que se pidió el resto
+            else:
+                resto_pedido.set()
+            return super().__call__(pedido, timeout)
+    servidor, lector = Paralelo(datos), Lector()
+    b, _, _, _ = en_frio(carpeta, estacion_larga, tmp_path, servidor, lector)
+    b.trabajar()
+    esperar_corte(b)
+    assert solapados == [True]
+    assert lector.listo.wait(5) and bytes(lector.datos) == datos[:fin] + datos[inicios[30]:]
+    sin_restos(carpeta, tmp_path)
+
+
+def test_si_el_encabezado_falla_cae_a_la_bajada_entera_sin_restos(carpeta, estacion_larga, tmp_path):
+    actual = secu(estacion_larga)[0]
+    datos, _, _ = pieza_sintetica(actual.duracion)
+
+    class SinEncabezado(Servidor):
+        def __call__(self, pedido, timeout=None):
+            if isinstance(pedido, urllib.request.Request) and pedido.get_header("Range") == "bytes=0-16383":
+                self.pedidos.append("bytes=0-16383")
+                raise urllib.error.URLError("se cortó")
+            return super().__call__(pedido, timeout)
+    servidor, lector = SinEncabezado(datos), Lector()
+    b, _, avisos, _ = en_frio(carpeta, estacion_larga, tmp_path, servidor, lector)
+    b.trabajar()
+    assert servidor.pedidos[-1] is None and actual.ruta.read_bytes() == datos and avisos["lista"] == 1
+    assert lector.avisos == [] and not list((tmp_path / "runtime").iterdir())
+
+
+def test_con_la_estimacion_un_poco_pasada_el_corte_espera_a_la_agenda(carpeta, estacion_larga, tmp_path, monkeypatch):
+    from cassette_fm import bajada_piezas
+    monkeypatch.setattr(bajada_piezas, "_MARGEN_MAX", 0.0)
+    monkeypatch.setattr(bajada_piezas, "_ADELANTO", 0.5)      # el resto empieza a mitad del segundo 30 de la agenda...
+    actual = secu(estacion_larga)[0]
+    datos, fin, inicios = pieza_sintetica(actual.duracion)
+    servidor, lector = Servidor(datos), Lector()
+    avisado = []
+    al_corte = lector.al_corte
+    lector.al_corte = lambda *a: (avisado.append(time.monotonic()), al_corte(*a))
+    b, _, avisos, _ = en_frio(carpeta, estacion_larga, tmp_path, servidor, lector)
+    t0 = time.monotonic()
+    b.trabajar()
+    esperar_corte(b)
+    # ...así que la primera página entera es la 31 (termina en el 32) y se toca desde la siguiente: 2 s después de la agenda
+    assert lector.avisos == [(actual, pytest.approx(32.0))] and avisado[0] - t0 >= 1.9
+    assert lector.listo.wait(5) and bytes(lector.datos) == datos[:fin] + datos[inicios[32]:]
+    assert avisos["lista"] == 0
+    sin_restos(carpeta, tmp_path)
+
+
+def test_un_corte_que_espera_la_agenda_se_corta_si_se_deja_la_emisora(carpeta, estacion_larga, tmp_path, monkeypatch):
+    from cassette_fm import bajada_piezas
+    monkeypatch.setattr(bajada_piezas, "_MARGEN_MAX", 0.0)
+    monkeypatch.setattr(bajada_piezas, "_ADELANTO", 8.5)       # el corte tendría que esperar 10 s
+    actual = secu(estacion_larga)[0]
+    datos, _, _ = pieza_sintetica(actual.duracion)
+    puerta = threading.Event()
+    servidor, lector = Servidor(datos, antes=lambda n: puerta.wait(5) if n > 5000 else None), Lector()
+    b, _, _, _ = en_frio(carpeta, estacion_larga, tmp_path, servidor, lector)
+    hilo = threading.Thread(target=b.trabajar, daemon=True)
+    hilo.start()
+    t0 = time.monotonic()
+    while b._corte is None and time.monotonic() - t0 < 5:
+        time.sleep(0.01)
+    assert b._corte is not None and b._corte.espera == pytest.approx(10.0)
+    b.dejar()
+    puerta.set()
+    hilo.join(5)
+    t1 = time.monotonic()
+    esperar_corte(b, 3)
+    assert time.monotonic() - t1 < 2 and lector.avisos == []
     sin_restos(carpeta, tmp_path)

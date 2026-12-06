@@ -12,8 +12,8 @@ el log no los nombra.
 
 El arranque en frío: si la pieza del tema que suena falta (la primera vez que se sintoniza la emisora) y quedan más de 10 s
 de ese tema, no se espera la pieza entera (con una red lenta son minutos de estática). Se piden con `Range` el encabezado
-Ogg Opus y el resto desde unos segundos antes del segundo de la agenda, y un hilo se los pasa a mpv por un FIFO desde la
-página que corresponde a «ahora»: el Reproductor toca ese corte (`al_corte`) mientras el resto se sigue bajando. El corte no
+Ogg Opus y, en paralelo, el resto desde unos segundos antes del segundo de la agenda, y un hilo se los pasa a mpv por un
+FIFO desde la página que corresponde a «ahora» (si la estimación cayó un poco después, espera a que la agenda llegue): el Reproductor toca ese corte (`al_corte`) mientras el resto se sigue bajando. El corte no
 entra en la caché (es una pieza incompleta) y se borra al terminar; las piezas siguientes se bajan enteras, como siempre."""
 import errno
 import logging
@@ -53,8 +53,8 @@ _TIMEOUT_BAJADA = 60.0
 _MIN_ARRANQUE = 10.0     # s: con menos que esto del tema por delante no se corta: suena la estática hasta el que sigue
 _ADELANTO = 3.0          # s: el byte de arranque se estima para este tanto después del segundo de la agenda...
 _MARGEN_VBR = 0.03       # ...y se retrocede esta fracción del tamaño (la pieza es VBR: los bytes no son lineales en el tiempo)...
-_MARGEN_MAX = 10.0       # ...pero no más que los bytes de estos segundos (en un tema largo el 3 % son minutos de audio)
-_PASADA = 2.0            # s: si la primera página recibida ya termina más allá de «ahora» + esto, la estimación se pasó
+_MARGEN_MAX = 4.0        # ...pero no más que los bytes de estos segundos: cada segundo de margen hay que bajarlo antes de sonar
+_PASADA = 15.0           # s: si la estimación cae más allá de «ahora» + esto, no se espera: se baja la pieza entera
 _ENCABEZADO = 16 * 1024  # bytes del primer GET (OpusHead y OpusTags ocupan unos 260)
 _LECTURA = 16 * 1024     # bytes que se leen por vez del GET del resto, para ver cuanto antes lo que llega
 _HOLGURA_UBICAR = 256 * 1024   # bytes recibidos de más que el margen sin ubicar la página de arranque: no es una pieza normal
@@ -82,6 +82,34 @@ class _Cancelada(_ErrorBajada):
     """Se dejó la emisora o se está cerrando: no es una falla de la bajada."""
 
 
+class _EnHilo:
+    """Corre `funcion(*args)` en un hilo (`piezas-encabezado`) y guarda lo que devuelve o la excepción."""
+
+    def __init__(self, funcion: Callable, *args):
+        self._resultado, self._error = None, None
+        self._hilo = threading.Thread(target=self._correr, args=(funcion, args), daemon=True, name="piezas-encabezado")
+        self._hilo.start()
+
+    def _correr(self, funcion: Callable, args: tuple) -> None:
+        try:
+            self._resultado = funcion(*args)
+        except BaseException as e:
+            self._error = e
+
+    def resultado(self, vigente: Callable[[], None], timeout: float):
+        """Espera a que termine (llamando a `vigente()` cada 0,1 s, que corta con una excepción) y devuelve lo que devolvió o
+        lanza lo que lanzó; `_ErrorBajada` si no termina en `timeout` s."""
+        limite = time.monotonic() + timeout
+        while self._hilo.is_alive():
+            vigente()
+            if time.monotonic() >= limite:
+                raise _ErrorBajada("el encabezado de la pieza no llegó a tiempo")
+            self._hilo.join(0.1)
+        if self._error is not None:
+            raise self._error
+        return self._resultado
+
+
 class _Corte:
     """Lo que comparten el hilo de la bajada y el alimentador de un arranque: el temporal que crece, el encabezado y el
     punto del temporal desde donde se toca. Todo vive en `directorio` (privado, del runtime): el temporal, el FIFO y nada
@@ -89,10 +117,13 @@ class _Corte:
     escribir ya (el alimentador cierra el FIFO y borra todo); `cortado`: se lo cortó antes de tiempo (cambió la emisora,
     falló la bajada o mpv lo dejó), a diferencia de un alimentador que termina porque ya entregó todo. `suena_hasta`: la hora
     (monotónica) en que termina el tema que suena por él: mpv lee el FIFO por adelantado, así que el alimentador termina
-    varios segundos antes y el corte sigue sonando."""
+    varios segundos antes y el corte sigue sonando. `espera`: los segundos que faltan para que la agenda llegue a `inicio`
+    (la página elegida empieza después de «ahora»): el alimentador avisa recién entonces, y mientras tanto sigue la estática."""
 
-    def __init__(self, pista: Pista, directorio: Path, encabezado: bytes, desde: int, inicio: float, suena_hasta: float):
+    def __init__(self, pista: Pista, directorio: Path, encabezado: bytes, desde: int, inicio: float, suena_hasta: float,
+                 espera: float = 0.0):
         self.pista, self.directorio = pista, directorio
+        self.espera = espera
         self.tmp, self.fifo = directorio / "resto.tmp", directorio / "pieza.fifo"
         self.suena_hasta = suena_hasta
         self.cortado = threading.Event()
@@ -464,9 +495,10 @@ class BajadaPiezas:
     def _ubicar(self, datos: bytes, pre_skip: int, ahora: float, limite: int) -> tuple[int, float] | bool | None:
         """Mira lo recibido del resto de la pieza (`datos`, desde un byte cualquiera) y decide por dónde empezar a tocar:
         (byte donde empieza la página, segundo del tema en que arranca su audio) cuando ya llegó una página que termina
-        después de `ahora` y otra anterior que da el segundo de inicio; None si hace falta más; False si la estimación
-        se pasó (la primera página ya termina más de 2 s después de `ahora`) o no hay forma de ubicarse (se recibieron `limite`
-        bytes sin dar con ella)."""
+        después de `ahora` y otra anterior que da el segundo de inicio (que puede quedar después de `ahora` si la estimación
+        se pasó un poco: el corte espera a la agenda); None si hace falta más; False si la estimación se pasó de largo (la
+        primera página ya termina más de 15 s después de `ahora`) o no hay forma de ubicarse (se recibieron `limite` bytes
+        sin dar con ella)."""
         raiz = ogg.sincronizar(datos)
         if raiz is None:
             return None if len(datos) < limite else False
@@ -494,26 +526,21 @@ class BajadaPiezas:
         corte = None
         try:
             self._vigente(generacion)
-            self._carpeta.mkdir(parents=True, exist_ok=True)
-            with self._pedir_rango(url, 0, _ENCABEZADO - 1, tamano) as r:
-                cabecera = r.read(_ENCABEZADO + 1)
-            fin_cabecera = ogg.fin_encabezado(cabecera)
-            if fin_cabecera is None or len(cabecera) > _ENCABEZADO:
-                raise _ErrorBajada("no se encontró el encabezado de la pieza")
-            pre_skip = ogg.pre_skip(cabecera)
-            self._vigente(generacion)
             segundo = self._segundo_de(estacion, ajuste, pista)
             if segundo is None or pista.duracion - segundo <= _MIN_ARRANQUE:
                 raise _ErrorBajada("ya no hay tema por delante")
+            # el encabezado se pide en paralelo con el resto: con una red lenta, cada GET tarda segundos en contestar
+            encabezado = _EnHilo(self._leer_encabezado, url, tamano)
             objetivo = segundo + _ADELANTO
             margen = min(_MARGEN_VBR * tamano, _MARGEN_MAX * tamano / pista.duracion)
-            desde = max(fin_cabecera, int(tamano * (objetivo / pista.duracion) - margen))
+            desde = max(0, int(tamano * (objetivo / pista.duracion) - margen))     # las páginas del encabezado no se eligen
             if desde >= tamano:
                 raise _ErrorBajada("el rango queda fuera de la pieza")
             self._runtime.mkdir(parents=True, exist_ok=True)
             directorio = Path(tempfile.mkdtemp(prefix="corte-", dir=self._runtime))      # privada (700): el temporal y el FIFO
             tmp = directorio / "resto.tmp"
             with self._pedir_rango(url, desde, None, tamano) as r, open(tmp, "wb", buffering=0) as f:
+                cabecera, fin_cabecera, pre_skip = self._esperar_encabezado(encabezado, generacion)
                 leer = getattr(r, "read1", None) or r.read
                 recibido, esperado, recibidos = 0, tamano - desde, bytearray()
                 while bloque := leer(_LECTURA):
@@ -530,7 +557,7 @@ class BajadaPiezas:
                         if ubicacion is False:
                             raise _ErrorBajada("el arranque estimado no sirve")
                         if ubicacion is not None:
-                            corte = self._iniciar_corte(pista, directorio, cabecera[:fin_cabecera], *ubicacion)
+                            corte = self._iniciar_corte(pista, directorio, cabecera[:fin_cabecera], *ubicacion, ahora)
                             recibidos = bytearray()
                     else:
                         if corte.abortar.is_set():
@@ -559,10 +586,25 @@ class BajadaPiezas:
             if corte is None and directorio is not None:
                 shutil.rmtree(directorio, ignore_errors=True)    # con el corte en marcha es del alimentador, que lo borra
 
-    def _iniciar_corte(self, pista: Pista, directorio: Path, encabezado: bytes, desde: int, inicio: float) -> _Corte:
-        """Prepara el FIFO (en la carpeta privada del corte) y lanza el alimentador que se lo pasa a mpv."""
+    def _leer_encabezado(self, url: str, tamano: int) -> bytes:
+        """El primer GET del arranque: los primeros 16 KB de la pieza (una pieza más corta llega entera)."""
+        with self._pedir_rango(url, 0, _ENCABEZADO - 1, tamano) as r:
+            return r.read(_ENCABEZADO + 1)
+
+    def _esperar_encabezado(self, encabezado: "_EnHilo", generacion: int) -> tuple[bytes, int, int]:
+        """(lo recibido, dónde termina el encabezado, pre_skip), esperando el GET del encabezado si todavía no llegó."""
+        cabecera = encabezado.resultado(lambda: self._vigente(generacion), _TIMEOUT_BAJADA)
+        fin_cabecera = ogg.fin_encabezado(cabecera)
+        if fin_cabecera is None or len(cabecera) > _ENCABEZADO:
+            raise _ErrorBajada("no se encontró el encabezado de la pieza")
+        return cabecera, fin_cabecera, ogg.pre_skip(cabecera)
+
+    def _iniciar_corte(self, pista: Pista, directorio: Path, encabezado: bytes, desde: int, inicio: float,
+                       ahora: float) -> _Corte:
+        """Prepara el FIFO (en la carpeta privada del corte) y lanza el alimentador que se lo pasa a mpv. `ahora`: el segundo
+        de la agenda; si el corte empieza después (la estimación se pasó un poco), el alimentador espera a que llegue."""
         corte = _Corte(pista, directorio, encabezado, desde, inicio,
-                       self._monotonico() + max(0.0, pista.duracion - inicio))
+                       self._monotonico() + max(0.0, pista.duracion - ahora), max(0.0, inicio - ahora))
         os.mkfifo(corte.fifo, 0o600)
         corte.hilo = threading.Thread(target=self._alimentar, args=(corte,), daemon=True, name="piezas-corte")
         with self._lock:
@@ -586,6 +628,8 @@ class BajadaPiezas:
         fd = None
         completo = False
         try:
+            if corte.espera > 0 and corte.abortar.wait(corte.espera):
+                return                             # se lo cortó antes de que la agenda llegara al corte
             self._al_corte(corte.pista, corte.fifo, corte.inicio)
             fd = self._abrir_fifo(corte.fifo, corte)
             if fd is None:
