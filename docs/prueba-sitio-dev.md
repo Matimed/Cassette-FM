@@ -196,6 +196,13 @@ navegador (`cassette-dev web`) y tené a mano la de la notebook en otra ventana 
    de la PC una sola vez, no cada 3 s.
 9. **Segundo plano.** Con la pestaña oculta y sin escuchar, el panel de *Bandwidth* de Render no tiene que subir (la web no
    consulta nada); escuchando, solo el estado cada 15 s.
+10. **Nueva emisora desde la web.** Con la PC de desarrollo publicando y en línea: en el menú ⋮ (o el botón debajo del dial)
+   **Nueva emisora…**. Probá, con `cassette-dev` y sus carpetas de prueba (nunca la música de verdad), una carpeta de las
+   que ofrece la lista y el link de una playlist tuya. Tiene que aparecer «Creando X…» y a los pocos segundos «X: creada
+   desde la web» (más una notificación de escritorio de esta PC); `cassette-dev list` la muestra y **no** se sintoniza
+   sola. Con la PC apagada el panel dice «Tu PC que publica no está en línea» y no deja crear. Un nombre con `/` o `$(…)`
+   lo rechaza el panel, y por la API a mano (`curl` con la cookie) da 400 sin que le llegue nada a la PC. Pasadas 10 en la
+   hora, 429.
 
 ## G. El applet y el dial con cadenas
 

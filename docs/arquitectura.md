@@ -402,6 +402,34 @@ sistema de claves).
     prolijo (la web y el receptor dicen *fuera del aire* en vez de mostrar links que fallan con 403). Las credenciales viven
     solo en el sitio. La «revocación de la clave» del diseño se resolvió con dejar de firmar: con links de 120 y 300 s anula
     todo lo que circula en 5 minutos, sin poner en Render una credencial con poder sobre la cuenta del proveedor.
+- **Crear emisoras desde la web** (CASSETTE-FM-v040). Dos mensajes nuevos del protocolo 3 (un sitio o una PC viejos los
+  ignoran): `origenes` (de la PC que publica al sitio: `{carpetas: [{id, nombre}], voces: [{alias, idioma}]}`, al conectar
+  y cuando cambian las emisoras) y la orden `crear_emisora` (del sitio a **esa** PC: `{id, nombre, spotify: <id de
+  playlist>}` o `{id, nombre, carpeta: <id>, voz?, idioma?}`; contesta enseguida «aceptada» o un error de texto fijo, y el
+  resultado llega por el `aviso` del estado y una notificación de escritorio). El sitio expone `GET /api/origenes` y `POST
+  /api/emisoras` (10 por hora y por cuenta, 429 al pasarse; 503 si la PC que publica no está en línea).
+  **Seguridad: lo que llega del sitio es dato hostil** (una sesión robada o un sitio comprometido pueden mandar cualquier
+  cosa), y la defensa de verdad está en la PC (`emisora_web.py`), que valida de nuevo todo lo que el sitio ya validó
+  (`relay/cassette_relay/emisoras_nuevas.py`, para no mandarle basura):
+  - **La web nunca manda ni ve rutas.** De cada carpeta el sitio solo conoce el nombre y un id (`sha256` de la ruta
+    resuelta). Al llegar el pedido la PC **recalcula la lista** (subcarpetas de primer nivel de `raiz_musica`, sin ocultas,
+    con música, sin emisora, hasta 300), busca el id, vuelve a resolver la ruta (`resolve(strict=True)`) y exige que siga
+    dentro de la raíz (un symlink que sale de ella, o la raíz misma, no sirven), que sea un directorio y que tenga música.
+  - **De una playlist se acepta solo el id** (22 caracteres base62): el sitio lo extrae del link y la PC arma ella misma
+    `spotify:playlist:<id>`; nunca guarda el texto recibido.
+  - **El nombre es una lista blanca** (letras, marcas, dígitos, espacio y `. , ' ’ - _ ( ) ! ? + : ¡ ¿`; de 1 a 60, con
+    alguna letra o número, sin empezar con `.` ni `-`, NFC), no una lista de prohibidos: no pasan `/`, `\`, `$`, comillas
+    inversas, `;`, `|`, `&`, `<`, `>`, controles ni caracteres de formato (`U+202E`, `U+200B`). Además nunca es el nombre de un
+    archivo ni de una opción de un comando.
+  - **La voz** es uno de los alias que la PC misma publicó (no una voz cruda) y el **idioma** `es` o `en`.
+  - **Tipos exactos y campos cerrados:** cada campo es `str` (nunca `bool`, número ni lista), uno y solo uno de `spotify` o
+    `carpeta`, y un campo de más es error. Sin logo desde la web.
+  - **Los errores son textos fijos** (nunca el eco de lo que mandó el sitio) y el log no lleva datos crudos del pedido,
+    solo el nombre ya validado. El motivo que sube al aviso de la web tampoco lleva rutas ni detalles (están en el log local).
+  - **Sin shell:** ningún camino pasa el texto del sitio a un subproceso; las rutas salen de la PC y la notificación lleva el
+    nombre ya validado. La web pinta nombres de carpetas y alias con `textContent` y `option.text`, nunca con `innerHTML`.
+  - **Topes:** 10 creaciones por hora en la PC (en memoria) además de las 10 por hora y por cuenta del sitio; la creación
+    corre en un hilo, de a una. La PC rechaza `crear_emisora` si no es la que publica según la bienvenida.
 - **Lo publicado vive en Postgres** (Neon, que se despierta solo): cuentas, cadenas, logos, el contador de tráfico del
   mes y el índice de piezas con su uso. El sitio lo lee al arrancar y lo tiene en memoria, así casi no consulta la base. Si se reinicia, las cuentas y las
   cadenas siguen ahí y la PC se reconecta sin volver a subir lo que no cambió. En memoria queda lo que es del momento:

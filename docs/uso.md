@@ -176,6 +176,16 @@ Si el argumento no es el link de una playlist, se toma como la ruta de una carpe
 el modal del applet, mejor *Carpeta…*, `~` o una ruta absoluta). Si esta PC publica tu cadena, la emisora de carpeta nueva
 entra en ella como las demás (ver [Emisoras de carpetas en la cadena](#emisoras-de-carpetas-en-la-cadena)).
 
+**Desde la web.** Con una PC que publica en línea, el menú ⋮ de la web (y, en la compu, el botón debajo del dial) tiene
+**Nueva emisora…**: nombre, de dónde sale la música (el link de una playlist de Spotify o una carpeta de tu música),
+idioma y voz del DJ. La web no puede mandar rutas ni comandos: la carpeta se elige de una lista que arma tu PC, y **solo
+salen las subcarpetas de primer nivel de la raíz de música (`raiz_musica`, por defecto `~/Música`) que tienen música y
+todavía no son una emisora**. El nombre admite letras, números, espacios y `. , ' - _ ( ) ! ? + :` (hasta 60 caracteres, sin
+empezar con punto ni guion); para otro nombre o una ruta cualquiera, `cassette nueva` o la ventana. La emisora nueva no se
+sintoniza sola. Se pueden crear hasta 10 por hora. El resultado aparece en el aviso de la web («Rock: creada desde la web»)
+y en una notificación de escritorio de esa PC («Se creó la emisora Rock desde la web» o «No se pudo crear…»), así te enterás
+aunque no hayas sido vos.
+
 ### Logos
 
 Cada emisora puede tener un `"icono"` (PNG, JPG o SVG; ruta absoluta o relativa a `~/.config/cassette-fm/`).
@@ -256,7 +266,7 @@ comandos de la cuenta:
 
 La web entra con ese link, sin contraseña. Muestra el dial con la emisora que suena en tu PC, deja cambiarla y escucharla
 (con la calidad que elijas, incluida «Ahorro de datos»), lista las PCs de tu cuenta (marca la que escuchás y deja
-**Desasociar** una, con confirmación) y tiene **Sumar una PC**. Si tu PC está apagada o desconectada lo dice, y si se
+**Desasociar** una, con confirmación) y tiene **Sumar una PC** y **Nueva emisora…** (ver [Emisoras](#emisoras)). Si tu PC está apagada o desconectada lo dice, y si se
 acabó el tráfico del mes el audio se corta («Se terminó el audio de este mes») y lo demás sigue andando.
 
 En el dial de la web cada emisora publicada lleva su logo (el `icono` de `estaciones.json` o, en las de Spotify, la imagen de
