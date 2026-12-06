@@ -25,3 +25,16 @@ def test_el_script_de_la_pagina_es_un_modulo_valido(tmp_path):
     archivo.write_text(codigo, encoding="utf-8")
     r = subprocess.run(["node", "--check", str(archivo)], capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr[-3000:]
+
+
+def test_la_web_nunca_pinta_con_innerhtml_lo_que_viene_de_la_pc():
+    """Un nombre de carpeta o un alias de voz puede traer `<img onerror=…>`: se pinta con `textContent` y `option.text`.
+    El único `innerHTML` de la página es el del botón de tocar, con un texto fijo."""
+    html = (WEB / "index.html").read_text(encoding="utf-8")
+    social = (WEB / "social.js").read_text(encoding="utf-8")
+    usos = [linea.strip() for linea in html.splitlines() if "innerHTML" in linea or "insertAdjacentHTML" in linea
+            or "outerHTML" in linea or "document.write" in linea]
+    assert len(usos) == 1 and usos[0].startswith('$("tocar").innerHTML = `<svg class="i"><use href="#${escuchando'), usos
+    assert not any(palabra in social for palabra in ("innerHTML", "insertAdjacentHTML", "outerHTML", "eval(", "new Function"))
+    nueva = html[html.index("function opcion("):html.index("function cerrarNueva")]
+    assert "o.text = texto" in nueva and "textContent" in nueva and "innerHTML" not in nueva

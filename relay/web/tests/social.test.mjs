@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   cadenaDeRuta, filasAhora, rotuloCadena, emisorasDelDial, esLaQueSuena, puedeSintonizar,
   textoOyentes, textoTrafico, textoPiezas, textoPista, avisoNuevo, conPc, crearVigia,
+  nombreValido, idDePlaylist, vocesDeIdioma, cuerpoNuevaEmisora, hayPublicadora, textoCreando,
 } from "../social.js";
 
 const CADENAS = {
@@ -206,4 +207,66 @@ test("test_el_vigia_cuenta_cualquier_cambio_y_se_calla_sin_escuchar", () => {
   assert.equal(v.mirar(0.0, 38000, true), true);
   v.reiniciar(38500);
   assert.equal(v.mirar(0.0, 45000, true), false);
+});
+
+// --- crear una emisora desde la web ---
+
+const ID = "4iHcTVQbU4QvIJV5Xao0fs";
+
+test("test_nombre_valido_acepta_lo_normal_y_normaliza", () => {
+  assert.equal(nombreValido("  Rock Nacional "), "Rock Nacional");
+  assert.equal(nombreValido("Café del Mar"), "Café del Mar");
+  assert.equal(nombreValido("Radio 90.1 (en vivo)!"), "Radio 90.1 (en vivo)!");
+  assert.equal(nombreValido("東京 FM"), "東京 FM");
+  assert.equal(nombreValido("a".repeat(60)), "a".repeat(60));
+});
+
+test("test_nombre_valido_rechaza_lo_peligroso", () => {
+  const malos = ["../x", "a/b", "a\\b", ".oculta", "-opcion", "$(reboot)", "`id`", ";rm -rf ~", "a\u0000b", "a\nb", "a\tb",
+    "‮", "ab‮cd", "​", "a b", "a b", "x".repeat(61), "", "   ", "...", "((", "a|b", "a&b",
+    "<img src=x onerror=alert(1)>", "~/x", "🎸", "\ud800", 123, true, null, undefined, ["a"], {}];
+  for (const m of malos) assert.equal(nombreValido(m), null, JSON.stringify(m));
+});
+
+test("test_id_de_playlist_de_link_uri_o_id", () => {
+  for (const t of [ID, `spotify:playlist:${ID}`, `https://open.spotify.com/playlist/${ID}`, `https://open.spotify.com/playlist/${ID}?si=abc`,
+    `https://open.spotify.com/intl-es/playlist/${ID}`, `  ${ID}\n`]) assert.equal(idDePlaylist(t), ID, t);
+  for (const t of [ID.slice(0, 21), ID + "x", `spotify:track:${ID}`, `https://evil.example/playlist/${ID}`, `x${ID}`, "", "x".repeat(400),
+    ID.slice(0, 21) + "ñ", 5, null, [ID]]) assert.equal(idDePlaylist(t), null, String(t));
+});
+
+test("test_voces_de_idioma_filtra_y_cuenta_en_gb_como_ingles", () => {
+  const voces = [{ alias: "dora", idioma: "es" }, { alias: "puck", idioma: "en" }, { alias: "emma", idioma: "en-gb" }];
+  assert.deepEqual(vocesDeIdioma(voces, "").map((v) => v.alias), ["dora", "puck", "emma"]);
+  assert.deepEqual(vocesDeIdioma(voces, "es").map((v) => v.alias), ["dora"]);
+  assert.deepEqual(vocesDeIdioma(voces, "en").map((v) => v.alias), ["puck", "emma"]);
+  assert.deepEqual(vocesDeIdioma(null, "es"), []);
+});
+
+test("test_cuerpo_de_una_playlist_manda_solo_el_id", () => {
+  const r = cuerpoNuevaEmisora({ nombre: " Synth ", origen: "spotify", link: `https://open.spotify.com/playlist/${ID}?si=zz`, voz: "", idioma: "" });
+  assert.deepEqual(r, { ok: true, cuerpo: { nombre: "Synth", spotify: ID } });
+});
+
+test("test_cuerpo_de_una_carpeta_con_voz_e_idioma", () => {
+  const r = cuerpoNuevaEmisora({ nombre: "Rock", origen: "carpeta", carpeta: "0123456789abcdef", voz: "dora", idioma: "es" });
+  assert.deepEqual(r, { ok: true, cuerpo: { nombre: "Rock", carpeta: "0123456789abcdef", idioma: "es", voz: "dora" } });
+});
+
+test("test_cuerpo_con_errores_no_se_arma", () => {
+  const malo = (campos) => cuerpoNuevaEmisora({ nombre: "Rock", origen: "spotify", link: ID, ...campos });
+  assert.equal(malo({ nombre: "../x" }).ok, false);
+  assert.equal(malo({ link: "https://ejemplo.com" }).ok, false);
+  assert.equal(malo({ origen: "carpeta", carpeta: "/etc" }).ok, false);
+  assert.equal(malo({ origen: "carpeta", carpeta: "" }).ok, false);
+  assert.equal(malo({ origen: "otro" }).ok, false);
+  for (const r of [malo({ nombre: "" }), malo({ link: "" })]) assert.match(r.error, /\S/);
+});
+
+test("test_hay_publicadora_y_texto_creando", () => {
+  assert.equal(hayPublicadora({ receptores: [{ pc: 1, publica: false }, { pc: 2, publica: true }] }), true);
+  assert.equal(hayPublicadora({ receptores: [{ pc: 1, publica: false }] }), false);
+  assert.equal(hayPublicadora({ receptores: [] }), false);
+  assert.equal(hayPublicadora(null), false);
+  assert.equal(textoCreando("Rock"), "Creando Rock…");
 });

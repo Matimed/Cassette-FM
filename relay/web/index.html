@@ -121,16 +121,22 @@
   #pcs .pc { display: inline-flex; flex-wrap: wrap; justify-content: center; align-items: baseline; gap: calc(6 * var(--u)); }
   #pcs .pc button { padding: calc(2 * var(--u)) calc(8 * var(--u)); border-radius: calc(99 * var(--u)); background: #ffffff12; font-size: .75rem; color: var(--tenue); }
   #pcs .pc button.peligro { background: #b3403a; color: #fff; }
-  #sumar-btn { padding: calc(9 * var(--u)) calc(16 * var(--u)); border-radius: calc(99 * var(--u)); background: #ffffff12; font-size: .85rem; color: var(--tenue); }
-  #sumar-btn:hover { background: #ffffff26; color: #fff; }
-  #sumar { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 50; width: min(calc(400 * var(--u)), 92vw); display: flex; flex-direction: column; gap: calc(12 * var(--u));
+  #sumar-btn, #nueva-btn { padding: calc(9 * var(--u)) calc(16 * var(--u)); border-radius: calc(99 * var(--u)); background: #ffffff12; font-size: .85rem; color: var(--tenue); }
+  #sumar-btn:hover, #nueva-btn:hover { background: #ffffff26; color: #fff; }
+  #sumar, #nueva { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 50; width: min(calc(400 * var(--u)), 92vw); display: flex; flex-direction: column; gap: calc(12 * var(--u));
     padding: calc(22 * var(--u)); border-radius: calc(20 * var(--u)); background: rgba(28, 28, 36, .96); backdrop-filter: blur(calc(14 * var(--u))); -webkit-backdrop-filter: blur(calc(14 * var(--u))); box-shadow: 0 calc(10 * var(--u)) calc(40 * var(--u)) #000a; }
-  #sumar h2 { margin: 0; font-size: 1.1rem; }
-  #sumar p { margin: 0; color: var(--tenue); font-size: .9rem; line-height: 1.45; }
+  #nueva { max-height: 92vh; overflow-y: auto; }
+  #sumar h2, #nueva h2 { margin: 0; font-size: 1.1rem; }
+  #nueva label { display: flex; flex-direction: column; gap: calc(4 * var(--u)); font-size: .8rem; color: var(--tenue); }
+  #nueva input, #nueva select { font: inherit; font-size: .9rem; width: 100%; padding: calc(10 * var(--u)) calc(12 * var(--u)); border-radius: calc(10 * var(--u)); border: 1px solid #ffffff26; background: #ffffff10; color: #fff; }
+  #nueva option { color: #000; }
+  #nueva-error { margin: 0; color: #ffb4a8; font-size: .85rem; min-height: 1.2em; overflow-wrap: anywhere; }
+  #nueva .botones button:disabled { opacity: .45; }
+  #sumar p, #nueva p { margin: 0; color: var(--tenue); font-size: .9rem; line-height: 1.45; }
   #url-pc { font: inherit; font-size: .85rem; width: 100%; padding: calc(11 * var(--u)) calc(12 * var(--u)); border-radius: calc(10 * var(--u)); border: 1px solid #ffffff26; background: #ffffff10; color: #fff; }
-  #sumar .botones { display: flex; gap: calc(10 * var(--u)); justify-content: flex-end; }
-  #sumar .botones button { padding: calc(10 * var(--u)) calc(18 * var(--u)); border-radius: calc(99 * var(--u)); background: #ffffff1f; }
-  #sumar .botones button.principal { background: var(--acento); color: #1a1008; font-weight: 700; }
+  #sumar .botones, #nueva .botones { display: flex; gap: calc(10 * var(--u)); justify-content: flex-end; }
+  #sumar .botones button, #nueva .botones button { padding: calc(10 * var(--u)) calc(18 * var(--u)); border-radius: calc(99 * var(--u)); background: #ffffff1f; }
+  #sumar .botones button.principal, #nueva .botones button.principal { background: var(--acento); color: #1a1008; font-weight: 700; }
 
   /* el dial social: la franja del tráfico, la cadena de lo que suena, Ahora y las cadenas */
   body:not(.login) #app { justify-content: flex-start; padding-top: calc(calc(64 * var(--u)) + env(safe-area-inset-top)); padding-bottom: calc(calc(36 * var(--u)) + env(safe-area-inset-bottom)); }
@@ -206,6 +212,7 @@
     <hr>
     <div id="bloque-instalar" hidden><button id="instalar">Instalar app</button><hr></div>
     <button id="sumar-menu">Sumar una PC</button>
+    <button id="nueva-menu" hidden>Nueva emisora…</button>
     <hr>
     <div id="trafico-menu" hidden></div>
     <div id="piezas-menu" hidden></div>
@@ -223,6 +230,26 @@
     <p>Este link sirve una sola vez y vence en unos minutos. En la otra PC, con cassette-fm instalado, corré <code>cassette registrar --link &lt;link&gt;</code> con él.</p>
     <input id="url-pc" type="text" readonly aria-label="Link para sumar una PC">
     <div class="botones"><button id="cerrar-sumar">Cerrar</button><button id="copiar-pc" class="principal">Copiar</button></div>
+  </div>
+
+  <div id="nueva" role="dialog" aria-label="Nueva emisora" hidden>
+    <h2>Nueva emisora</h2>
+    <p id="nueva-aviso" hidden></p>
+    <label>Nombre <input id="nueva-nombre" type="text" maxlength="60" autocomplete="off"></label>
+    <label>De dónde sale la música
+      <select id="nueva-origen">
+        <option value="spotify">Playlist de Spotify</option>
+        <option value="carpeta">Carpeta de tu música</option>
+      </select>
+    </label>
+    <label id="nueva-link-caja">Link de la playlist <input id="nueva-link" type="text" autocomplete="off" placeholder="https://open.spotify.com/playlist/…"></label>
+    <label id="nueva-carpeta-caja" hidden>Carpeta <select id="nueva-carpeta"></select></label>
+    <label>Idioma del DJ
+      <select id="nueva-idioma"><option value="">Cualquiera</option><option value="es">Español</option><option value="en">Inglés</option></select>
+    </label>
+    <label>Voz <select id="nueva-voz"></select></label>
+    <p id="nueva-error" role="alert"></p>
+    <div class="botones"><button id="nueva-cancelar">Cancelar</button><button id="nueva-crear" class="principal">Crear</button></div>
   </div>
 
   <main id="radio" hidden>
@@ -248,6 +275,7 @@
       </div>
       <div id="cal-web" role="group" aria-label="Calidad"></div>
       <button id="sumar-btn">Sumar una PC</button>
+      <button id="nueva-btn" hidden>Nueva emisora…</button>
     </div>
     <div id="pcs" hidden></div>
     <div id="trafico-pie" hidden></div>
@@ -260,7 +288,7 @@
 <div id="aviso" role="status"></div>
 
 <script type="module">
-import { cadenaDeRuta, filasAhora, rotuloCadena, emisorasDelDial, esLaQueSuena, puedeSintonizar, textoOyentes, textoTrafico, textoPiezas, textoPista, avisoNuevo, conPc, crearVigia } from "/web/social.js";
+import { cadenaDeRuta, filasAhora, rotuloCadena, emisorasDelDial, esLaQueSuena, puedeSintonizar, textoOyentes, textoTrafico, textoPiezas, textoPista, avisoNuevo, conPc, crearVigia, vocesDeIdioma, cuerpoNuevaEmisora, hayPublicadora, textoCreando } from "/web/social.js";
 
 const $ = (id) => document.getElementById(id);
 const audio = $("audio"), fila = $("fila");
@@ -273,7 +301,7 @@ const conMayuscula = (t) => t.charAt(0).toUpperCase() + t.slice(1);
 
 let escuchando = false, enLinea = true, sinAudio = false;
 let estado = null, usuario = "", nombres = [], iconos = {}, firmaLista = "", dialUsuario = "";   // `iconos`: nombre -> url del logo (de la cadena del dial)
-let pcElegida = guardado("pc") || null, cadenas = null, presencia = null, ultimoAviso = null, firmaSocial = "";
+let pcElegida = guardado("pc") || null, cadenas = null, presencia = null, ultimoAviso = null, ultimoAvisoPublicadora = null, firmaSocial = "";
 const rutaCadena = cadenaDeRuta(location.pathname);      // `/juan`: la página de esa cadena
 const claveDe = (dueno, nombre) => dueno + "\n" + nombre;
 let pos = 0, objetivo = 0, arrastrando = null, raf = 0, ultimoT = 0, mostrada = -1;
@@ -439,7 +467,7 @@ async function api(metodo, ruta, cuerpo, cabeceras) {
 }
 async function mensajeDe(r) { try { return (await r.json()).error || "no se pudo"; } catch { return "no se pudo"; } }
 function sinAcceso() {
-  escuchando = false; sinAudio = false; estado = null; cadenas = presencia = null; ultimoAviso = null; firmaSocial = ""; socialIniciado = false;
+  escuchando = false; sinAudio = false; estado = null; cadenas = presencia = null; ultimoAviso = ultimoAvisoPublicadora = null; firmaSocial = ""; socialIniciado = false;
   for (const c of Object.values(consultas)) c.etag = null;
   pararEstatica(); cerrarAudio(); pintarReproduccion(); mostrar(false);
 }
@@ -729,6 +757,64 @@ $("sumar-btn").onclick = $("sumar-menu").onclick = abrirSumar;
 $("cerrar-sumar").onclick = cerrarSumar;
 $("copiar-pc").onclick = copiarPc;
 
+/* ---------- nueva emisora: el sitio manda la orden a la PC que publica, que valida todo otra vez y la crea ---------- */
+// Lo que dice la PC (nombres de carpetas, alias de voces) se pinta con `textContent` / `option.text`, nunca como HTML:
+// un nombre de carpeta puede traer `<img onerror=…>`. El resultado llega más tarde, por el aviso del estado de la radio.
+let origenes = { carpetas: [], voces: [] }, creando = false;
+function opcion(valor, texto) { const o = document.createElement("option"); o.value = valor; o.text = texto; return o; }
+function pintarVoces() {
+  const voz = $("nueva-voz"), antes = voz.value;
+  voz.replaceChildren(opcion("", "Al azar"));
+  for (const v of vocesDeIdioma(origenes.voces, $("nueva-idioma").value)) voz.append(opcion(v.alias, v.alias));
+  if ([...voz.options].some((o) => o.value === antes)) voz.value = antes;
+}
+function pintarOrigen() {
+  const deCarpeta = $("nueva-origen").value === "carpeta";
+  $("nueva-link-caja").hidden = deCarpeta; $("nueva-carpeta-caja").hidden = !deCarpeta;
+}
+function errorNueva(texto) { $("nueva-error").textContent = texto || ""; }
+async function abrirNueva() {
+  $("menu").hidden = true; $("menu-btn").setAttribute("aria-expanded", "false");
+  $("nueva-nombre").value = ""; $("nueva-link").value = ""; $("nueva-origen").value = "spotify"; $("nueva-idioma").value = "";
+  origenes = { carpetas: [], voces: [] }; pintarOrigen(); pintarVoces(); errorNueva(""); $("nueva-origen").options[1].disabled = false;
+  $("nueva-aviso").hidden = true; $("nueva-crear").disabled = true; creando = false;
+  $("nueva").hidden = false; $("nueva-nombre").focus();
+  try {
+    const r = await api("GET", "/api/origenes");
+    if (r.status === 503) { errorNueva("Tu PC que publica no está en línea: no se puede crear una emisora ahora"); return; }
+    if (!r.ok) { errorNueva(await mensajeDe(r)); return; }
+    const cuerpo = await r.json();
+    origenes = { carpetas: cuerpo.carpetas || [], voces: cuerpo.voces || [] };
+  } catch { return; }
+  const carpeta = $("nueva-carpeta"); carpeta.replaceChildren();
+  for (const c of origenes.carpetas) carpeta.append(opcion(c.id, c.nombre));
+  const sinCarpetas = !origenes.carpetas.length;
+  $("nueva-origen").options[1].disabled = sinCarpetas;
+  $("nueva-aviso").textContent = sinCarpetas ? "No hay carpetas libres en la música de tu PC (solo se ven las de primer nivel que todavía no son una emisora)." : "";
+  $("nueva-aviso").hidden = !sinCarpetas;
+  pintarVoces(); $("nueva-crear").disabled = false;
+}
+function cerrarNueva() { $("nueva").hidden = true; errorNueva(""); }
+async function crearNueva() {
+  if (creando) return;
+  const armado = cuerpoNuevaEmisora({ nombre: $("nueva-nombre").value, origen: $("nueva-origen").value, link: $("nueva-link").value,
+    carpeta: $("nueva-carpeta").value, voz: $("nueva-voz").value, idioma: $("nueva-idioma").value });
+  if (!armado.ok) { errorNueva(armado.error); return; }
+  creando = true; $("nueva-crear").disabled = true; errorNueva("");
+  try {
+    const r = await api("POST", "/api/emisoras", armado.cuerpo);
+    if (r.ok) { cerrarNueva(); aviso(textoCreando(armado.cuerpo.nombre)); }
+    else errorNueva(await mensajeDe(r));
+  } catch { errorNueva("No se pudo mandar el pedido: probá de nuevo"); }
+  creando = false; $("nueva-crear").disabled = false;
+}
+$("nueva-btn").onclick = $("nueva-menu").onclick = abrirNueva;
+$("nueva-cancelar").onclick = cerrarNueva;
+$("nueva-crear").onclick = crearNueva;
+$("nueva-origen").onchange = pintarOrigen;
+$("nueva-idioma").onchange = pintarVoces;
+addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("nueva").hidden) cerrarNueva(); });
+
 /* ---------- las PCs de la cuenta: cuál es la que se escucha, y desasociar una (se confirma acá mismo) ---------- */
 // Se repinta solo si algo cambió: el estado llega cada 3 s y no puede borrar la confirmación ni sacarle el foco al botón.
 let pcs = [], receptorPcs = null, firmaPcs = "", aConfirmar = null, desasociando = false;
@@ -907,6 +993,7 @@ async function actualizar(primera) {
   mostrar(true);
   estado = e; usuario = e.usuario || ""; enLinea = !!(e.receptor && e.receptor.en_linea);
   pintarPcs(e.receptores || [], e.receptor);
+  $("nueva-btn").hidden = $("nueva-menu").hidden = !hayPublicadora(e);       // crear emisoras: solo con una PC que publica
   pintarTrafico(e.trafico);
   pintarPiezas(e.piezas);
   if (sinAudio && escuchando && puedeEscuchar()) { sinAudio = false; abrirAudio(); }     // volvió la PC o el mes: retoma el audio
@@ -918,6 +1005,11 @@ async function actualizar(primera) {
     const av = avisoNuevo(radio.aviso, ultimoAviso, e.receptor.pc);       // por qué no suena una emisora: una sola vez
     if (av.clave !== null) ultimoAviso = av.clave;
     if (av.texto) aviso(av.texto);
+  }
+  if (e.aviso_publicadora) {      // el resultado de una emisora creada desde la web, aunque se esté viendo a otra PC
+    const ap = avisoNuevo(e.aviso_publicadora.aviso, ultimoAvisoPublicadora, e.aviso_publicadora.pc);
+    if (ap.clave !== null) ultimoAvisoPublicadora = ap.clave;
+    if (ap.texto) aviso(ap.texto);
   }
   pintarReproduccion();
   iniciarSocial();

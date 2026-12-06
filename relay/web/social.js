@@ -121,3 +121,57 @@ export function crearVigia(umbral) {
     reiniciar(ahora) { ultimo = null; desde = ahora; },
   };
 }
+
+/* ---------- crear una emisora desde la web ---------- */
+// Lo mismo que valida el sitio y, otra vez, la PC (que es la que decide): acá solo se evita mandar lo que seguro se
+// rechaza. Lo que viene de la PC (nombres de carpetas, alias de voces) se pinta siempre con textContent / option.text.
+const NOMBRE_MAX = 60;
+const NOMBRE_OK = /^[\p{L}\p{M}\p{Nd} .,'’\-_()!?+:¡¿]+$/u;
+const PLAYLIST = /^(?:https?:\/\/open\.spotify\.com\/(?:intl-[a-z-]+\/)?playlist\/|spotify:playlist:)?([A-Za-z0-9]{22})(?:[?#].*)?$/;
+
+/** El nombre normalizado (NFC, sin espacios alrededor) o null: de 1 a 60 letras, números, espacios y `. , ' - _ ( ) ! ? + :`,
+ * sin empezar con punto ni guion y con alguna letra o número. */
+export function nombreValido(texto) {
+  if (typeof texto !== "string") return null;
+  const nombre = texto.normalize("NFC").trim();
+  const largo = [...nombre].length;
+  if (largo < 1 || largo > NOMBRE_MAX || nombre[0] === "." || nombre[0] === "-") return null;
+  return NOMBRE_OK.test(nombre) && /[\p{L}\p{Nd}]/u.test(nombre) ? nombre : null;
+}
+
+/** El id (22 caracteres) de lo que pegó la persona: el link de la playlist, su URI o el id solo; null si no es ninguno. */
+export function idDePlaylist(texto) {
+  if (typeof texto !== "string" || texto.length > 300) return null;
+  const m = PLAYLIST.exec(texto.trim());
+  return m ? m[1] : null;
+}
+
+const baseDe = (idioma) => String(idioma).split("-")[0];
+
+/** Las voces que hablan ese idioma (`""`: todas); `en-gb` cuenta como inglés. */
+export const vocesDeIdioma = (voces, idioma) =>
+  (voces || []).filter((v) => !idioma || baseDe(v.idioma) === idioma);
+
+/** El cuerpo del `POST /api/emisoras` a partir de lo que tiene el formulario, o el error para mostrar. Con `voz` o `idioma`
+ * vacíos no se mandan (la PC elige al azar). */
+export function cuerpoNuevaEmisora({ nombre, origen, link, carpeta, voz, idioma }) {
+  const limpio = nombreValido(nombre);
+  if (limpio === null) return { ok: false, error: "El nombre va de 1 a 60 letras, números y espacios (y . , ' - _ ( ) ! ? + :), sin empezar con punto ni guion" };
+  const cuerpo = { nombre: limpio };
+  if (origen === "spotify") {
+    const id = idDePlaylist(link);
+    if (id === null) return { ok: false, error: "Pegá el link de una playlist de Spotify" };
+    cuerpo.spotify = id;
+  } else if (origen === "carpeta") {
+    if (typeof carpeta !== "string" || !/^[0-9a-f]{16}$/.test(carpeta)) return { ok: false, error: "Elegí una carpeta" };
+    cuerpo.carpeta = carpeta;
+  } else return { ok: false, error: "Elegí de dónde sale la música" };
+  if (idioma) cuerpo.idioma = idioma;
+  if (voz) cuerpo.voz = voz;
+  return { ok: true, cuerpo };
+}
+
+/** Si la cuenta tiene una PC que publica (la que crea las emisoras): el menú «Nueva emisora…» aparece solo entonces. */
+export const hayPublicadora = (estado) => !!estado && (estado.receptores || []).some((r) => r.publica === true);
+
+export const textoCreando = (nombre) => "Creando " + nombre + "…";
