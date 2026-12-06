@@ -220,6 +220,17 @@ Cómo se instala está en [`setup.md`](setup.md#2-emisoras-de-spotify-opcional).
 - Si una emisora no empieza a sonar, la radio se recupera sola (reintenta, cambia de emisora, reinicia el servicio con un
   freno de 10 minutos); el detalle está en [`arquitectura.md`](arquitectura.md#recuperación-cuando-spotify-no-arranca).
 
+### Sin Spotify Premium
+
+Sin Premium (o sin Soloist, o con `activo = false` en `[spotify]`) la radio anda igual con tus carpetas y con las
+emisoras de carpetas de todas las cadenas. Las de Spotify se siguen viendo en el applet, los diales, la web y
+`cassette cadenas`, pero en gris, con el logo en blanco y negro y el aviso «Solo disponible con una cuenta de Spotify
+Premium»; elegirlas muestra ese aviso y no cambia nada, y «siguiente»/«anterior» las saltean. `cassette setup` pregunta
+al principio si tenés Premium: si no, saltea todos los pasos de Spotify.
+
+La radio pregunta a Spotify qué cuenta tenés al arrancar y cada 6 horas. Si Premium se vence con una emisora de Spotify
+sonando, la radio se apaga con ese mismo aviso. Sin red no se da por perdida: cuenta lo último que supo.
+
 ### Peticiones
 
 Mientras suena una emisora de Spotify, agregá un tema a la cola desde la app de Spotify (en la compu o el celular):
@@ -319,7 +330,8 @@ cassette tune juan/Rock      # la emisora «Rock» de la cadena de juan
 - Un pedido que hagas en una ajena es solo para vos: no lo ve nadie más y se pierde al volver a sintonizarla o cuando el dueño cambia su agenda.
 - Si el dueño la borra o la renombra, tu radio se apaga con un aviso. Sin conexión con el sitio, la que suena sigue y
   sintonizar otra ajena falla con «no hay conexión con el sitio central» (tus emisoras andan igual); al volver la conexión
-  se pone al día sola. Para escuchar una ajena **de Spotify** hace falta Spotify configurado; para una de carpetas, no.
+  se pone al día sola. Para escuchar una ajena **de Spotify** hace falta Spotify con una cuenta Premium; para una de carpetas, no
+  (ver «Sin Spotify Premium»).
 - Nadie puede cambiarte la emisora, ni vos a nadie: cada cuenta maneja solo sus propios receptores.
 
 ### Emisoras de carpetas en la cadena

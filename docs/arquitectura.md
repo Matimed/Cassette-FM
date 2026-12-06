@@ -123,6 +123,13 @@ LLM, la diferencia decide.
   usuarios por app (de ahí que cada uno cree la suya).
 - Premium reproduce en **un dispositivo a la vez**: la radio toma el control de la cuenta y, si Spotify pasa a otro
   dispositivo, se apaga y avisa.
+- Sin Premium Soloist no toca nada. `capacidad_spotify.py` (`CapacidadSpotify`) decide si la PC puede tocar Spotify:
+  `[spotify] activo`, el binario de Soloist y el `product` de `/me` (al arrancar y cada 6 h; un error de red conserva lo
+  último sabido, y sin dato se da por sí). La radio lo publica como `spotify` en su estado (sale al sitio y a la LAN),
+  no sintoniza ni rota a emisoras de Spotify sin él (`SpotifyNoConfigurado`/`SinSpotify` → 409 con
+  `SOLO_PREMIUM`) y, si se pierde con una sonando, se apaga con ese aviso. `/api/cadenas` lleva en cada emisora su
+  `tipo` (`spotify`/`mp3`); la API local y la de la LAN suman `disponible`, y la web lo calcula con el `spotify` del
+  receptor elegido.
 
 **Cómo suena rápido.** El primer tema sale directo por Soloist (WebSocket local) en ~0,3–0,9 s mientras la lista de los que
 siguen viaja en paralelo por la Web API (que a veces tarda 3–10 s); el cambio de emisora bajó de ~1,8 s a ~0,45 s. La
