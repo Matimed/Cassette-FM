@@ -14,6 +14,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from cassette_fm import config
 from cassette_fm.biblioteca import _archivos_de_audio
 from cassette_fm.config import ErrorConfig
 from cassette_fm.emisoras import playlist_de
@@ -27,6 +28,16 @@ class Eleccion:
     voz: str            # el alias (o la voz cruda si se pidió así)
     idioma: str
     repetida: bool      # ya la usa otra emisora: no quedaban alias libres en ese idioma
+
+
+@dataclass(frozen=True)
+class Creada:
+    """Lo que `crear` dejó hecho en `estaciones.json`, para que quien la llamó lo cuente a su manera."""
+    nombre: str
+    tipo: str                   # "spotify" o "carpeta"
+    temas: int
+    eleccion: Eleccion | None   # None: sin DJ (no hay voces instaladas)
+    compartida: str | None      # otra emisora que ya usa la misma carpeta (la creó igual)
 
 
 def leer_crudo(archivo: Path) -> list[dict]:
@@ -227,3 +238,41 @@ def copiar_icono(origen: Path, base: Path) -> str:
 def guardar(archivo: Path, emisoras: list[dict], nueva: dict) -> None:
     """Reescribe `estaciones.json` con la emisora nueva al final."""
     escribir(archivo, [*emisoras, nueva])
+
+
+def crear(rutas, cfg, nombre: str, origen: str, voz: str | None = None, idioma: str | None = None,
+          icono: str | None = None) -> Creada:
+    """Valida todo antes de escribir: nombre libre, origen (link de playlist o carpeta con música), voz y, si es una
+    playlist, que Spotify deje leerla (queda en la caché: el rescan de la radio no la vuelve a bajar). Si todo está bien
+    agrega la emisora a `estaciones.json`; si no, `ErrorConfig` o `ErrorSpotify` y no escribe nada. No toca la radio:
+    quien llama pide el rescan. La usan `cassette nueva` y las órdenes del sitio (`crear_emisora`)."""
+    from cassette_fm import emisoras, servicio
+    from cassette_fm.dj.config import cargar_config_dj, rutas_dj
+    # sin carpetas en ~/Música la radio no crea `estaciones.json`: la primera emisora de Spotify lo crea
+    definidas = leer_crudo(rutas.emisoras) if rutas.emisoras.exists() else []
+    if definidas:
+        emisoras.leer_emisoras(rutas.emisoras, cfg.dj)     # si ya está roto, la radio no la vería: no se toca
+    nombre = chequear_nombre(definidas, nombre)
+    tipo, origen = origen_de(origen)
+    archivo_dj = rutas_dj().config
+    alias = cargar_config_dj(archivo_dj).voces if archivo_dj.exists() else {}
+    sin_voces = voz is None and not voces_disponibles(alias, definidas)
+    if sin_voces:           # sin cassette-dj instalado: la emisora va sin DJ
+        eleccion, dj = None, {}
+    else:
+        eleccion = elegir_voz(alias, voces_en_uso(definidas), idioma, voz)
+        dj = {"idioma": eleccion.idioma, "voz": eleccion.voz}
+        config.campos_dj(rutas.emisoras, dj, f'"{nombre}".dj.', cfg.dj)   # lo que la radio aceptará al leerla
+    if tipo == "spotify":
+        temas = len(servicio.catalogo_spotify(cfg, rutas).pistas(emisoras.playlist_de(origen)))
+        if not temas:
+            raise ErrorConfig("la playlist está vacía (o no tiene temas que se puedan reproducir)")
+        fuente, compartida = {"spotify": origen.strip()}, None
+    else:
+        temas = contar_temas(Path(origen))
+        fuente, compartida = {"carpeta": origen}, emisora_con_carpeta(definidas, origen)
+    ruta_icono = copiar_icono(Path(icono), rutas.emisoras.parent) if icono else None
+    guardar(rutas.emisoras, definidas, {
+        "nombre": nombre, "fuente": fuente,
+        **({"dj": dj} if dj else {}), **({"icono": ruta_icono} if ruta_icono else {})})
+    return Creada(nombre, tipo, temas, eleccion, compartida)

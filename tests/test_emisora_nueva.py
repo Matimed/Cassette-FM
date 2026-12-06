@@ -3,10 +3,11 @@ import random
 
 import pytest
 
-from cassette_fm.config import ErrorConfig
+from cassette_fm.config import Config, ErrorConfig, Rutas
 from cassette_fm.emisora_nueva import (Eleccion, buscar, chequear_nombre, contar_temas, copiar_icono, describir,
                                        elegir_voz, emisora_con_carpeta, escribir, guardar, idioma_de_voz, leer_crudo,
                                        origen_de, voces_disponibles, voces_en_uso)
+from cassette_fm import emisora_nueva
 
 ALIAS = {"puck": "am_puck", "sarah": "af_sarah", "dora": "ef_dora", "daniela": "piper:es_AR-daniela-high",
          "alex_santa": "em_alex+em_santa", "emma": "bf_emma", "siwis": "ff_siwis"}
@@ -249,3 +250,70 @@ def test_emisora_con_carpeta_encuentra_la_que_ya_la_usa(tmp_path):
                 {"nombre": " Vieja ", "fuente": {"carpeta": str(carpeta)}}]
     assert emisora_con_carpeta(emisoras, str(carpeta)) == "Vieja"
     assert emisora_con_carpeta(emisoras, str(tmp_path / "otra")) is None
+
+
+# --- crear: lo que comparten `cassette nueva` y las órdenes del sitio ---
+
+def _entorno_crear(tmp_path, monkeypatch, voces='puck = "am_puck"\nsarah = "af_sarah"\n'):
+    rutas = Rutas(tmp_path / "c.toml", tmp_path / "s" / "e.json", tmp_path / "ca" / "d.json", tmp_path)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    if voces is not None:
+        (tmp_path / "xdg" / "cassette-dj").mkdir(parents=True)
+        (tmp_path / "xdg" / "cassette-dj" / "config.toml").write_text(f"[voces]\n{voces}")
+    return rutas, Config()
+
+
+def test_crear_de_una_carpeta_la_guarda_y_cuenta_lo_que_hizo(tmp_path, monkeypatch):
+    rutas, cfg = _entorno_crear(tmp_path, monkeypatch)
+    carpeta = _carpeta_con_musica(tmp_path, "Rock")
+    creada = emisora_nueva.crear(rutas, cfg, "  Rock  ", str(carpeta), voz="puck")
+    assert creada == emisora_nueva.Creada("Rock", "carpeta", 1, Eleccion("puck", "en", False), None)
+    assert json.loads(rutas.emisoras.read_text()) == [
+        {"nombre": "Rock", "fuente": {"carpeta": str(carpeta)}, "dj": {"idioma": "en", "voz": "puck"}}]
+
+
+def test_crear_avisa_la_carpeta_que_ya_usa_otra_emisora_y_la_crea_igual(tmp_path, monkeypatch):
+    rutas, cfg = _entorno_crear(tmp_path, monkeypatch)
+    carpeta = _carpeta_con_musica(tmp_path, "Rock")
+    emisora_nueva.crear(rutas, cfg, "Uno", str(carpeta))
+    creada = emisora_nueva.crear(rutas, cfg, "Dos", str(carpeta))
+    assert creada.compartida == "Uno" and len(json.loads(rutas.emisoras.read_text())) == 2
+
+
+def test_crear_sin_voces_instaladas_va_sin_dj(tmp_path, monkeypatch):
+    rutas, cfg = _entorno_crear(tmp_path, monkeypatch, voces=None)
+    creada = emisora_nueva.crear(rutas, cfg, "Rock", str(_carpeta_con_musica(tmp_path, "Rock")))
+    assert creada.eleccion is None and "dj" not in json.loads(rutas.emisoras.read_text())[0]
+
+
+def test_crear_de_una_playlist_lee_sus_temas_y_guarda_el_texto_del_origen(tmp_path, monkeypatch):
+    from cassette_fm import servicio
+
+    class Catalogo:
+        def pistas(self, id_):
+            assert id_ == "4iHcTVQbU4QvIJV5Xao0fs"
+            return ["a", "b", "c"]
+    monkeypatch.setattr(servicio, "catalogo_spotify", lambda cfg, rutas: Catalogo())
+    rutas, cfg = _entorno_crear(tmp_path, monkeypatch)
+    creada = emisora_nueva.crear(rutas, cfg, "Synth", "spotify:playlist:4iHcTVQbU4QvIJV5Xao0fs")
+    assert creada.tipo == "spotify" and creada.temas == 3
+    assert json.loads(rutas.emisoras.read_text())[0]["fuente"] == {"spotify": "spotify:playlist:4iHcTVQbU4QvIJV5Xao0fs"}
+
+
+def test_crear_playlist_vacia_no_escribe(tmp_path, monkeypatch):
+    from cassette_fm import servicio
+    monkeypatch.setattr(servicio, "catalogo_spotify", lambda cfg, rutas: type("C", (), {"pistas": lambda s, i: []})())
+    rutas, cfg = _entorno_crear(tmp_path, monkeypatch)
+    with pytest.raises(ErrorConfig, match="vacía"):
+        emisora_nueva.crear(rutas, cfg, "Synth", "spotify:playlist:4iHcTVQbU4QvIJV5Xao0fs")
+    assert not rutas.emisoras.exists()
+
+
+@pytest.mark.parametrize("nombre,origen,voz", [("", "CARPETA", None), ("Rock", "/no/existe", None),
+                                               ("Rock", "CARPETA", "nadie")])
+def test_crear_con_error_no_escribe_nada(tmp_path, monkeypatch, nombre, origen, voz):
+    rutas, cfg = _entorno_crear(tmp_path, monkeypatch)
+    carpeta = _carpeta_con_musica(tmp_path, "Rock")
+    with pytest.raises(ErrorConfig):
+        emisora_nueva.crear(rutas, cfg, nombre, str(carpeta) if origen == "CARPETA" else origen, voz=voz)
+    assert not rutas.emisoras.exists()

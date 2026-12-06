@@ -210,7 +210,12 @@ def _instalar_waybar(cassette: str, carpeta: Path, correr: Correr) -> list[str]:
         return [f"Waybar: no reconozco la estructura de {config} (¿varias barras?) y no lo toco. A mano, {a_mano}"]
     mensajes, cambio = [], False
     if nuevo == texto:
-        mensajes.append(f"Waybar: el módulo ya estaba en {config}")
+        ya = _entiende(texto).get(MODULO)
+        if isinstance(ya, dict) and "on-click-middle" not in ya:      # una instalación de antes de la ventana nueva
+            mensajes.append(f"Waybar: el módulo ya estaba en {config}, pero sin el clic del medio (crear una emisora): "
+                            f'sumale "on-click-middle": {json.dumps(definicion["on-click-middle"], ensure_ascii=False)}')
+        else:
+            mensajes.append(f"Waybar: el módulo ya estaba en {config}")
     else:
         respaldo = config.with_name(config.name + ".cassette-fm.bak")
         respaldo.write_text(texto)

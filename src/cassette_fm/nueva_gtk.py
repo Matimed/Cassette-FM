@@ -257,7 +257,10 @@ class Ventana:
         threading.Thread(target=self._crear_en_hilo, args=(argv,), daemon=True).start()
 
     def _crear_en_hilo(self, argv: list[str]) -> None:
-        resultado = correr(argv, LIMITE_NUEVA_SEGUNDOS)
+        try:
+            resultado = correr(argv, LIMITE_NUEVA_SEGUNDOS)
+        except Exception as e:          # cualquier otra cosa: la ventana no puede quedar en «Creando…» para siempre
+            resultado = (None, "", f"no se pudo crear: {e}")
         GLib.idle_add(self._termino, *resultado)
 
     def _termino(self, codigo, stdout: str, stderr: str) -> bool:
@@ -277,7 +280,10 @@ class Ventana:
         threading.Thread(target=self._voces_en_hilo, daemon=True).start()
 
     def _voces_en_hilo(self) -> None:
-        resultado = correr([self.cassette, "voces", "--json"], LIMITE_VOCES_SEGUNDOS)
+        try:
+            resultado = correr([self.cassette, "voces", "--json"], LIMITE_VOCES_SEGUNDOS)
+        except Exception as e:
+            resultado = (None, "", f"no se pudieron leer las voces: {e}")
         GLib.idle_add(self._llegaron_voces, *resultado)
 
     def _llegaron_voces(self, codigo, stdout: str, stderr: str) -> bool:
