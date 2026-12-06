@@ -23,6 +23,10 @@ _KOKORO = re.compile(r"^([a-z])[fm]_")
 _IDIOMA_KOKORO = {"a": "en", "b": "en-gb", "e": "es"}     # el resto (francés, japonés…) la radio no lo habla
 
 
+class ErrorPlaylistVacia(ErrorConfig):
+    """La playlist no tiene temas que se puedan reproducir (un `ErrorConfig` más: la CLI la trata igual)."""
+
+
 @dataclass(frozen=True)
 class Eleccion:
     voz: str            # el alias (o la voz cruda si se pidió así)
@@ -266,7 +270,7 @@ def crear(rutas, cfg, nombre: str, origen: str, voz: str | None = None, idioma: 
     if tipo == "spotify":
         temas = len(servicio.catalogo_spotify(cfg, rutas).pistas(emisoras.playlist_de(origen)))
         if not temas:
-            raise ErrorConfig("la playlist está vacía (o no tiene temas que se puedan reproducir)")
+            raise ErrorPlaylistVacia("la playlist está vacía (o no tiene temas que se puedan reproducir)")
         fuente, compartida = {"spotify": origen.strip()}, None
     else:
         temas = contar_temas(Path(origen))

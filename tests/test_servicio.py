@@ -1062,7 +1062,7 @@ class PuenteFalso:
         self.iniciado = self.cerrado = False
         PuenteFalso.creados.append(self)
 
-    al_mensaje = ajenas = al_oyentes_mp3 = None
+    al_mensaje = ajenas = al_oyentes_mp3 = creador = origenes = None
     desfase_reloj = 1.5
     consultas = []
 
@@ -1123,6 +1123,22 @@ def test_iniciar_sitio_le_pasa_al_puente_el_secreto_de_las_piezas(tmp_path):
                                           crear_puente=PuenteFalso)
     assert rutas.secreto_piezas.read_bytes() == PuenteFalso.creados[0].secreto and len(PuenteFalso.creados[0].secreto) == 32
     cerrar()
+
+
+def test_iniciar_sitio_conecta_el_creador_de_emisoras_de_la_web_y_lo_cierra(tmp_path, monkeypatch):
+    from cassette_fm.emisora_web import CreadorWeb
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))        # sin el config de cassette-dj del usuario
+    PuenteFalso.creados.clear()
+    rutas = _rutas_lan(tmp_path)
+    _con_cuenta(rutas)
+    cerrar, _, _ = servicio.iniciar_sitio(Config(bus_audio=True, raiz_musica=tmp_path / "nada"), rutas, RadioDeLan(),
+                                          object(), object(), _dj_de, crear_puente=PuenteFalso)
+    p = PuenteFalso.creados[0]
+    assert isinstance(p.creador, CreadorWeb) and p.origenes() == {"carpetas": [], "voces": []}
+    hilo = p.creador._hilo
+    assert hilo.is_alive()
+    cerrar()
+    assert not hilo.is_alive()
 
 
 def _hilos_de_la_ventana():

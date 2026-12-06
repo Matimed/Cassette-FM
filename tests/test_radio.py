@@ -193,6 +193,17 @@ def test_rescan_conserva_o_reubica():
     assert not radio.encendida and rep.llamadas[-1] == ("detener",)
 
 
+def test_dejar_aviso_lo_lleva_el_estado_y_avisa_el_cambio_sin_notificar_de_escritorio():
+    """Lo usa el creador de emisoras de la web: el resultado sale por el `aviso` del estado (lo muestra la web)."""
+    avisos, cambios = [], []
+    radio, *_ = crear(avisar=lambda e, t: avisos.append((e, t)))
+    radio.al_cambiar = lambda: cambios.append(1)
+    radio.dejar_aviso("Rock", "creada desde la web")
+    aviso = radio.estado()["aviso"]
+    assert (aviso["emisora"], aviso["texto"]) == ("Rock", "creada desde la web") and aviso["hace"] == 0
+    assert cambios and avisos == []
+
+
 def test_estado_dict():
     radio, rep, _, _ = crear(estado=Estado(estacion="A", volumen=60))
     assert radio.estado() == {"encendida": False, "estacion": "A", "pista": None,

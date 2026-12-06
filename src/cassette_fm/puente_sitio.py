@@ -13,9 +13,13 @@ dos avisos del sitio: `oyentes_mp3` (a quién se le tiene que subir) y `piezas` 
 baja (ver bajada_piezas.py), `arranque: [id]` (un id de `ids`): son dos GET con `Range` del mismo link y el sitio cuenta una
 clase B y un link de la cuota por hora de más. Es un campo opcional que un sitio viejo ignora: no cambia el protocolo.
 
-Crear emisoras desde la web (todo lo que manda el sitio es dato no confiable: ver origenes_web.py). La PC que publica manda
-`origenes {carpetas: [{id, nombre}], voces: [{alias, idioma}]}` al conectarse y cuando cambian sus emisoras (nunca rutas: el
-id es el `sha256` de la ruta resuelta). Es un mensaje nuevo que un sitio viejo ignora: sigue siendo el protocolo 3."""
+Crear emisoras desde la web (todo lo que manda el sitio es dato no confiable: ver emisora_web.py y origenes_web.py). La PC que
+publica manda `origenes {carpetas: [{id, nombre}], voces: [{alias, idioma}]}` al conectarse y cuando cambian sus emisoras
+(nunca rutas: el id es el `sha256` de la ruta resuelta y la PC lo vuelve a buscar al recibir el pedido). El sitio manda a esa
+misma PC la orden `crear_emisora {id, nombre, spotify: <id de playlist>}` o `{id, nombre, carpeta: <id>, voz?, idioma?}`; la PC
+la valida con textos fijos de error, contesta enseguida `resultado {ok}` («aceptada») y lo lento corre aparte: el resultado
+llega por el `aviso` del estado y una notificación de escritorio. Son mensajes nuevos que un sitio o una PC viejos ignoran:
+sigue siendo el protocolo 3."""
 import json
 import logging
 import math
@@ -39,6 +43,7 @@ from cassette_fm import publicacion
 from cassette_fm.ajenas import SIN_SITIO, EmisoraAjenaInexistente, SinSitio, SinSpotify
 from cassette_fm.config import ConfigDJ
 from cassette_fm.cuenta import _abrir as _abrir_sin_redireccion, url_puente
+from cassette_fm.emisora_web import E_NO_PUBLICA, E_SIN_CREADOR
 from cassette_fm.lan_server import TIPOS_IMAGEN, estado_publico, version_logo
 from cassette_fm.lan_stream import CodificadorNoDisponible, SinCapacidad
 from cassette_fm.radio import SinEstaciones
@@ -154,7 +159,7 @@ class PuenteSitio:
                  espera: Espera | None = None, timeout_envio_audio: float = 10.0, latido_segundos: float = 120.0,
                  intervalo_publicacion: float = 5.0, espera_bienvenida: float = 10.0, usuario: str | None = None,
                  entre_cadenas: float = 11.0, hora: Callable[[], float] = time.time,
-                 secreto: bytes | None = None, origenes: Callable[[], dict] | None = None):
+                 secreto: bytes | None = None, origenes: Callable[[], dict] | None = None, creador=None):
         self._radio = radio
         self._secreto = secreto                    # el de los ids de los temas (piezas.py); None: sin emisoras MP3
         self.hay_piezas = False                    # el sitio tiene almacenamiento de piezas (de la bienvenida)
@@ -214,6 +219,7 @@ class PuenteSitio:
         # crear emisoras desde la web (los conecta el servicio): `origenes()` arma el mensaje de qué se puede crear y
         # `creador` (`CreadorWeb`) atiende las órdenes `crear_emisora`
         self.origenes = origenes
+        self.creador = creador
         self._origenes_firma: tuple | None = None     # las emisoras con las que se armó lo último (solo el hilo del control)
         self._origenes_hora = 0.0
         self._origenes_enviado: str | None = None
@@ -574,7 +580,7 @@ class PuenteSitio:
 
     def _atender(self, ws, mensaje: dict) -> None:
         tipo = mensaje["tipo"]
-        if tipo in ("sintonizar", "siguiente", "anterior"):
+        if tipo in ("sintonizar", "siguiente", "anterior", "crear_emisora"):
             self._ordenes.put((ws, mensaje))
         elif tipo == "pedir_icono":
             nombre = mensaje.get("estacion")
@@ -829,6 +835,8 @@ class PuenteSitio:
                 if self.ajenas is not None:
                     self.ajenas.resincronizar()
                 return None
+            elif tipo == "crear_emisora":
+                return self._crear_emisora(mensaje)
             elif tipo == "siguiente":
                 self._radio.siguiente(oir_aca=False)
             elif tipo == "anterior":
@@ -847,6 +855,19 @@ class PuenteSitio:
             _log.exception("puente al sitio: error al ejecutar %r", tipo)
             return {"ok": False, "error": "error interno"}
         return {"ok": True}
+
+    def _crear_emisora(self, mensaje: dict) -> dict:
+        """`crear_emisora` del sitio: solo si esta PC publica (el sitio ya la manda solo a esa, pero acá se verifica) y con
+        el pedido validado por `CreadorWeb`, que contesta con un texto fijo si lo rechaza."""
+        with self._lock:
+            publica = self._publica
+        if not publica:
+            _log.warning("puente al sitio: el sitio pidió crear una emisora y esta PC no publica; se rechaza")
+            return {"ok": False, "error": E_NO_PUBLICA}
+        creador = self.creador
+        if creador is None:
+            return {"ok": False, "error": E_SIN_CREADOR}
+        return creador.aceptar(mensaje)
 
     def bajar_icono(self, usuario: str, nombre: str, version: str) -> tuple[str, bytes] | None:
         """El logo de una emisora de otra cadena, del sitio (`GET /api/icono/<usuario>/<emisora>?v=`, con el token de

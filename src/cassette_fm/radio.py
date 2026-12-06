@@ -417,6 +417,11 @@ class Radio:
                 return None
             return (self._ajena[1].nombre if self._ajena is not None else self._estado.estacion), pista
 
+    def dejar_aviso(self, emisora: str, texto: str) -> None:
+        """Un aviso que no viene de una falla de la radio (una emisora creada desde la web): sale en `estado()` igual."""
+        with self._lock:
+            self._dejar_aviso(emisora, texto)
+
     def _dejar_aviso(self, emisora: str, texto: str) -> None:
         """El último aviso de falla de la radio: `estado()` lo lleva durante `DURACION_AVISO` s. Avisa el cambio."""
         self._avisos_dejados += 1

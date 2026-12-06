@@ -11,6 +11,7 @@ from cassette_fm.avisos import Notificador
 from cassette_fm.bajada_piezas import BajadaPiezas
 from cassette_fm.cliente_dj import ClienteDJ
 from cassette_fm.config import Config, ConfigDJ, Rutas, cargar_estado, guardar_estado
+from cassette_fm.emisora_web import CreadorWeb
 from cassette_fm.emisoras import Catalogo
 from cassette_fm.intervenciones import RegistroIntervenciones
 from cassette_fm import cuenta, lan_acceso, origenes_web, piezas, recuperacion
@@ -176,7 +177,12 @@ def iniciar_sitio(config: Config, rutas: Rutas, radio, router, difusores, dj_de:
                     bajar_icono=lambda usuario, nombre, version: puente.bajar_icono(usuario, nombre, version),
                     carpeta_piezas=carpeta_piezas, bajada=bajada)
     puente.al_mensaje = ajenas.al_mensaje
-    puente.origenes = lambda: origenes_web.mensaje_origenes(config, rutas)      # qué carpetas y voces ofrece a la web
+    # crear emisoras desde la web: la PC que publica dice qué carpetas y voces ofrece, y valida y ejecuta las órdenes. La
+    # notificación de escritorio sale siempre (aunque `avisos = false`): el dueño se entera de lo que pidió la web
+    creador = CreadorWeb(config, rutas, radio, Notificador())
+    puente.creador = creador
+    puente.origenes = lambda: origenes_web.mensaje_origenes(config, rutas)
+    creador.iniciar()
     puente.al_piezas = bajada.al_empuje
     bajada.iniciar()
     puente.ajenas = ajenas
@@ -205,6 +211,7 @@ def iniciar_sitio(config: Config, rutas: Rutas, radio, router, difusores, dj_de:
             ventana.cerrar()               # antes que el puente: sus consultas van por él
         bajada.cerrar()
         puente.cerrar()
+        creador.cerrar()
 
     return cerrar, info, ajenas
 

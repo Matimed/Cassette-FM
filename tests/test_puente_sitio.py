@@ -1755,3 +1755,79 @@ def test_al_reconectar_se_vuelve_a_mandar_origenes(relay, armar):
     p.reconectar()
     assert esperar(lambda: len([c for c in relay.conexiones if c.ruta == "/casa/control"]) >= 2)
     assert relay.recibir_tipo(relay.control(-1), "origenes")["carpetas"] == ORIGENES["carpetas"]
+
+
+# --- crear_emisora: la orden del sitio ---
+
+class CreadorFalso:
+    def __init__(self, respuesta=None):
+        self.recibidos = []
+        self.respuesta = respuesta or {"ok": True}
+
+    def aceptar(self, mensaje):
+        self.recibidos.append(mensaje)
+        return self.respuesta
+
+
+def test_crear_emisora_en_la_pc_que_publica_va_al_creador_y_contesta_enseguida(relay, armar):
+    relay.bienvenida["publica"] = True
+    creador = CreadorFalso()
+    armar(publica=True, creador=creador)
+    c = relay.control()
+    orden = {"tipo": "crear_emisora", "id": "o1", "nombre": "Rock", "spotify": "4iHcTVQbU4QvIJV5Xao0fs"}
+    relay.mandar(c, orden)
+    assert relay.recibir_tipo(c, "resultado") == {"tipo": "resultado", "id": "o1", "ok": True}
+    assert creador.recibidos == [orden]
+
+
+def test_crear_emisora_rechazada_por_el_creador_lleva_su_texto_fijo(relay, armar):
+    relay.bienvenida["publica"] = True
+    armar(publica=True, creador=CreadorFalso({"ok": False, "error": "el pedido no tiene la forma esperada"}))
+    c = relay.control()
+    relay.mandar(c, {"tipo": "crear_emisora", "id": "o1", "nombre": "../x"})
+    assert relay.recibir_tipo(c, "resultado") == {"tipo": "resultado", "id": "o1", "ok": False,
+                                                  "error": "el pedido no tiene la forma esperada"}
+
+
+def test_crear_emisora_en_una_pc_que_no_publica_se_rechaza_sin_llamar_al_creador(relay, armar):
+    relay.bienvenida["publica"] = False
+    creador = CreadorFalso()
+    armar(publica=False, creador=creador)
+    c = relay.control()
+    relay.mandar(c, {"tipo": "crear_emisora", "id": "o1", "nombre": "Rock", "spotify": "4iHcTVQbU4QvIJV5Xao0fs"})
+    resultado = relay.recibir_tipo(c, "resultado")
+    assert resultado["ok"] is False and "no publica" in resultado["error"] and creador.recibidos == []
+
+
+def test_la_bienvenida_manda_sobre_si_publica_tambien_para_crear(relay, armar):
+    """La PC creía publicar y el sitio le dijo que no (pasó la publicación a otra): se rechaza."""
+    relay.bienvenida["publica"] = False
+    creador = CreadorFalso()
+    armar(publica=True, creador=creador)
+    c = relay.control()
+    relay.recibir_tipo(c, "estado")
+    relay.mandar(c, {"tipo": "crear_emisora", "id": "o1", "nombre": "Rock", "spotify": "4iHcTVQbU4QvIJV5Xao0fs"})
+    assert relay.recibir_tipo(c, "resultado")["ok"] is False and creador.recibidos == []
+
+
+def test_crear_emisora_sin_creador_conectado_es_un_error_claro(relay, armar):
+    relay.bienvenida["publica"] = True
+    armar(publica=True)
+    c = relay.control()
+    relay.mandar(c, {"tipo": "crear_emisora", "id": "o1", "nombre": "Rock", "spotify": "4iHcTVQbU4QvIJV5Xao0fs"})
+    resultado = relay.recibir_tipo(c, "resultado")
+    assert resultado["ok"] is False and "no puede crear" in resultado["error"]
+
+
+def test_crear_emisora_que_hace_explotar_al_creador_no_tumba_el_control(relay, armar):
+    relay.bienvenida["publica"] = True
+
+    class Roto:
+        def aceptar(self, mensaje):
+            raise RuntimeError("boom")
+    armar(publica=True, creador=Roto())
+    c = relay.control()
+    relay.mandar(c, {"tipo": "crear_emisora", "id": "o1"})
+    assert relay.recibir_tipo(c, "resultado") == {"tipo": "resultado", "id": "o1", "ok": False, "error": "error interno"}
+    relay.mandar(c, {"tipo": "crear_emisora", "id": "o2"})
+    assert relay.recibir_tipo(c, "resultado")["id"] == "o2"
