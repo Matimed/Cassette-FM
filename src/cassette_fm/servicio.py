@@ -168,7 +168,9 @@ def iniciar_sitio(config: Config, rutas: Rutas, radio, router, difusores, dj_de:
     carpeta_piezas = rutas.cache.parent / "piezas"
     bajada = BajadaPiezas(lambda mensaje, respuesta, timeout=10.0: puente.consultar(mensaje, respuesta, timeout),
                           carpeta_piezas, config.cache_piezas_mb * 1024 * 1024, lambda: radio.pieza_lista(),
-                          lambda fuera: radio.poner_fuera_del_aire(fuera))
+                          lambda fuera: radio.poner_fuera_del_aire(fuera), runtime=rutas.runtime,
+                          al_corte=lambda pista, fifo, inicio: radio.corte_listo(pista, fifo, inicio),
+                          al_corte_fallido=lambda pista: radio.corte_fallido(pista))
     # las emisoras de otras cadenas: antes de iniciar, para no perderse nada de lo que el sitio mande al conectar
     ajenas = Ajenas(radio, puente.pedir_emisora, lambda: puente.info()["usuario"], lambda: puente.desfase_reloj,
                     bajar_icono=lambda usuario, nombre, version: puente.bajar_icono(usuario, nombre, version),

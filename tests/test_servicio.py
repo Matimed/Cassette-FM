@@ -645,6 +645,8 @@ class RadioDeLan:
     def publicada(self, nombre): return False
     def pieza_lista(self): self.piezas_listas = getattr(self, "piezas_listas", 0) + 1
     def poner_fuera_del_aire(self, valor): self.fuera = valor
+    def corte_listo(self, pista, fifo, inicio): self.cortes = getattr(self, "cortes", []) + [(pista, fifo, inicio)]
+    def corte_fallido(self, pista): self.cortes_fallidos = getattr(self, "cortes_fallidos", []) + [pista]
 
 
 def _rutas_lan(tmp_path):
@@ -1302,6 +1304,10 @@ def test_iniciar_sitio_arranca_la_bajada_de_piezas_y_la_cierra(tmp_path):
         bajada._al_lista()
         bajada._al_fuera_del_aire(True)
         assert radio.piezas_listas == 1 and radio.fuera is True
+        assert bajada._runtime == rutas.runtime                                  # donde se crean los FIFO de las piezas en frío
+        bajada._al_corte("pista", tmp_path / "fifo", 12.5)
+        bajada._al_corte_fallido("pista")
+        assert radio.cortes == [("pista", tmp_path / "fifo", 12.5)] and radio.cortes_fallidos == ["pista"]
         bajada._consultar({"tipo": "pedir_piezas", "ids": []}, "piezas")                  # va al puente
         assert PuenteFalso.consultas[0][:2] == ({"tipo": "pedir_piezas", "ids": []}, "piezas")
     finally:

@@ -1780,6 +1780,15 @@ def test_ajena_sonando_solo_con_la_radio_prendida():
     assert radio.ajena_sonando() is None
 
 
+def test_los_cortes_de_piezas_en_frio_le_llegan_al_reproductor():
+    radio, rep, _, _ = crear()
+    rep.corte_listo = lambda pista, fifo, inicio: rep.llamadas.append(("corte_listo", pista, fifo, inicio))
+    rep.corte_fallido = lambda pista: rep.llamadas.append(("corte_fallido", pista))
+    radio.corte_listo("pista", "/fifo", 31.5)
+    radio.corte_fallido("pista")
+    assert rep.llamadas[-2:] == [("corte_listo", "pista", "/fifo", 31.5), ("corte_fallido", "pista")]
+
+
 def test_pieza_lista_le_avisa_al_reproductor():
     radio, rep, _, _ = crear()
     rep.pieza_lista = lambda: rep.llamadas.append(("pieza_lista",))

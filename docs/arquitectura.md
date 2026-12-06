@@ -331,11 +331,23 @@ sistema de claves).
   - **La bajada** (`bajada_piezas.py`, en la PC oyente). Para el tema que suena y los dos que siguen pide links al sitio (un
     pedido por pieza como mucho cada 30 s), baja cada pieza entera con un GET (sin `Range`) a una caché local
     (`~/.cache/cassette-fm/piezas`), verifica el tamaño anunciado antes de renombrarla y la toca con su propio mpv desde el
-    segundo de la agenda. Solo abre links `http(s)` y con un abridor que no sigue redirecciones a otros esquemas. Una pieza
+    segundo de la agenda. **El arranque en frío:** si lo que falta es la pieza del tema que suena y quedan más de 10 s de
+    ese tema, no se espera a bajarla entera (con una red lenta son minutos de estática). Se piden con `Range` el
+    encabezado Ogg Opus (los primeros 16 KB: OpusHead y OpusTags) y el resto desde un byte estimado unos segundos antes del
+    segundo de la agenda (más un 3 % de margen por ser VBR), con el mismo link; un hilo (`piezas-corte`) le pasa a mpv por
+    un FIFO (en una carpeta 700 de `$XDG_RUNTIME_DIR/cassette-fm`) el encabezado y las páginas desde la que termina después
+    de «ahora», y el Reproductor le hace `loadfile` al FIFO sin `start`: la posición real es `time-pos` más el segundo del
+    tema en que arranca el corte. Tarda del orden de 1 a 3 s con cualquier red que supere los 12 KB/s del Opus a 96 kbps.
+    El corte no entra en la caché (es una pieza incompleta: se borra al terminar) y las piezas siguientes se bajan enteras
+    y por adelantado, como siempre. Si el Range no se atiende (no es un 206 del tamaño anunciado), no se encuentra el
+    encabezado o la estimación se pasó del segundo de la agenda, se baja entera; si el corte se corta a la mitad la radio
+    vuelve a la estática hasta que termine el tema. Para el sitio el arranque son dos GET (el campo `arranque` del pedido: una
+    clase B y un link de la cuota por hora más). Solo abre links `http(s)` y con un abridor que no sigue redirecciones a otros esquemas. Una pieza
     que se baja y falla espera el doble cada vez (30 s a 10 min). La caché se recorta al `cache_piezas_mb` (lo más viejo
     primero, nunca lo que suena ni lo que sigue) y borra lo que lleva más de 7 días. Mientras falta la pieza del tema actual
-    (sintonía en frío: unos segundos) suena la estática y entra en el segundo justo cuando llega; el sitio le avisa por el
-    control apenas queda lista.
+    (sintonía en frío) suena la estática hasta que llega el corte del arranque (unos segundos) o, si no se pudo arrancar,
+    la pieza entera, y entra en el segundo justo; el sitio le avisa por el control apenas queda lista una que estaba
+    pendiente.
   - **Fuera del aire.** Si falta la pieza del tema actual y el sitio contesta `fuera_del_aire` (la PC dueña está desconectada)
     o `limite`/`cortado` (el tope de abajo), la radio lo marca en su estado (`fuera_del_aire`, solo con una ajena sintonizada)
     y el applet, el dial y la web muestran «fuera del aire» en lugar de la pista. Se apaga cuando llega la pieza o se deja la

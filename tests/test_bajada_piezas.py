@@ -793,3 +793,17 @@ def test_las_piezas_siguientes_se_bajan_enteras_despues_del_arranque(carpeta, es
     assert not s[0].ruta.exists() and s[1].ruta.read_bytes() == datos[s[1].id_pieza]
     assert s[2].ruta.read_bytes() == datos[s[2].id_pieza] and avisos["lista"] == 2
     assert lector.listo.wait(5)
+
+
+def test_iniciar_borra_los_fifo_que_dejo_una_sesion_caida(carpeta, estacion, tmp_path):
+    resto = tmp_path / "runtime" / "corte-abc123"
+    resto.mkdir(parents=True)
+    os.mkfifo(resto / "pieza.fifo")
+    otro = tmp_path / "runtime" / "mpv.sock"
+    otro.write_bytes(b"")
+    b, _, _, _ = armar(carpeta, estacion, runtime=tmp_path / "runtime")
+    b.iniciar()
+    try:
+        assert not resto.exists() and otro.exists()
+    finally:
+        b.cerrar()

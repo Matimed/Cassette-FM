@@ -301,7 +301,9 @@ tiene almacenamiento, faltan las `S3_*` o están incompletas).
 **La prueba.** Con la notebook como segunda cuenta (parte E) y una emisora de carpeta de esta PC:
 
 1. En la notebook, `cassette tune <usuario de esta PC>/<emisora de carpeta>`. Al principio suena la estática; anotá cuántos
-   segundos tarda en entrar el tema (el dueño lo recodifica y sube en frío).
+   segundos tarda en entrar el tema. Con la pieza ya subida tiene que ser cosa de unos segundos (el arranque en frío: la pieza
+   suena mientras se baja, aunque la red sea lenta); si el dueño la tiene que recodificar y subir primero, suma ese tiempo.
+   En `/api/estado` el pedido con arranque cuenta dos clase B.
 2. Comparalo al oído con esta PC (`cassette-dev on`, misma emisora): tiene que haber 1–2 s de diferencia como mucho.
 3. Cortá la red de esta PC 5 minutos: la notebook no tiene que notarlo (la ventana ya subió ~20 temas).
 4. Apagá `cassette-fm-dev` en esta PC y esperá a que se acaben las piezas subidas: la notebook tiene que mostrar «fuera del

@@ -144,6 +144,9 @@ class BajadaPiezas:
                 resto.unlink(missing_ok=True)
         except OSError as e:
             _log.warning("no se pudo preparar la caché de piezas (%s)", type(e).__name__)
+        if self._runtime is not None:            # los FIFO de los cortes que dejó una sesión que se cayó
+            for resto in self._runtime.glob("corte-*"):
+                shutil.rmtree(resto, ignore_errors=True)
         self._limpiar(set())             # lo que quedó de otra sesión (o de otro tope) no espera a que se siga una emisora
         self._hilo = threading.Thread(target=self._bucle, daemon=True, name="piezas-bajada")
         self._hilo.start()

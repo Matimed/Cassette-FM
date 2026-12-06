@@ -109,6 +109,19 @@ class Reproductores:
             if self._activo is self._local:
                 self._local.pieza_lista()
 
+    def corte_listo(self, pista, fifo: Path, inicio: float) -> None:
+        """Hay un corte de la pieza del tema actual para tocar por `fifo` (la pieza en frío, mientras se baja): solo le
+        importa al mpv. Lo llama el hilo alimentador de la bajada, que no debe quedarse esperando nada más que este lock."""
+        with self._lock:
+            if self._activo is self._local:
+                self._local.corte_listo(pista, fifo, inicio)
+
+    def corte_fallido(self, pista) -> None:
+        """Ese corte se cortó antes de tiempo (solo le importa al mpv)."""
+        with self._lock:
+            if self._activo is self._local:
+                self._local.corte_fallido(pista)
+
     def marcar_compartida(self, estacion: Estacion | None) -> None:
         """La emisora de Spotify que suena pasó a ser publicada (o dejó de serlo) sin cortar el tema."""
         with self._lock:

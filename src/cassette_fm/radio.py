@@ -219,6 +219,15 @@ class Radio:
         """Llegó una pieza a la caché de la ajena MP3 que suena: si estaba esperándola, entra."""
         self._reproductor.pieza_lista()
 
+    def corte_listo(self, pista, fifo, inicio: float) -> None:
+        """La bajada de piezas tiene un corte de la pieza del tema actual de la ajena MP3 que suena (la sintonía en frío) para
+        tocar por `fifo`, que arranca en el segundo `inicio` del tema: si la radio esperaba esa pieza con la estática, entra."""
+        self._reproductor.corte_listo(pista, fifo, inicio)
+
+    def corte_fallido(self, pista) -> None:
+        """Ese corte se cortó antes de tiempo: la radio vuelve a la estática hasta que haya otra pieza."""
+        self._reproductor.corte_fallido(pista)
+
     def poner_fuera_del_aire(self, valor: bool) -> None:
         """La bajada de piezas avisa que la emisora MP3 ajena que suena está fuera del aire (su dueño no está y falta la
         pieza del tema actual) o que volvió. Solo vale con una ajena prendida."""
