@@ -4,8 +4,9 @@ import random
 import pytest
 
 from cassette_fm.config import ErrorConfig
-from cassette_fm.emisora_nueva import (Eleccion, buscar, chequear_nombre, copiar_icono, describir, elegir_voz, escribir,
-                                       guardar, idioma_de_voz, leer_crudo, voces_disponibles, voces_en_uso)
+from cassette_fm.emisora_nueva import (Eleccion, buscar, chequear_nombre, contar_temas, copiar_icono, describir,
+                                       elegir_voz, emisora_con_carpeta, escribir, guardar, idioma_de_voz, leer_crudo,
+                                       origen_de, voces_disponibles, voces_en_uso)
 
 ALIAS = {"puck": "am_puck", "sarah": "af_sarah", "dora": "ef_dora", "daniela": "piper:es_AR-daniela-high",
          "alex_santa": "em_alex+em_santa", "emma": "bf_emma", "siwis": "ff_siwis"}
@@ -161,3 +162,82 @@ def test_copiar_icono_rechaza_lo_que_no_sirve(tmp_path, nombre, crear):
         origen.write_bytes(b"x")
     with pytest.raises(ErrorConfig):
         copiar_icono(origen, tmp_path / "cfg")
+
+
+# --- origen de la emisora: playlist de Spotify o carpeta ---
+
+LINK = "https://open.spotify.com/playlist/4iHcTVQbU4QvIJV5Xao0fs?si=abc"
+
+
+def _carpeta_con_musica(base, *partes):
+    carpeta = base.joinpath(*partes)
+    carpeta.mkdir(parents=True, exist_ok=True)
+    (carpeta / "uno.mp3").write_bytes(b"x")
+    return carpeta
+
+
+def test_origen_de_un_link_o_una_uri_es_spotify_y_conserva_el_texto():
+    assert origen_de(LINK) == ("spotify", LINK)
+    uri = "spotify:playlist:4iHcTVQbU4QvIJV5Xao0fs"
+    assert origen_de(uri) == ("spotify", uri)
+
+
+def test_origen_de_una_carpeta_da_la_ruta_absoluta(tmp_path):
+    carpeta = _carpeta_con_musica(tmp_path, "Rock")
+    assert origen_de(str(carpeta)) == ("carpeta", str(carpeta))
+    assert origen_de(f"  {carpeta}  ") == ("carpeta", str(carpeta))
+
+
+def test_origen_de_una_carpeta_con_tilde_la_expande(tmp_path, monkeypatch):
+    _carpeta_con_musica(tmp_path, "Música", "Rock")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert origen_de("~/Música/Rock") == ("carpeta", str(tmp_path / "Música" / "Rock"))
+
+
+def test_origen_de_una_ruta_relativa_la_guarda_absoluta(tmp_path, monkeypatch):
+    carpeta = _carpeta_con_musica(tmp_path, "Rock")
+    monkeypatch.chdir(tmp_path)
+    assert origen_de("Rock") == ("carpeta", str(carpeta))
+
+
+def test_origen_de_la_musica_puede_estar_en_una_subcarpeta(tmp_path):
+    carpeta = tmp_path / "Rock"
+    _carpeta_con_musica(carpeta, "Disco 1")
+    assert origen_de(str(carpeta)) == ("carpeta", str(carpeta))
+
+
+@pytest.mark.parametrize("texto", ["/no/existe/para/nada", "https://open.spotify.com/album/4iHcTVQbU4QvIJV5Xao0fs"])
+def test_origen_de_algo_que_no_es_ni_playlist_ni_carpeta_es_error(texto):
+    with pytest.raises(ErrorConfig, match=f"«{texto}» no es el link de una playlist de Spotify ni una carpeta"):
+        origen_de(texto)
+
+
+def test_origen_de_un_archivo_no_es_una_carpeta(tmp_path):
+    archivo = tmp_path / "tema.mp3"
+    archivo.write_bytes(b"x")
+    with pytest.raises(ErrorConfig, match="ni una carpeta"):
+        origen_de(str(archivo))
+
+
+def test_origen_de_una_carpeta_sin_musica_es_error(tmp_path):
+    (tmp_path / "Fotos").mkdir()
+    (tmp_path / "Fotos" / "a.jpg").write_bytes(b"x")
+    (tmp_path / "Fotos" / ".oculto.mp3").write_bytes(b"x")
+    with pytest.raises(ErrorConfig, match="no tiene música \\(mp3, flac, ogg o m4a\\)"):
+        origen_de(str(tmp_path / "Fotos"))
+
+
+def test_contar_temas_cuenta_los_de_audio_con_subcarpetas(tmp_path):
+    carpeta = _carpeta_con_musica(tmp_path, "Rock")
+    _carpeta_con_musica(carpeta, "Disco 2")
+    (carpeta / "dos.FLAC").write_bytes(b"x")
+    (carpeta / "tapa.jpg").write_bytes(b"x")
+    assert contar_temas(carpeta) == 3
+
+
+def test_emisora_con_carpeta_encuentra_la_que_ya_la_usa(tmp_path):
+    carpeta = _carpeta_con_musica(tmp_path, "Rock")
+    emisoras = [{"nombre": "Spot", "fuente": {"spotify": "x"}},
+                {"nombre": " Vieja ", "fuente": {"carpeta": str(carpeta)}}]
+    assert emisora_con_carpeta(emisoras, str(carpeta)) == "Vieja"
+    assert emisora_con_carpeta(emisoras, str(tmp_path / "otra")) is None

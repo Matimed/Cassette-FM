@@ -1,5 +1,6 @@
 """Una emisora nueva en `estaciones.json` (`cassette nueva`): el nombre, la voz del DJ y su idioma.
 
+La emisora sale de una playlist de Spotify o de una carpeta de música (`origen_de` decide cuál).
 La voz sale de los alias de `[voces]` del config de cassette-dj: al azar entre los que no usa ninguna emisora, para
 que cada una suene distinta. El idioma del DJ se deduce de la voz (una voz de Kokoro o Piper habla un solo idioma)."""
 import json
@@ -13,7 +14,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from cassette_fm.biblioteca import _archivos_de_audio
 from cassette_fm.config import ErrorConfig
+from cassette_fm.emisoras import playlist_de
 
 _KOKORO = re.compile(r"^([a-z])[fm]_")
 _IDIOMA_KOKORO = {"a": "en", "b": "en-gb", "e": "es"}     # el resto (francés, japonés…) la radio no lo habla
@@ -39,6 +42,43 @@ def leer_crudo(archivo: Path) -> list[dict]:
     if not isinstance(datos, list):
         raise ErrorConfig(f"{archivo}: tiene que ser una lista de emisoras ([{{…}}, {{…}}])")
     return datos
+
+
+def origen_de(texto: str) -> tuple[str, str]:
+    """De dónde sale la música de la emisora nueva: `("spotify", texto)` si es el link o la URI de una playlist, y si no
+    `("carpeta", ruta_absoluta)` (con `~` expandido). Error si no es ninguna de las dos o si la carpeta no tiene
+    archivos de audio (en ella o en sus subcarpetas)."""
+    if playlist_de(texto) is not None:
+        return "spotify", texto
+    try:
+        ruta = Path(texto.strip()).expanduser().resolve()
+    except (RuntimeError, OSError):         # "~Música/x": Python lo toma como el home de un usuario "Música"
+        ruta = None
+    if ruta is None or not ruta.is_dir():
+        raise ErrorConfig(f"«{texto.strip()}» no es el link de una playlist de Spotify ni una carpeta")
+    if next(_archivos_de_audio(ruta), None) is None:        # corta en el primer tema: no escanea toda la biblioteca
+        raise ErrorConfig(f"«{texto.strip()}» no tiene música (mp3, flac, ogg o m4a)")
+    return "carpeta", str(ruta)
+
+
+def contar_temas(carpeta: Path) -> int:
+    """Cuántos archivos de audio tiene la carpeta (con subcarpetas), los mismos que ve la radio."""
+    return sum(1 for _ in _archivos_de_audio(Path(carpeta)))
+
+
+def emisora_con_carpeta(emisoras: list[dict], carpeta: str) -> str | None:
+    """El nombre de la primera emisora que ya usa esa carpeta (ruta absoluta), o None."""
+    for e in emisoras:
+        fuente = e.get("fuente") if isinstance(e, dict) else None
+        usada = fuente.get("carpeta") if isinstance(fuente, dict) else None
+        if isinstance(usada, str) and usada.strip():
+            try:
+                igual = Path(usada.strip()).expanduser().resolve() == Path(carpeta).resolve()
+            except (RuntimeError, OSError):
+                continue
+            if igual and isinstance(e.get("nombre"), str):
+                return e["nombre"].strip()
+    return None
 
 
 def _normalizar(nombre: str) -> str:

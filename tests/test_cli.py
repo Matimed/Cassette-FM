@@ -559,6 +559,81 @@ def test_nueva_con_link_que_no_es_playlist(tmp_path, monkeypatch, capsys, servid
     assert "playlist" in capsys.readouterr().err and servidor_http.pedidos == []
 
 
+def _carpeta_de_musica(tmp_path, nombre="Rock", temas=2):
+    carpeta = tmp_path / "musica" / nombre
+    (carpeta / "Disco").mkdir(parents=True)
+    for i in range(temas):
+        (carpeta / ("Disco" if i % 2 else ".") / f"tema{i}.mp3").write_bytes(b"x")
+    (carpeta / "tapa.jpg").write_bytes(b"x")
+    return carpeta
+
+
+def test_nueva_de_una_carpeta_la_guarda_con_su_ruta_y_no_toca_spotify(tmp_path, monkeypatch, capsys, servidor_http):
+    import json as _json
+    r, rutas = _nueva(monkeypatch, tmp_path, servidor_http)
+    carpeta = _carpeta_de_musica(tmp_path)
+    assert main(["nueva", "Rock Nacional", str(carpeta)]) == 0
+    assert _json.loads(r.emisoras.read_text())[-1] == {
+        "nombre": "Rock Nacional", "fuente": {"carpeta": str(carpeta)}, "dj": {"idioma": "en", "voz": "sarah"}}
+    assert rutas == [("/rescan", None), ("/sintonizar", {"estacion": "Rock Nacional"})]
+    assert "✓ Rock Nacional (2 temas) · DJ: sarah (en)" in capsys.readouterr().out
+    assert servidor_http.pedidos == []
+
+
+def test_nueva_de_una_carpeta_con_icono_y_voz(tmp_path, monkeypatch, capsys, servidor_http):
+    import json as _json
+    r, _ = _nueva(monkeypatch, tmp_path, servidor_http)
+    logo = tmp_path / "logo.png"
+    logo.write_bytes(b"png")
+    assert main(["nueva", "Rock", str(_carpeta_de_musica(tmp_path)), "--voz", "puck", "--icono", str(logo)]) == 0
+    guardada = _json.loads(r.emisoras.read_text())[-1]
+    assert guardada["dj"] == {"idioma": "en", "voz": "puck"} and guardada["icono"] == "iconos/logo.png"
+
+
+def test_nueva_de_una_carpeta_con_tilde_la_guarda_absoluta(tmp_path, monkeypatch, capsys, servidor_http):
+    import json as _json
+    r, _ = _nueva(monkeypatch, tmp_path, servidor_http)
+    carpeta = _carpeta_de_musica(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert main(["nueva", "Rock", "~/musica/Rock"]) == 0
+    assert _json.loads(r.emisoras.read_text())[-1]["fuente"] == {"carpeta": str(carpeta)}
+
+
+def test_nueva_de_una_carpeta_sin_musica_no_guarda(tmp_path, monkeypatch, capsys, servidor_http):
+    r, rutas = _nueva(monkeypatch, tmp_path, servidor_http)
+    antes = r.emisoras.read_text()
+    vacia = tmp_path / "vacia"
+    vacia.mkdir()
+    assert main(["nueva", "X", str(vacia)]) == 1
+    assert "no tiene música" in capsys.readouterr().err and r.emisoras.read_text() == antes and rutas == []
+
+
+def test_nueva_de_una_ruta_que_no_existe_no_guarda(tmp_path, monkeypatch, capsys, servidor_http):
+    r, rutas = _nueva(monkeypatch, tmp_path, servidor_http)
+    antes = r.emisoras.read_text()
+    assert main(["nueva", "X", str(tmp_path / "no-existe")]) == 1
+    assert "ni una carpeta" in capsys.readouterr().err and r.emisoras.read_text() == antes and rutas == []
+
+
+def test_nueva_de_una_carpeta_que_ya_usa_otra_emisora_avisa_y_la_crea(tmp_path, monkeypatch, capsys, servidor_http):
+    import json as _json
+    r, _ = _nueva(monkeypatch, tmp_path, servidor_http)
+    carpeta = _carpeta_de_musica(tmp_path)
+    r.emisoras.write_text(_json.dumps(HAPPY + [{"nombre": "Vieja", "fuente": {"carpeta": str(carpeta)}}]))
+    assert main(["nueva", "Rock", str(carpeta)]) == 0
+    assert "«Vieja» ya usa esta carpeta" in capsys.readouterr().out
+    assert [e["nombre"] for e in _json.loads(r.emisoras.read_text())] == ["Happy Eighties", "Vieja", "Rock"]
+
+
+def test_nueva_de_una_carpeta_sin_voces_instaladas_va_sin_dj(tmp_path, monkeypatch, capsys, servidor_http):
+    import json as _json
+    r, _ = _nueva(monkeypatch, tmp_path, servidor_http)
+    (tmp_path / "xdg" / "cassette-dj" / "config.toml").write_text("")
+    assert main(["nueva", "Rock", str(_carpeta_de_musica(tmp_path))]) == 0
+    assert "dj" not in _json.loads(r.emisoras.read_text())[-1]
+    assert "sin DJ" in capsys.readouterr().out
+
+
 def test_nueva_con_playlist_ajena_no_guarda(tmp_path, monkeypatch, capsys, servidor_http):
     r, rutas = _nueva(monkeypatch, tmp_path, servidor_http, codigo=403)
     antes = r.emisoras.read_text()

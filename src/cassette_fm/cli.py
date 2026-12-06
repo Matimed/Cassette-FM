@@ -175,9 +175,10 @@ def _armar_parser() -> argparse.ArgumentParser:
     vol = sub.add_parser("vol", parents=[comun], help="volumen: N, +N o -N")
     vol.add_argument("valor")
     nueva = sub.add_parser("nueva", parents=[comun],
-                           help="crea una emisora de Spotify con una playlist tuya y la sintoniza")
+                           help="crea una emisora con una playlist de Spotify o una carpeta de música y la sintoniza")
     nueva.add_argument("nombre", help="el nombre de la emisora (entre comillas si tiene espacios)")
-    nueva.add_argument("playlist", help="el link o la URI de la playlist")
+    nueva.add_argument("origen", help="el link o la URI de una playlist de Spotify, o la ruta de una carpeta con "
+                                      "música")
     nueva.add_argument("--voz", help="un alias de [voces] de cassette-dj (por defecto, uno libre al azar)")
     nueva.add_argument("--idioma", choices=["es", "en"], help="el idioma del DJ (por defecto, el de la voz)")
     nueva.add_argument("--icono", help="una imagen PNG, JPG o SVG para el logo (se copia a la carpeta de la config)")
@@ -645,7 +646,7 @@ def _setup(cfg, rutas, puerto: int) -> int:
             cfg_actual = config.cargar_config(rutas.config)
         except config.ErrorConfig:
             cfg_actual = cfg
-        return _nueva(argparse.Namespace(nombre=nombre, playlist=link, voz=None, idioma=None, icono=None),
+        return _nueva(argparse.Namespace(nombre=nombre, origen=link, voz=None, idioma=None, icono=None),
                       cfg_actual, rutas, puerto)
 
     def estado() -> dict | None:
@@ -867,8 +868,8 @@ def _spotify_estado(cfg, rutas, s) -> int:
 
 
 def _nueva(args, cfg, rutas, puerto: int) -> int:
-    """Valida todo antes de escribir: nombre libre, link de playlist, voz y que Spotify deje leer la playlist (que
-    queda en la caché: el rescan de la radio no la vuelve a bajar)."""
+    """Valida todo antes de escribir: nombre libre, origen (link de playlist o carpeta con música), voz y, si es una
+    playlist, que Spotify deje leerla (queda en la caché: el rescan de la radio no la vuelve a bajar)."""
     from cassette_fm import emisora_nueva, emisoras, servicio
     from cassette_fm.dj.config import cargar_config_dj, rutas_dj
     from cassette_fm.spotify.api import ErrorSpotify
@@ -878,9 +879,7 @@ def _nueva(args, cfg, rutas, puerto: int) -> int:
         if definidas:
             emisoras.leer_emisoras(rutas.emisoras, cfg.dj)     # si ya está roto, la radio no la vería: no se toca
         nombre = emisora_nueva.chequear_nombre(definidas, args.nombre)
-        playlist = emisoras.playlist_de(args.playlist)
-        if playlist is None:
-            raise config.ErrorConfig(f"«{args.playlist}» no es el link de una playlist de Spotify")
+        tipo, origen = emisora_nueva.origen_de(args.origen)
         archivo_dj = rutas_dj().config
         alias = cargar_config_dj(archivo_dj).voces if archivo_dj.exists() else {}
         sin_voces = args.voz is None and not emisora_nueva.voces_disponibles(alias, definidas)
@@ -890,21 +889,28 @@ def _nueva(args, cfg, rutas, puerto: int) -> int:
             eleccion = emisora_nueva.elegir_voz(alias, emisora_nueva.voces_en_uso(definidas), args.idioma, args.voz)
             dj = {"idioma": eleccion.idioma, "voz": eleccion.voz}
             config.campos_dj(rutas.emisoras, dj, f'"{nombre}".dj.', cfg.dj)   # lo que la radio aceptará al leerla
-        pistas = servicio.catalogo_spotify(cfg, rutas).pistas(playlist)
-        if not pistas:
-            raise config.ErrorConfig("la playlist está vacía (o no tiene temas que se puedan reproducir)")
+        if tipo == "spotify":
+            temas = len(servicio.catalogo_spotify(cfg, rutas).pistas(emisoras.playlist_de(origen)))
+            if not temas:
+                raise config.ErrorConfig("la playlist está vacía (o no tiene temas que se puedan reproducir)")
+            fuente, compartida = {"spotify": origen.strip()}, None
+        else:
+            temas = emisora_nueva.contar_temas(Path(origen))
+            fuente, compartida = {"carpeta": origen}, emisora_nueva.emisora_con_carpeta(definidas, origen)
         icono = emisora_nueva.copiar_icono(Path(args.icono), rutas.emisoras.parent) if args.icono else None
     except (config.ErrorConfig, ErrorSpotify) as e:
         print(e, file=sys.stderr)
         return 1
     emisora_nueva.guardar(rutas.emisoras, definidas, {
-        "nombre": nombre, "fuente": {"spotify": args.playlist.strip()},
+        "nombre": nombre, "fuente": fuente,
         **({"dj": dj} if dj else {}), **({"icono": icono} if icono else {})})
     if eleccion is None:
-        print(f"✓ {nombre} ({len(pistas)} temas) · sin DJ (no hay voces instaladas)")
+        print(f"✓ {nombre} ({temas} temas) · sin DJ (no hay voces instaladas)")
     else:
         repetida = " (otra emisora ya usa esta voz: no quedaban libres)" if eleccion.repetida else ""
-        print(f"✓ {nombre} ({len(pistas)} temas) · DJ: {eleccion.voz} ({eleccion.idioma}){repetida}")
+        print(f"✓ {nombre} ({temas} temas) · DJ: {eleccion.voz} ({eleccion.idioma}){repetida}")
+    if compartida:
+        print(f"Ojo: la emisora «{compartida}» ya usa esta carpeta; se creó igual.")
     try:
         _llamar(puerto, "POST", "/rescan", timeout=120)
     except _ServicioCaido as e:
