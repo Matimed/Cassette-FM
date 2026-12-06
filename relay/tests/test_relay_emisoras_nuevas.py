@@ -10,8 +10,11 @@ CARPETA = "0123456789abcdef"
 
 NOMBRES_MALOS = [
     "../x", "a/b", "a\\b", ".oculta", "-opcion", "$(reboot)", "`id`", ";rm -rf ~", "a\x00b", "a\nb", "a\tb",
-    "‮", "ab‮cd", "​", "a b", "a b", "\ud800", "x" * 61, "", "   ", "<img src=x onerror=alert(1)>",
+    "‮", "ab‮cd", "​", "a b", "\ud800", "x" * 61, "", "   ", "<img src=x onerror=alert(1)>",
     "a|b", "a&b", "~/x", "🎸", 123, True, None, ["a"], {"a": 1}, 1.5,
+    "\u3164", "\uffa0", "Rock\ufe0f", "Rock\u034f", "R\u180bock", "Rock\U000e0100", "Ro\u00adck", "Ro\u2060ck", "Ro\u115fck",
+    "Ro\u1160ck", "Ro\u17b4ck", "Ro\u17b5ck", "Ro\u180fck", "Ro\u206fck", "\ufeffRock", "Rock\U000e0001", "\u3164 ", "Rock\x85", "\x1fRock", "Rock\x1c",
+    "a" + "\u0301" * 59, "x\u0302\u0303\u0301\u0300", "1\u0301\u0302\u0303", "\u0301\u0302\u0303 a",
 ]
 
 

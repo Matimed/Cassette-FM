@@ -418,9 +418,11 @@ sistema de claves).
   - **De una playlist se acepta solo el id** (22 caracteres base62): el sitio lo extrae del link y la PC arma ella misma
     `spotify:playlist:<id>`; nunca guarda el texto recibido.
   - **El nombre es una lista blanca** (letras, marcas, dígitos, espacio y `. , ' ’ - _ ( ) ! ? + : ¡ ¿`; de 1 a 60, con
-    alguna letra o número, sin empezar con `.` ni `-`, NFC), no una lista de prohibidos: no pasan `/`, `\`, `$`, comillas
-    inversas, `;`, `|`, `&`, `<`, `>`, controles ni caracteres de formato (`U+202E`, `U+200B`). Además nunca es el nombre de un
-    archivo ni de una opción de un comando.
+    alguna letra o número, sin empezar con `.` ni `-`, NFKC), no una lista de prohibidos: no pasan `/`, `\`, `$`, comillas
+    inversas, `;`, `|`, `&`, `<`, `>`, controles ni caracteres de formato (`U+202E`, `U+200B`), ni los invisibles de Unicode
+    (`Default_Ignorable_Code_Point`: `U+3164`, variaciones `U+FE0F`, etiquetas `U+E0100`…), ni más de dos marcas combinantes
+    seguidas. Las tres copias de la regla (PC, relay y `social.js`) aceptan y rechazan lo mismo. Los duplicados se comparan con
+    NFKC y `casefold` («Ｒｏｃｋ» choca con «Rock»). Además nunca es el nombre de un archivo ni de una opción de un comando.
   - **La voz** es uno de los alias que la PC misma publicó (no una voz cruda) y el **idioma** `es` o `en`.
   - **Tipos exactos y campos cerrados:** cada campo es `str` (nunca `bool`, número ni lista), uno y solo uno de `spotify` o
     `carpeta`, y un campo de más es error. Sin logo desde la web.

@@ -70,6 +70,9 @@ def test_una_carpeta_se_acepta_con_su_ruta_resuelta_y_voz_e_idioma(mundo):
 
 def test_el_nombre_se_normaliza_y_se_recorta():
     assert nombre_valido("  Cafe\u0301 del Mar  ") == "Café del Mar"
+    assert nombre_valido("\uff32\uff4f\uff43\uff4b") == "Rock"            # NFKC: «Ｒｏｃｋ» ancho completo
+    assert nombre_valido("a\u0301\u0323 b") is not None and nombre_valido("a" + "\u0301" * 2) is not None    # dos marcas: pasa
+    assert nombre_valido("a\u00a0b") == "a b"                               # el espacio duro cae en un espacio
     assert nombre_valido("Rock 80's (en vivo)!") == "Rock 80's (en vivo)!"
 
 
@@ -78,9 +81,13 @@ def test_el_nombre_se_normaliza_y_se_recorta():
 NOMBRES_MALOS = [
     "../x", "a/b", "a\\b", ".oculta", "-opcion", "--version",
     "$(reboot)", "`id`", ";rm -rf ~", "a\x00b", "a\nb", "a\tb", "a\rb",
-    "\u202e", "ab\u202ecd", "\u200b", "ab\u200bcd", "a\ufeffb", "a\u2028b", "a\u00a0b", "\ud800", "a\ue000b", "a\u0378b",
+    "\u202e", "ab\u202ecd", "\u200b", "ab\u200bcd", "a\ufeffb", "a\u2028b", "\ud800", "a\ue000b", "a\u0378b",
     "x" * 61, "", "   ", "\u200b ", "...", "((", "a|b", "a&b", "a<b>", "<img src=x onerror=alert(1)>", "a;b", "a\"b", "~/x",
     "a*b", "a=b", "a%b", "a{b}", "a[b]", "a#b", "a^b", "a@b", "a\\x", "🎸", "C:\\x",
+    # invisibles (Default_Ignorable_Code_Point), marcas combinantes de más
+    "\u3164", "\uffa0", "Rock\ufe0f", "Rock\u034f", "R\u180bock", "Rock\U000e0100", "Ro\u00adck", "Ro\u2060ck", "Ro\u115fck",
+    "Ro\u1160ck", "Ro\u17b4ck", "Ro\u17b5ck", "Ro\u180fck", "Ro\u206fck", "\ufeffRock", "Rock\U000e0001", "\u3164 ", "Rock\x85", "\x1fRock", "Rock\x1c",
+    "a" + "\u0301" * 59, "x\u0302\u0303\u0301\u0300", "1\u0301\u0302\u0303", "\u0301\u0302\u0303 a",
     123, True, False, None, ["a"], {"a": 1}, 1.5, b"a",
 ]
 
@@ -107,7 +114,8 @@ def test_nombre_de_60_justos_pasa_y_de_61_no():
     assert nombre_valido("a" * 60) == "a" * 60 and nombre_valido("a" * 61) is None
 
 
-@pytest.mark.parametrize("existente,pedido", [("Vieja", "vieja"), ("Vieja", " VIEJA "), ("Viéja", "Vie\u0301ja")])
+@pytest.mark.parametrize("existente,pedido", [("Vieja", "vieja"), ("Vieja", " VIEJA "), ("Viéja", "Vie\u0301ja"),
+                                              ("Vieja", "\uff36\uff49\uff45\uff4a\uff41")])      # «Ｖｉｅｊａ» ancho completo
 def test_nombre_repetido_es_error_sin_eco(mundo, existente, pedido):
     mundo.existentes[0]["nombre"] = existente
     with pytest.raises(PedidoInvalido) as e:

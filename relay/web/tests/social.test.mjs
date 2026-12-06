@@ -219,12 +219,18 @@ test("test_nombre_valido_acepta_lo_normal_y_normaliza", () => {
   assert.equal(nombreValido("Radio 90.1 (en vivo)!"), "Radio 90.1 (en vivo)!");
   assert.equal(nombreValido("東京 FM"), "東京 FM");
   assert.equal(nombreValido("a".repeat(60)), "a".repeat(60));
+  assert.equal(nombreValido("\uff32\uff4f\uff43\uff4b"), "Rock");        // NFKC: «Ｒｏｃｋ» ancho completo
+  assert.notEqual(nombreValido("a\u0301\u0323 b"), null);                // dos marcas combinantes: pasa
+  assert.equal(nombreValido("a\u00a0b"), "a b");                           // el espacio duro cae en un espacio
 });
 
 test("test_nombre_valido_rechaza_lo_peligroso", () => {
   const malos = ["../x", "a/b", "a\\b", ".oculta", "-opcion", "$(reboot)", "`id`", ";rm -rf ~", "a\u0000b", "a\nb", "a\tb",
-    "‮", "ab‮cd", "​", "a b", "a b", "x".repeat(61), "", "   ", "...", "((", "a|b", "a&b",
-    "<img src=x onerror=alert(1)>", "~/x", "🎸", "\ud800", 123, true, null, undefined, ["a"], {}];
+    "‮", "ab‮cd", "​", "a b", "x".repeat(61), "", "   ", "...", "((", "a|b", "a&b",
+    "<img src=x onerror=alert(1)>", "~/x", "🎸", "\ud800", 123, true, null, undefined, ["a"], {},
+    "\u3164", "\uffa0", "Rock\ufe0f", "Rock\u034f", "R\u180bock", "Rock\u{e0100}", "Ro\u00adck", "Ro\u2060ck", "Ro\u115fck",
+    "Ro\u1160ck", "Ro\u17b4ck", "Ro\u17b5ck", "Ro\u180fck", "Ro\u206fck", "\ufeffRock", "Rock\u{e0001}", "\u3164 ", "Rock\x85", "\x1fRock", "Rock\x1c",
+    "a" + "\u0301".repeat(59), "x\u0302\u0303\u0301\u0300", "1\u0301\u0302\u0303", "\u0301\u0302\u0303 a"];
   for (const m of malos) assert.equal(nombreValido(m), null, JSON.stringify(m));
 });
 

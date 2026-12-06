@@ -44,20 +44,41 @@ def _sin_control(texto: str) -> bool:
     return all(unicodedata.category(c)[0] not in "CZ" or c == " " for c in texto)
 
 
+# los Default_Ignorable_Code_Point de Unicode (la misma lista que la PC): no se ven y sirven para nombres «iguales» o vacíos
+_IGNORABLES = ((0x00AD, 0x00AD), (0x034F, 0x034F), (0x061C, 0x061C), (0x115F, 0x1160), (0x17B4, 0x17B5), (0x180B, 0x180F),
+               (0x200B, 0x200F), (0x202A, 0x202E), (0x2060, 0x206F), (0x3164, 0x3164), (0xFE00, 0xFE0F), (0xFEFF, 0xFEFF),
+               (0xFFA0, 0xFFA0), (0xFFF0, 0xFFF8), (0x1BCA0, 0x1BCA3), (0x1D173, 0x1D17A), (0xE0000, 0xE0FFF))
+MARCAS_SEGUIDAS_MAX = 2       # marcas combinantes seguidas
+
+
+_ESPACIOS = " \t\n\r\x0b\x0c\u1680\u2028\u2029"       # lo que recorta `trim` de JS (tras NFKC): los tres lados recortan igual
+
+
+def _ignorable(c: str) -> bool:
+    return any(desde <= ord(c) <= hasta for desde, hasta in _IGNORABLES)
+
+
 def nombre_valido(valor: object) -> str | None:
-    """El nombre normalizado (NFC, sin espacios alrededor) o None: lista blanca de letras, marcas, dígitos, espacio y
-    `. , ' ’ - _ ( ) ! ? + : ¡ ¿`, de 1 a 60 caracteres, con alguna letra o dígito y sin empezar con `.` ni `-`. La misma
-    regla que la PC."""
+    """El nombre normalizado (NFKC, sin espacios alrededor) o None: lista blanca de letras, marcas, dígitos, espacio y
+    `. , ' ’ - _ ( ) ! ? + : ¡ ¿`, de 1 a 60 caracteres, con alguna letra o dígito y sin empezar con `.` ni `-`; sin
+    invisibles de Unicode ni más de dos marcas combinantes seguidas. La misma regla que la PC."""
     if type(valor) is not str:
         return None
-    nombre = unicodedata.normalize("NFC", valor).strip()
+    nombre = unicodedata.normalize("NFKC", valor)
+    if any(_ignorable(c) for c in nombre):           # antes de recortar: `trim` de JS se come U+FEFF, `strip` de Python no
+        return None
+    nombre = nombre.strip(_ESPACIOS)
     if not 1 <= len(nombre) <= NOMBRE_MAX or nombre[0] in ".-":
         return None
+    marcas = 0
     for c in nombre:
         categoria = unicodedata.category(c)
-        if not (c == " " or c in _PUNTUACION or categoria[0] in "LM" or categoria == "Nd"):
+        if _ignorable(c) or not (c == " " or c in _PUNTUACION or categoria[0] in "LM" or categoria == "Nd"):
             return None
-    return nombre if any(c.isalnum() for c in nombre) else None
+        marcas = marcas + 1 if categoria[0] == "M" else 0
+        if marcas > MARCAS_SEGUIDAS_MAX:
+            return None
+    return nombre if any(unicodedata.category(c)[0] == "L" or unicodedata.category(c) == "Nd" for c in nombre) else None
 
 
 def playlist_id(valor: object) -> str | None:

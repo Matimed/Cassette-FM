@@ -75,6 +75,14 @@ def test_leer_crudo_roto_o_inexistente_es_error(tmp_path, contenido):
         leer_crudo(archivo)
 
 
+def test_chequear_nombre_repetido_con_formas_de_compatibilidad_ni_ancho_completo():
+    emisoras = [{"nombre": "Rock"}, {"nombre": "Ｊａｚｚ"}]
+    for repetido in ("\uff32\uff4f\uff43\uff4b", "ROCK", "Jazz", "ｊａｚｚ", "Rock "):
+        with pytest.raises(ErrorConfig):
+            chequear_nombre(emisoras, repetido)
+    assert chequear_nombre(emisoras, "Rocky") == "Rocky"
+
+
 def test_chequear_nombre_repetido_sin_mayusculas_ni_espacios():
     emisoras = [{"nombre": "Happy Eighties"}]
     with pytest.raises(ErrorConfig, match="Happy Eighties"):

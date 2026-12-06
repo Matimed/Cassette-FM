@@ -75,22 +75,49 @@ class Pedido:
 
 # --- el nombre ---
 
+# los Default_Ignorable_Code_Point de Unicode: no se ven (o cambian cómo se ve lo de al lado) y sirven para nombres
+# «iguales» o que parecen vacíos; los de categoría `Cf` ya caerían, pero U+3164 y U+FFA0 son `Lo` y las variaciones `Mn`
+_IGNORABLES = ((0x00AD, 0x00AD), (0x034F, 0x034F), (0x061C, 0x061C), (0x115F, 0x1160), (0x17B4, 0x17B5), (0x180B, 0x180F),
+               (0x200B, 0x200F), (0x202A, 0x202E), (0x2060, 0x206F), (0x3164, 0x3164), (0xFE00, 0xFE0F), (0xFEFF, 0xFEFF),
+               (0xFFA0, 0xFFA0), (0xFFF0, 0xFFF8), (0x1BCA0, 0x1BCA3), (0x1D173, 0x1D17A), (0xE0000, 0xE0FFF))
+MARCAS_SEGUIDAS_MAX = 2       # marcas combinantes (`M*`) seguidas: más es el «zalgo» que se sale de la línea
+
+
+_ESPACIOS = " \t\n\r\x0b\x0c\u1680\u2028\u2029"       # lo que recorta `trim` de JS (tras NFKC): los tres lados recortan igual
+
+
+def _ignorable(c: str) -> bool:
+    return any(desde <= ord(c) <= hasta for desde, hasta in _IGNORABLES)
+
+
 def _caracter_de_nombre(c: str) -> bool:
     categoria = unicodedata.category(c)
     return c == " " or c in _PUNTUACION or categoria[0] in "LM" or categoria == "Nd"
 
 
 def nombre_valido(valor: object) -> str | None:
-    """El nombre normalizado (NFC, sin espacios alrededor) si sirve para una emisora creada desde la web; None si no.
+    """El nombre normalizado (NFKC, sin espacios alrededor) si sirve para una emisora creada desde la web; None si no.
     Es una lista blanca: letras, marcas, dígitos, espacio y `. , ' ’ - _ ( ) ! ? + : ¡ ¿`; con al menos una letra o dígito
-    y sin empezar con `.` ni `-`. Con eso no pasa ningún carácter de control ni de formato (`\\u202e`, `\\u200b`), ni
-    `/`, `\\`, `$`, comillas inversas, `;`, `|`, `&`, `<`, `>` ni `~`."""
+    (que no sea invisible) y sin empezar con `.` ni `-`. Con eso no pasa ningún carácter de control ni de formato
+    (`\\u202e`, `\\u200b`), ni los invisibles de Unicode (`\\u3164`, variaciones, etiquetas), ni más de dos marcas
+    combinantes seguidas, ni `/`, `\\`, `$`, comillas inversas, `;`, `|`, `&`, `<`, `>` ni `~`. NFKC y no NFC: «Ｒｏｃｋ» es
+    «Rock»."""
     if type(valor) is not str:
         return None
-    nombre = unicodedata.normalize("NFC", valor).strip()
+    nombre = unicodedata.normalize("NFKC", valor)
+    if any(_ignorable(c) for c in nombre):           # antes de recortar: `trim` de JS se come U+FEFF, `strip` de Python no
+        return None
+    nombre = nombre.strip(_ESPACIOS)
     if not 1 <= len(nombre) <= NOMBRE_MAX or nombre[0] in ".-":
         return None
-    if not all(_caracter_de_nombre(c) for c in nombre) or not any(c.isalnum() for c in nombre):
+    marcas = 0
+    for c in nombre:
+        if _ignorable(c) or not _caracter_de_nombre(c):
+            return None
+        marcas = marcas + 1 if unicodedata.category(c)[0] == "M" else 0
+        if marcas > MARCAS_SEGUIDAS_MAX:
+            return None
+    if not any(unicodedata.category(c)[0] == "L" or unicodedata.category(c) == "Nd" for c in nombre):
         return None
     return nombre
 

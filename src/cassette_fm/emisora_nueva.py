@@ -99,7 +99,7 @@ def emisora_con_carpeta(emisoras: list[dict], carpeta: str) -> str | None:
 
 
 def _normalizar(nombre: str) -> str:
-    return unicodedata.normalize("NFC", nombre).casefold()
+    return unicodedata.normalize("NFKC", nombre).casefold()
 
 
 def chequear_nombre(emisoras: list[dict], nombre: str) -> str:

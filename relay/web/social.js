@@ -129,13 +129,21 @@ const NOMBRE_MAX = 60;
 const NOMBRE_OK = /^[\p{L}\p{M}\p{Nd} .,'’\-_()!?+:¡¿]+$/u;
 const PLAYLIST = /^(?:https?:\/\/open\.spotify\.com\/(?:intl-[a-z-]+\/)?playlist\/|spotify:playlist:)?([A-Za-z0-9]{22})(?:[?#].*)?$/;
 
-/** El nombre normalizado (NFC, sin espacios alrededor) o null: de 1 a 60 letras, números, espacios y `. , ' - _ ( ) ! ? + :`,
- * sin empezar con punto ni guion y con alguna letra o número. */
+// Los Default_Ignorable_Code_Point de Unicode (la misma lista que la PC): no se ven y sirven para nombres «iguales» o vacíos.
+const IGNORABLES = /[\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180B-\u180F\u200B-\u200F\u202A-\u202E\u2060-\u206F\u3164\uFE00-\uFE0F\uFEFF\uFFA0\uFFF0-\uFFF8\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{E0000}-\u{E0FFF}]/u;
+const MARCAS_SEGUIDAS = /\p{M}{3}/u;
+
+/** El nombre normalizado (NFKC, sin espacios alrededor) o null: de 1 a 60 letras, números, espacios y `. , ' - _ ( ) ! ? + :`,
+ * sin empezar con punto ni guion, con alguna letra o número, sin invisibles de Unicode y con no más de dos marcas
+ * combinantes seguidas. La misma regla que la PC. */
 export function nombreValido(texto) {
   if (typeof texto !== "string") return null;
-  const nombre = texto.normalize("NFC").trim();
+  const normal = texto.normalize("NFKC");
+  if (IGNORABLES.test(normal)) return null;          // antes de recortar: `trim` se come U+FEFF
+  const nombre = normal.trim();
   const largo = [...nombre].length;
   if (largo < 1 || largo > NOMBRE_MAX || nombre[0] === "." || nombre[0] === "-") return null;
+  if (MARCAS_SEGUIDAS.test(nombre)) return null;
   return NOMBRE_OK.test(nombre) && /[\p{L}\p{Nd}]/u.test(nombre) ? nombre : null;
 }
 
