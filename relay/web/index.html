@@ -260,7 +260,7 @@
 <div id="aviso" role="status"></div>
 
 <script type="module">
-import { cadenaDeRuta, filasAhora, rotuloCadena, emisorasDelDial, esLaQueSuena, puedeSintonizar, textoOyentes, textoTrafico, textoPiezas, textoPista, avisoNuevo, conPc } from "/web/social.js";
+import { cadenaDeRuta, filasAhora, rotuloCadena, emisorasDelDial, esLaQueSuena, puedeSintonizar, textoOyentes, textoTrafico, textoPiezas, textoPista, avisoNuevo, conPc, crearVigia } from "/web/social.js";
 
 const $ = (id) => document.getElementById(id);
 const audio = $("audio"), fila = $("fila");
@@ -338,6 +338,28 @@ audio.addEventListener("error", reabrir);
 audio.addEventListener("ended", reabrir);
 audio.addEventListener("playing", () => { sinAudio = false; document.body.classList.remove("cargando"); if (esperandoAudio) pararEstatica(); });
 audio.addEventListener("waiting", () => { if (escuchando) document.body.classList.add("cargando"); });
+
+// Al cambiar de red (de wifi a datos, al salir de casa) la conexión del audio queda colgada: no llega `error` ni `ended` y
+// quedaba en silencio hasta cambiar de emisora. Si el audio no avanza en 8 s, o el navegador avisa que cambió la red, suena
+// la estática y se reabre; mientras no vuelva, se reintenta.
+const vigia = crearVigia(8000);
+function reconectar() {
+  if (!escuchando || $("radio").hidden || !puedeEscuchar()) return;
+  vigia.reiniciar(Date.now());
+  empezarEstatica(); abrirAudio(); esperandoAudio = true;
+}
+setInterval(() => {
+  if (vigia.mirar(audio.currentTime, Date.now(), escuchando && !sinAudio && !$("radio").hidden && puedeEscuchar())) reconectar();
+}, 1000);
+addEventListener("online", reconectar);
+if (navigator.connection && navigator.connection.addEventListener) {
+  // `change` también salta cuando solo cambia la calidad de la señal: se reconecta solo si cambió el tipo (wifi, datos)
+  let tipoRed = navigator.connection.type;
+  navigator.connection.addEventListener("change", () => {
+    const tipo = navigator.connection.type;
+    if (tipo !== undefined && tipo !== tipoRed) { tipoRed = tipo; reconectar(); }
+  });
+}
 
 function pintarReproduccion() {
   document.body.classList.toggle("suena", escuchando);

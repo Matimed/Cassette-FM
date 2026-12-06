@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   cadenaDeRuta, filasAhora, rotuloCadena, emisorasDelDial, esLaQueSuena, puedeSintonizar,
-  textoOyentes, textoTrafico, textoPiezas, textoPista, avisoNuevo, conPc,
+  textoOyentes, textoTrafico, textoPiezas, textoPista, avisoNuevo, conPc, crearVigia,
 } from "../social.js";
 
 const CADENAS = {
@@ -184,4 +184,26 @@ test("test_con_pc", () => {
   assert.equal(conPc("/api/estado", null), "/api/estado");
   assert.equal(conPc("/api/estado", undefined), "/api/estado");
   assert.equal(conPc("/api/estado", "a b"), "/api/estado?pc=a%20b");
+});
+
+test("test_el_vigia_avisa_si_el_audio_no_avanza", () => {
+  const v = crearVigia(8000);
+  assert.equal(v.mirar(10.0, 0, true), false);
+  assert.equal(v.mirar(12.0, 2000, true), false);       // avanza: suena
+  assert.equal(v.mirar(12.0, 9000, true), false);       // quieto 7 s
+  assert.equal(v.mirar(12.0, 10000, true), true);       // quieto 8 s: la conexión se colgó (p. ej. de wifi a datos)
+  assert.equal(v.mirar(12.0, 11000, true), false);      // ya avisó: vuelve a contar desde ahí
+  assert.equal(v.mirar(12.0, 18000, true), true);       // sigue sin volver: avisa de nuevo
+});
+
+test("test_el_vigia_cuenta_cualquier_cambio_y_se_calla_sin_escuchar", () => {
+  const v = crearVigia(8000);
+  v.mirar(50.0, 0, true);
+  assert.equal(v.mirar(0.0, 7000, true), false);        // reabrir vuelve el tiempo a 0: es un cambio
+  assert.equal(v.mirar(0.0, 14000, true), false);
+  assert.equal(v.mirar(0.0, 15000, false), false);      // pausado o sin poder escuchar: no avisa...
+  assert.equal(v.mirar(0.0, 30000, true), false);       // ...y al volver cuenta de cero
+  assert.equal(v.mirar(0.0, 38000, true), true);
+  v.reiniciar(38500);
+  assert.equal(v.mirar(0.0, 45000, true), false);
 });

@@ -104,3 +104,20 @@ export function avisoNuevo(aviso, ultimoMostrado, pc) {
 export function conPc(ruta, pc) {
   return pc === null || pc === undefined ? ruta : ruta + (ruta.includes("?") ? "&" : "?") + "pc=" + encodeURIComponent(pc);
 }
+
+/** El vigía del audio: `mirar(tiempo, ahora, activo)` da true si, escuchando (`activo`), el `currentTime` del audio no
+ * cambió en `umbral` ms. Pasa cuando el teléfono cambia de red (wifi a datos): la conexión vieja queda colgada sin dar
+ * `error` ni `ended`, y el audio espera para siempre. Después de avisar vuelve a contar, así se reintenta mientras no
+ * vuelva. `reiniciar(ahora)`: se reconectó por otro lado (empieza a contar de nuevo). */
+export function crearVigia(umbral) {
+  let ultimo = null, desde = 0;
+  return {
+    mirar(tiempo, ahora, activo) {
+      if (!activo || tiempo !== ultimo) { ultimo = activo ? tiempo : null; desde = ahora; return false; }
+      if (ahora - desde < umbral) return false;
+      desde = ahora;
+      return true;
+    },
+    reiniciar(ahora) { ultimo = null; desde = ahora; },
+  };
+}
