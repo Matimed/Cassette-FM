@@ -5,7 +5,7 @@ status: in-progress
 type: feature
 priority: normal
 created_at: 2026-11-27T03:48:26Z
-updated_at: 2026-11-30T20:00:00Z
+updated_at: 2026-12-06T23:24:50Z
 parent: CASSETTE-FM-k960
 ---
 
@@ -65,3 +65,11 @@ Diferido de las revisiones del plan 4:
   - Suite: 3351 pasan.
   - No se probó de verdad en una PC limpia: falta correrlo en una Mint y una Arch nuevas.
   - Diferido: en Arch, instalar `pipewire-pulse` con `--noconfirm` puede chocar con paquetes `pulseaudio-*`.
+
+
+
+## Pruebas reales pendientes para el deploy final (06/12/2026)
+
+- **CASSETTE-FM-0na2:** la web en el teléfono al pasar de wifi a datos. Le toca al usuario.
+- **CASSETTE-FM-v040:** crear una emisora de Spotify y una de carpeta desde la web, contra el sitio dev. Puedo hacerlo yo con la instancia de desarrollo.
+- **CASSETTE-FM-v040:** la ventana de Wayland en Hyprland, en la PC del amigo, igual que cm0m.

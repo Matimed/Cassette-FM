@@ -1,11 +1,11 @@
 ---
 # CASSETTE-FM-v040
 title: Crear emisoras desde Wayland y desde la web (carpetas solo de las raíces de música)
-status: in-progress
+status: completed
 type: feature
 priority: normal
 created_at: 2026-12-06T22:19:25Z
-updated_at: 2026-12-06T23:19:41Z
+updated_at: 2026-12-06T23:24:50Z
 parent: CASSETTE-FM-k960
 blocked_by:
     - CASSETTE-FM-srr5
@@ -44,3 +44,23 @@ Segunda fase de CASSETTE-FM-srr5: hoy solo `cassette nueva` y el applet de Cinna
   - que con Spotify solo sirven las playlists propias o colaborativas del dueño, cuyo id no viaja al sitio.
 
 Lo propuso la revisión de seguridad (MEDIA 3); la alternativa A era que nacieran sin publicar.
+
+
+
+## Hecho (06/12/2026)
+
+Plan: `docs/superpowers/plans/2026-12-06-emisoras-desde-wayland-y-web.md`.
+- **Wayland** (0236cb9, fc978cc y 77a8bb4): `nueva_gtk.py` y `cassette nueva --ventana`, que se abre también con el clic del medio en Waybar.
+- **Web** (10c07dd..7b8b284):
+  - la PC publica `origenes` (ids de carpetas y voces);
+  - la orden `crear_emisora` se valida en la PC;
+  - el sitio suma `GET /api/origenes`, `POST /api/emisoras` y un tope de 10 por hora;
+  - la web tiene el panel «Nueva emisora…».
+- **Revisión de seguridad (Opus):** sin hallazgos críticos ni altos. Arreglos 6131ad5..9cdbdc3:
+  - tope de 30 intentos por minuto en la PC, que cuenta también los rechazados, con caché de las carpetas libres y tope de entradas al buscar música;
+  - `--` en `notify-send` y markup escapado, un problema que venía de antes;
+  - nombres en NFKC, sin invisibles de Unicode y con duplicados comparados en NFKC;
+  - `flock` y temporal único al escribir `estaciones.json`.
+- **Suites:** 4547, relay 867 y node 111.
+
+**Falta la prueba real con el sitio desplegado:** se hace con el push y el deploy finales (ver CASSETTE-FM-ch52).
