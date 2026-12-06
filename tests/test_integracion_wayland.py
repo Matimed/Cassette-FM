@@ -263,3 +263,19 @@ def test_wayland_esta_en_la_cli():
     with pytest.raises(SystemExit) as e:
         main(["wayland", "--help"])
     assert e.value.code == 0
+
+
+def test_instalar_con_un_modulo_de_antes_avisa_que_falta_el_clic_del_medio(config):
+    viejo = {k: v for k, v in iw.modulo_waybar(C).items() if k != "on-click-middle"}
+    texto = json.dumps({iw.MODULO: viejo, "modules-right": [iw.MODULO]})
+    (config / "waybar" / "config.jsonc").write_text(texto)
+    mensajes = iw.instalar(C, config, {}, Hyprctl())
+    assert (config / "waybar" / "config.jsonc").read_text() == texto          # no se toca: se avisa qué sumar
+    assert any("on-click-middle" in m and "nueva" in m for m in mensajes)
+
+
+def test_instalar_con_el_modulo_al_dia_no_avisa_nada_de_mas(config):
+    texto = json.dumps({iw.MODULO: iw.modulo_waybar(C), "modules-right": [iw.MODULO]})
+    (config / "waybar" / "config.jsonc").write_text(texto)
+    mensajes = iw.instalar(C, config, {}, Hyprctl())
+    assert not any("on-click-middle" in m for m in mensajes)

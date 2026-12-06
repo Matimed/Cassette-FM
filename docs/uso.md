@@ -138,8 +138,9 @@ Fuera de Cinnamon, en Wayland (lo instala `scripts/instalar-wayland.sh`, ver
   (el link de una playlist de Spotify o una carpeta, con «Carpeta…»), idioma, voz y logo. «Crear» corre `cassette nueva`
   y, si sale bien, se cierra; si no, muestra el error en la ventana. Como el dial, necesita GTK3 en el Python del
   sistema (si no, avisa en el escritorio que uses `cassette nueva` desde una terminal). Tiene la clase (app-id)
-  `cassette-fm.nueva`, para que el compositor la haga flotar. Atale un atajo, o usá el clic del medio del módulo de
-  Waybar (si ya tenías el módulo instalado, sumá `"on-click-middle": "cassette nueva --ventana"` a su bloque).
+  `cassette-fm.nueva` (no es redimensionable, así que los compositores de mosaico suelen dejarla flotando; si el tuyo no,
+  una regla con esa clase). Atale un atajo, o usá el clic del medio del módulo de Waybar (si ya tenías el módulo
+  instalado, `cassette wayland` te avisa que le sumes `"on-click-middle": "cassette nueva --ventana"` a su bloque).
 
 ## Emisoras
 
