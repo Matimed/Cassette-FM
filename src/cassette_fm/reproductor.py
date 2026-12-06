@@ -39,6 +39,10 @@ class Reproductor:
         self._pistas: dict[int, Pista] = {}
         self._ids: deque[int] = deque()
         self._primero: int | None = None
+        # los cortes de piezas en frío (ver `corte_listo`): id de la entrada -> segundo del tema en que arranca su audio
+        # (mpv cuenta desde 0 lo que le llega por el FIFO); `_sonando` es la entrada que empezó a sonar
+        self._desfases: dict[int, float] = {}
+        self._sonando: int | None = None
         self._avisada = True
         self._estacion: Estacion | None = None
         self._volumen: int | None = None
@@ -91,6 +95,50 @@ class Reproductor:
                 while len(self._ids) < self._cola + 1 and self._encolar():
                     pass
 
+    def corte_listo(self, pista: Pista, fifo: Path, inicio: float) -> None:
+        """La bajada de piezas tiene un corte de `pista` (el tema de ahora, que no está en la caché) para tocar por `fifo`:
+        encabezado y páginas desde un poco antes del segundo de la agenda, y `inicio` es el segundo del tema en que arranca
+        ese audio. Si la actual esperaba con la estática (y sigue siendo la que corresponde), entra por el FIFO sin `start`
+        (mpv lo cuenta desde 0: la posición real es `time-pos + inicio`) y se encola lo que sigue; si no, no se hace nada
+        y el alimentador se cierra solo al no abrirse el FIFO."""
+        with self._lock:
+            if not self._es_pieza() or not self.esperando or not self._mpv.vivo():
+                return
+            secuencia_ = secuencia(self._estacion, self._reloj() + self._ajuste)
+            actual, _ = next(secuencia_)
+            if actual.clave != pista.clave:
+                return
+            self._cancelar_espera()
+            self._fallos = 0
+            self._fallidos = set()
+            self._secuencia = secuencia_
+            self._olvidar_entradas()
+            self._ids = deque()
+            self._pendiente = None
+            self.pista_actual = None
+            self.esperando = False
+            resp = self._mpv.comando("loadfile", url=str(fifo), flags="replace")
+            self._primero = resp["playlist_entry_id"]
+            self._registrar(self._primero, actual)
+            self._desfases[self._primero] = inicio
+            for _ in range(self._cola):
+                if not self._encolar():
+                    break
+
+    def corte_fallido(self, pista: Pista) -> None:
+        """El corte de `pista` se cortó antes de tiempo (la bajada falló o mpv no llegó a abrir el FIFO). Si es lo que suena,
+        se vuelve a sintonizar: con la pieza fuera de la caché, la estática hasta que termine el tema."""
+        with self._lock:
+            if (not self._es_pieza() or self.pista_actual is None or self.pista_actual.clave != pista.clave
+                    or self._sonando not in self._desfases):
+                return
+            self._sintonizar(self._estacion)
+
+    def _olvidar_entradas(self) -> None:
+        self._pistas = {}
+        self._desfases = {}
+        self._sonando = None
+
     def _es_pieza(self) -> bool:
         return self._estacion is not None and self._estacion.fuente == "pieza"
 
@@ -102,7 +150,7 @@ class Reproductor:
         """La pieza de ahora no está: suena la estática (en bucle) hasta que `pieza_lista` avise o termine el tema que
         tenía que sonar (entonces se mira de nuevo: la del tema siguiente puede estar ya en la caché, sin que nada avise)."""
         self.esperando = True
-        self._pistas = {}
+        self._olvidar_entradas()
         self._ids = deque()
         self._primero = None
         self._pendiente = None
@@ -132,7 +180,7 @@ class Reproductor:
         self._fallos = 0
         self._fallidos = set()
         self._secuencia = secuencia(estacion, self._reloj() + self._ajuste)
-        self._pistas = {}
+        self._olvidar_entradas()
         self._ids = deque()
         self._pendiente = None
         self.pista_actual = None
@@ -170,7 +218,7 @@ class Reproductor:
         self._secuencia = None
         self.esperando = False
         self._pendiente = None
-        self._pistas = {}
+        self._olvidar_entradas()
         self._ids = deque()
         self._primero = None
         self.pista_actual = None
@@ -178,13 +226,17 @@ class Reproductor:
             self._mpv.comando("stop")
 
     def posicion(self) -> float | None:
-        """Segundo de la pista que suena; no relanza mpv si está caído."""
+        """Segundo de la pista que suena; no relanza mpv si está caído. Un corte de una pieza en frío arranca en 0 para mpv:
+        se le suma el segundo del tema en que empieza."""
         if self.pista_actual is None or not self._mpv.vivo():
             return None
         try:
-            return self._mpv.comando("get_property", "time-pos")
+            tiempo = self._mpv.comando("get_property", "time-pos")
         except ErrorMpv:
             return None
+        if tiempo is None:
+            return None
+        return tiempo + self._desfases.get(self._sonando, 0.0)
 
     def volumen(self, valor: int) -> int:
         valor = max(0, min(100, int(valor)))
@@ -247,12 +299,15 @@ class Reproductor:
                 if id_ not in self._pistas:
                     return
                 self.pista_actual = self._pistas[id_]
+                self._sonando = id_
                 self._avisada = False
                 if self._primero is not None and id_ == self._primero:
                     self._primero = None
                 else:
                     self._mpv.comando("playlist-remove", 0)
-                    self._pistas.pop(self._ids.popleft(), None)
+                    viejo = self._ids.popleft()
+                    self._pistas.pop(viejo, None)
+                    self._desfases.pop(viejo, None)
                     self._encolar()
             elif tipo == "file-loaded":
                 self._fallos = 0

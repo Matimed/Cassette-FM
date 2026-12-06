@@ -673,3 +673,135 @@ def test_una_pieza_rota_solo_descarta_archivos_de_pieza(mpv, tmp_path):
     rep.sintonizar(e)
     _fallo(rep, 1)
     assert musica.exists()
+
+
+# --- cortes: la pieza en frío suena por un FIFO mientras se baja (la bajada de piezas avisa con `corte_listo`) ---
+
+FIFO = Path("/tmp/corte/pieza.fifo")
+
+
+def _con_tiempo(mpv, tiempo):
+    """El mpv falso contesta `time-pos` con `tiempo[0]` (None: todavía no hay)."""
+    original = mpv.comando
+
+    def comando(*args, **kw):
+        if args[:2] == ("get_property", "time-pos"):
+            return tiempo[0]
+        return original(*args, **kw)
+
+    mpv.comando = comando
+
+
+def _esperando(mpv, tmp_path, reloj=None, **kw):
+    e, s = estacion_pieza(tmp_path)
+    rep = con_reloj(mpv, reloj or [T], **kw)
+    rep.sintonizar(e)
+    assert rep.esperando
+    mpv.comandos.clear()
+    return rep, e, s        # (la estática gastó el id 1 del mpv falso: el corte es el 2 y lo que se encola, el 3)
+
+
+def test_corte_listo_toca_el_fifo_sin_start_y_encola_lo_que_hay(mpv, tmp_path):
+    rep, e, s = _esperando(mpv, tmp_path)
+    hay(s[1][0])                                                        # la siguiente ya está en la caché
+    rep.corte_listo(s[0][0], FIFO, 31.5)
+    assert not rep.esperando and rep._espera is None
+    assert mpv.comandos == [(("loadfile",), {"url": str(FIFO), "flags": "replace"}),
+                            (("loadfile",), {"url": str(s[1][0].ruta), "flags": "append"})]   # la tercera falta: cola cortada
+    rep.manejar_evento({"event": "start-file", "playlist_entry_id": 2})
+    assert rep.pista_actual == s[0][0]
+
+
+def test_la_posicion_de_un_corte_suma_el_segundo_en_que_arranca(mpv, tmp_path):
+    rep, e, s = _esperando(mpv, tmp_path)
+    tiempo = [None]
+    _con_tiempo(mpv, tiempo)
+    rep.corte_listo(s[0][0], FIFO, 31.5)
+    rep.manejar_evento({"event": "start-file", "playlist_entry_id": 2})
+    assert rep.posicion() is None                                       # mpv todavía no tiene `time-pos`
+    tiempo[0] = 2.0
+    assert rep.posicion() == pytest.approx(33.5)
+
+
+def test_reacomodar_no_resintoniza_con_un_corte_sonando_en_sincronia(mpv, tmp_path):
+    rep, e, s = _esperando(mpv, tmp_path)
+    tiempo = [0.3]
+    _con_tiempo(mpv, tiempo)
+    rep.corte_listo(s[0][0], FIFO, s[0][1])                             # arranca en el segundo de la agenda
+    rep.manejar_evento({"event": "start-file", "playlist_entry_id": 2})
+    mpv.comandos.clear()
+    rep.reacomodar(e)
+    assert [c for c in mpv.comandos if c[0][0] == "loadfile"] == []
+    tiempo[0] = 40.0                                                    # y si se atrasara mucho, sí
+    rep.reacomodar(e)
+    assert [c for c in mpv.comandos if c[0][0] == "loadfile"] != []
+
+
+def test_al_pasar_al_tema_siguiente_el_corte_deja_de_sumar(mpv, tmp_path):
+    rep, e, s = _esperando(mpv, tmp_path)
+    hay(s[1][0])
+    tiempo = [1.0]
+    _con_tiempo(mpv, tiempo)
+    rep.corte_listo(s[0][0], FIFO, 31.5)
+    rep.manejar_evento({"event": "start-file", "playlist_entry_id": 2})
+    assert rep.posicion() == pytest.approx(32.5)
+    rep.manejar_evento({"event": "start-file", "playlist_entry_id": 3})  # el FIFO se cerró y sigue la que estaba encolada
+    assert rep.pista_actual == s[1][0] and rep.posicion() == pytest.approx(1.0)
+    assert rep._desfases == {}
+
+
+def test_un_corte_que_no_corresponde_se_ignora(mpv, tmp_path):
+    rep, e, s = _esperando(mpv, tmp_path)
+    rep.corte_listo(s[1][0], FIFO, 0.0)                                 # no es el tema de ahora
+    assert mpv.comandos == [] and rep.esperando
+    hay(s[0][0])
+    rep.pieza_lista()                                                   # entró la pieza entera
+    mpv.comandos.clear()
+    rep.corte_listo(s[0][0], FIFO, 31.5)                                # ya no se espera: no hace falta
+    assert mpv.comandos == []
+    rep2 = con_reloj(mpv, [T])
+    rep2.corte_listo(s[0][0], FIFO, 31.5)                               # sin emisora
+    assert mpv.comandos == []
+
+
+def test_un_corte_fallido_vuelve_a_la_estatica(mpv, tmp_path):
+    rep, e, s = _esperando(mpv, tmp_path)
+    caidas = []
+    rep.al_fallar = lambda est: caidas.append(est.nombre)
+    rep.corte_listo(s[0][0], FIFO, 31.5)
+    rep.manejar_evento({"event": "start-file", "playlist_entry_id": 2})
+    mpv.comandos.clear()
+    rep.corte_fallido(s[0][0])
+    assert rep.esperando and rep.pista_actual is None and caidas == []
+    assert mpv.comandos == [_estatica_cargada()]                        # la pieza sigue fuera de la caché
+    assert rep._desfases == {}
+
+
+def test_un_corte_fallido_que_no_suena_no_hace_nada(mpv, tmp_path):
+    rep, e, s = _esperando(mpv, tmp_path)
+    rep.corte_fallido(s[0][0])                                          # nunca hubo corte
+    assert mpv.comandos == []
+    rep.corte_listo(s[0][0], FIFO, 31.5)                                # cargado, pero mpv todavía no empezó
+    mpv.comandos.clear()
+    rep.corte_fallido(s[0][0])
+    assert mpv.comandos == []
+
+
+def test_un_error_de_carga_del_corte_no_borra_nada_y_vuelve_a_esperar(mpv, tmp_path):
+    rep, e, s = _esperando(mpv, tmp_path)
+    caidas = []
+    rep.al_fallar = lambda est: caidas.append(est.nombre)
+    rep.corte_listo(s[0][0], FIFO, 31.5)
+    rep.manejar_evento({"event": "start-file", "playlist_entry_id": 2})
+    _fallo(rep, 2)                                                      # su ruta no existe: no hay qué borrar
+    assert rep.esperando and caidas == []
+
+
+def test_el_fin_del_fifo_sin_nada_encolado_vuelve_a_esperar(mpv, tmp_path):
+    rep, e, s = _esperando(mpv, tmp_path)
+    rep.corte_listo(s[0][0], FIFO, 31.5)
+    rep.manejar_evento({"event": "start-file", "playlist_entry_id": 2})
+    _con_mpv(mpv, idle=True)
+    mpv.comandos.clear()
+    rep.manejar_evento({"event": "idle"})                               # el EOF temprano del FIFO
+    assert rep.esperando and mpv.comandos[-1] == _estatica_cargada()
