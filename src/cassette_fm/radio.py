@@ -224,9 +224,10 @@ class Radio:
         tocar por `fifo`, que arranca en el segundo `inicio` del tema: si la radio esperaba esa pieza con la estática, entra."""
         self._reproductor.corte_listo(pista, fifo, inicio)
 
-    def corte_fallido(self, pista) -> None:
-        """Ese corte se cortó antes de tiempo: la radio vuelve a la estática hasta que haya otra pieza."""
-        self._reproductor.corte_fallido(pista)
+    def corte_fallido(self, pista, fifo) -> None:
+        """El corte que tocaba por `fifo` se cortó antes de tiempo: si es lo que suena, la radio vuelve a la estática hasta
+        que haya otra pieza."""
+        self._reproductor.corte_fallido(pista, fifo)
 
     def poner_fuera_del_aire(self, valor: bool) -> None:
         """La bajada de piezas avisa que la emisora MP3 ajena que suena está fuera del aire (su dueño no está y falta la

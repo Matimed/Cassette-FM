@@ -771,7 +771,7 @@ def test_un_corte_fallido_vuelve_a_la_estatica(mpv, tmp_path):
     rep.corte_listo(s[0][0], FIFO, 31.5)
     rep.manejar_evento({"event": "start-file", "playlist_entry_id": 2})
     mpv.comandos.clear()
-    rep.corte_fallido(s[0][0])
+    rep.corte_fallido(s[0][0], FIFO)
     assert rep.esperando and rep.pista_actual is None and caidas == []
     assert mpv.comandos == [_estatica_cargada()]                        # la pieza sigue fuera de la caché
     assert rep._desfases == {}
@@ -779,11 +779,11 @@ def test_un_corte_fallido_vuelve_a_la_estatica(mpv, tmp_path):
 
 def test_un_corte_fallido_que_no_suena_no_hace_nada(mpv, tmp_path):
     rep, e, s = _esperando(mpv, tmp_path)
-    rep.corte_fallido(s[0][0])                                          # nunca hubo corte
+    rep.corte_fallido(s[0][0], FIFO)                                          # nunca hubo corte
     assert mpv.comandos == []
     rep.corte_listo(s[0][0], FIFO, 31.5)                                # cargado, pero mpv todavía no empezó
     mpv.comandos.clear()
-    rep.corte_fallido(s[0][0])
+    rep.corte_fallido(s[0][0], FIFO)
     assert mpv.comandos == []
 
 
@@ -805,3 +805,33 @@ def test_el_fin_del_fifo_sin_nada_encolado_vuelve_a_esperar(mpv, tmp_path):
     mpv.comandos.clear()
     rep.manejar_evento({"event": "idle"})                               # el EOF temprano del FIFO
     assert rep.esperando and mpv.comandos[-1] == _estatica_cargada()
+
+
+def test_el_aviso_de_un_corte_viejo_no_resintoniza(mpv, tmp_path):
+    rep, e, s = _esperando(mpv, tmp_path)
+    rep.corte_listo(s[0][0], FIFO, 31.5)
+    rep.manejar_evento({"event": "start-file", "playlist_entry_id": 2})
+    mpv.comandos.clear()
+    rep.corte_fallido(s[0][0], Path("/tmp/corte-viejo/pieza.fifo"))     # de otro corte de la misma pieza (ya cortado)
+    assert not rep.esperando and mpv.comandos == [] and rep.pista_actual == s[0][0]
+    rep.corte_fallido(s[0][0], FIFO)                                    # el que suena, sí
+    assert rep.esperando and mpv.comandos == [_estatica_cargada()]
+
+
+def test_un_fallo_de_mpv_al_cargar_el_corte_deja_la_estatica_esperando(mpv, tmp_path):
+    from cassette_fm.mpv import ErrorMpv
+    rep, e, s = _esperando(mpv, tmp_path)
+    original = mpv.comando
+
+    def comando(*args, **kw):
+        if args[0] == "loadfile" and kw.get("url") == str(FIFO):
+            raise ErrorMpv("sin respuesta")
+        return original(*args, **kw)
+    mpv.comando = comando
+    rep.corte_listo(s[0][0], FIFO, 31.5)
+    assert rep.esperando and rep.pista_actual is None and rep._espera is not None and rep._fifos == {}
+    assert mpv.comandos[-1] == _estatica_cargada()                      # la estática vuelve a sonar, con su timer
+    mpv.comando = original
+    hay(s[0][0])
+    rep.pieza_lista()                                                   # y la pieza entera, al llegar, entra como siempre
+    assert not rep.esperando

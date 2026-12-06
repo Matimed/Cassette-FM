@@ -342,7 +342,8 @@ sistema de claves).
     y por adelantado, como siempre. Si el Range no se atiende (no es un 206 del tamaño anunciado), no se encuentra el
     encabezado o la estimación se pasó del segundo de la agenda, se baja entera; si el corte se corta a la mitad la radio
     vuelve a la estática hasta que termine el tema. Para el sitio el arranque son dos GET (el campo `arranque` del pedido: una
-    clase B y un link de la cuota por hora más). Solo abre links `http(s)` y con un abridor que no sigue redirecciones a otros esquemas. Una pieza
+    clase B y un link de la cuota por hora más). Si la pieza actual estaba `pendiente` (el dueño la recodifica y sube en frío) y el sitio la empuja `lista`, ese link no se
+    usa: se la vuelve a pedir enseguida con `arranque` (el sitio cuenta un link de más) y se hace el arranque con el nuevo. Solo abre links `http(s)` y con un abridor que no sigue redirecciones a otros esquemas. Una pieza
     que se baja y falla espera el doble cada vez (30 s a 10 min). La caché se recorta al `cache_piezas_mb` (lo más viejo
     primero, nunca lo que suena ni lo que sigue) y borra lo que lleva más de 7 días. Mientras falta la pieza del tema actual
     (sintonía en frío) suena la estática hasta que llega el corte del arranque (unos segundos) o, si no se pudo arrancar,

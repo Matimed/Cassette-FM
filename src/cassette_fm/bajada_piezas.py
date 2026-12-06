@@ -83,16 +83,27 @@ class _Cancelada(_ErrorBajada):
 
 class _Corte:
     """Lo que comparten el hilo de la bajada y el alimentador de un arranque: el temporal que crece, el encabezado y el
-    punto del temporal desde donde se toca. `nuevos`: llegaron bytes; `terminado`: la bajada del resto está completa;
-    `abortar`: hay que cortar ya (el alimentador cierra el FIFO y borra todo)."""
+    punto del temporal desde donde se toca. Todo vive en `directorio` (privado, del runtime): el temporal, el FIFO y nada
+    en la caché. `nuevos`: llegaron bytes; `terminado`: la bajada del resto está completa; `abortar`: hay que dejar de
+    escribir ya (el alimentador cierra el FIFO y borra todo); `cortado`: se lo cortó antes de tiempo (cambió la emisora,
+    falló la bajada o mpv lo dejó), a diferencia de un alimentador que termina porque ya entregó todo. `suena_hasta`: la hora
+    (monotónica) en que termina el tema que suena por él: mpv lee el FIFO por adelantado, así que el alimentador termina
+    varios segundos antes y el corte sigue sonando."""
 
-    def __init__(self, pista: Pista, tmp: Path, directorio: Path, encabezado: bytes, desde: int, inicio: float):
-        self.pista, self.tmp, self.directorio = pista, tmp, directorio
+    def __init__(self, pista: Pista, directorio: Path, encabezado: bytes, desde: int, inicio: float, suena_hasta: float):
+        self.pista, self.directorio = pista, directorio
+        self.tmp, self.fifo = directorio / "resto.tmp", directorio / "pieza.fifo"
+        self.suena_hasta = suena_hasta
+        self.cortado = threading.Event()
         self.encabezado, self.desde, self.inicio = encabezado, desde, inicio
         self.nuevos = threading.Event()
         self.terminado = threading.Event()
         self.abortar = threading.Event()
         self.hilo: threading.Thread | None = None
+
+    def cortar(self) -> None:
+        self.cortado.set()
+        self.abortar.set()
 
 
 class BajadaPiezas:
@@ -102,13 +113,13 @@ class BajadaPiezas:
 
     El arranque en frío necesita `runtime` (donde se crean los FIFO, en una carpeta privada) y `al_corte(pista, fifo,
     inicio)`: hay un corte de la pieza del tema actual para tocar en `fifo`, que empieza en el segundo `inicio` del tema;
-    `al_corte_fallido(pista)`: ese corte se cortó antes de tiempo. Sin `runtime` o sin `al_corte` no hay arranque."""
+    `al_corte_fallido(pista, fifo)`: ese corte (el de ese `fifo`) se cortó antes de tiempo. Sin `runtime` o sin `al_corte` no hay arranque."""
 
     def __init__(self, consultar: Callable[..., dict], carpeta: Path, tope_bytes: int, al_lista: Callable[[], None],
                  al_fuera_del_aire: Callable[[bool], None], bajar=None,
                  reloj: Callable[[], float] = time.time, monotonico: Callable[[], float] = time.monotonic,
                  runtime: Path | None = None, al_corte: Callable[[Pista, Path, float], None] | None = None,
-                 al_corte_fallido: Callable[[Pista], None] | None = None):
+                 al_corte_fallido: Callable[[Pista, Path], None] | None = None):
         self._consultar = consultar
         self._carpeta = Path(carpeta)
         self._tope = tope_bytes
@@ -165,15 +176,16 @@ class BajadaPiezas:
         with self._lock:
             corte = self._corte
         if corte is not None:
-            corte.abortar.set()
+            corte.cortar()
         return corte
 
     def _cortando(self, id: str) -> bool:
-        """Si el arranque de la pieza `id` sigue sonando: no se la vuelve a pedir ni se la espera."""
+        """Si el arranque de la pieza `id` sigue sonando (hasta donde termina el tema, aunque el alimentador ya haya entregado
+        todo a mpv) y nadie lo cortó: no se la vuelve a pedir ni se la espera."""
         with self._lock:
             corte = self._corte
-        return (corte is not None and corte.pista.id_pieza == id and corte.hilo is not None and corte.hilo.is_alive()
-                and not corte.abortar.is_set())
+        return (corte is not None and corte.pista.id_pieza == id and not corte.cortado.is_set()
+                and self._monotonico() < corte.suena_hasta)
 
     # --- lo que le dicen la radio y el sitio (no esperan nada) ---
 
@@ -268,6 +280,15 @@ class BajadaPiezas:
             self._vista, self._proximo, self._estados, self._entregas = generacion, {}, {}, {}
         necesarias, actual, desde = self._necesarias(estacion, self._reloj() + ajuste)
         por_id = {p.id_pieza: p for p in necesarias}
+        # el dueño subió en frío la pieza que suena y el sitio la empuja `lista`: ese link no se usa (bajaría la pieza entera
+        # y esperaría los minutos de siempre); se la vuelve a pedir ya, con `arranque`, y se la toca mientras se baja. El
+        # sitio cuenta un link de más (el del empuje); las demás piezas empujadas se bajan enteras. Si su corte ya suena, el
+        # empuje sobra
+        propios = [e for e in empujes if actual.id_pieza is not None and e.get("id") == actual.id_pieza
+                   and e.get("estado") == "lista"]
+        repetir = bool(propios) and self._arranca(actual, desde) and not self._cortando(actual.id_pieza)
+        if propios and (repetir or self._cortando(actual.id_pieza)):
+            empujes = [e for e in empujes if not any(e is x for x in propios)]
         self._aplicar(empujes, por_id, estacion.nombre, generacion)
         ahora = self._monotonico()
         for p in necesarias:      # una pieza que sigue en la caché pasado su retroceso sirvió: el próximo fallo vuelve a empezar
@@ -275,7 +296,8 @@ class BajadaPiezas:
                 del self._entregas[p.id_pieza]
         pedir = [p.id_pieza for p in necesarias
                  if not self._en_disco(p) and not self._cortando(p.id_pieza)
-                 and self._proximo.get(p.id_pieza, float("-inf")) <= ahora][:_MAX_PEDIDO]
+                 and (self._proximo.get(p.id_pieza, float("-inf")) <= ahora
+                      or (repetir and p.id_pieza == actual.id_pieza))][:_MAX_PEDIDO]
         if pedir:
             for id in pedir:
                 self._proximo[id] = ahora + _ESPERA_PEDIDO
@@ -454,7 +476,7 @@ class BajadaPiezas:
         siempre. Sin dejar restos ni nombrar el link en el log."""
         if self._problema(url, tamano) is not None:
             return False
-        tmp = pista.ruta.with_name(pista.ruta.name + ".corte.tmp")
+        directorio = None
         corte = None
         try:
             self._vigente(generacion)
@@ -473,6 +495,9 @@ class BajadaPiezas:
             desde = max(fin_cabecera, int(tamano * (objetivo / pista.duracion) - _MARGEN_VBR * tamano))
             if desde >= tamano:
                 raise _ErrorBajada("el rango queda fuera de la pieza")
+            self._runtime.mkdir(parents=True, exist_ok=True)
+            directorio = Path(tempfile.mkdtemp(prefix="corte-", dir=self._runtime))      # privada (700): el temporal y el FIFO
+            tmp = directorio / "resto.tmp"
             with self._pedir_rango(url, desde, None, tamano) as r, open(tmp, "wb", buffering=0) as f:
                 leer = getattr(r, "read1", None) or r.read
                 recibido, esperado, recibidos = 0, tamano - desde, bytearray()
@@ -489,7 +514,7 @@ class BajadaPiezas:
                         if ubicacion is False:
                             raise _ErrorBajada("el arranque estimado no sirve")
                         if ubicacion is not None:
-                            corte = self._iniciar_corte(pista, tmp, cabecera[:fin_cabecera], *ubicacion)
+                            corte = self._iniciar_corte(pista, directorio, cabecera[:fin_cabecera], *ubicacion)
                             recibidos = bytearray()
                     else:
                         if corte.abortar.is_set():
@@ -501,6 +526,7 @@ class BajadaPiezas:
                     raise _ErrorBajada(f"la pieza pesa {recibido} bytes y se esperaban {esperado}")
                 corte.terminado.set()
                 corte.nuevos.set()
+                self._entregas.pop(pista.id_pieza, None)      # se sirvió hasta el final: un resintonizado no espera de más
             return True
         except Exception as e:
             if corte is None:
@@ -508,38 +534,33 @@ class BajadaPiezas:
                     _log.warning("emisora %r: no se pudo arrancar una pieza en frío (%s); se baja entera", emisora,
                                  self._motivo(e))
                 return False
-            corte.abortar.set()
+            corte.cortar()
             if not isinstance(e, _Cancelada):
                 _log.warning("emisora %r: se cortó la bajada de una pieza que ya sonaba (%s)", emisora, self._motivo(e))
-                self._avisar_corte_fallido(corte.pista)
+                self._avisar_corte_fallido(corte.pista, corte.fifo)
             return True
         finally:
-            if corte is None:
-                tmp.unlink(missing_ok=True)      # con el corte en marcha es del alimentador, que lo borra al terminar
+            if corte is None and directorio is not None:
+                shutil.rmtree(directorio, ignore_errors=True)    # con el corte en marcha es del alimentador, que lo borra
 
-    def _iniciar_corte(self, pista: Pista, tmp: Path, encabezado: bytes, desde: int, inicio: float) -> _Corte:
-        """Prepara el FIFO (en una carpeta privada del runtime) y lanza el alimentador que se lo pasa a mpv."""
-        self._runtime.mkdir(parents=True, exist_ok=True)
-        directorio = Path(tempfile.mkdtemp(prefix="corte-", dir=self._runtime))
-        try:
-            os.mkfifo(directorio / "pieza.fifo", 0o600)
-            corte = _Corte(pista, tmp, directorio, encabezado, desde, inicio)
-            corte.hilo = threading.Thread(target=self._alimentar, args=(corte,), daemon=True, name="piezas-corte")
-            with self._lock:
-                anterior, self._corte = self._corte, corte
-            if anterior is not None:
-                anterior.abortar.set()
-            corte.hilo.start()
-        except BaseException:
-            shutil.rmtree(directorio, ignore_errors=True)
-            raise
+    def _iniciar_corte(self, pista: Pista, directorio: Path, encabezado: bytes, desde: int, inicio: float) -> _Corte:
+        """Prepara el FIFO (en la carpeta privada del corte) y lanza el alimentador que se lo pasa a mpv."""
+        corte = _Corte(pista, directorio, encabezado, desde, inicio,
+                       self._monotonico() + max(0.0, pista.duracion - inicio))
+        os.mkfifo(corte.fifo, 0o600)
+        corte.hilo = threading.Thread(target=self._alimentar, args=(corte,), daemon=True, name="piezas-corte")
+        with self._lock:
+            anterior, self._corte = self._corte, corte
+        if anterior is not None:
+            anterior.cortar()
+        corte.hilo.start()
         return corte
 
-    def _avisar_corte_fallido(self, pista: Pista) -> None:
+    def _avisar_corte_fallido(self, pista: Pista, fifo: Path) -> None:
         if self._al_corte_fallido is None:
             return
         try:
-            self._al_corte_fallido(pista)
+            self._al_corte_fallido(pista, fifo)
         except Exception:
             _log.exception("bajada de piezas: error al avisar que se cortó una pieza")
 
@@ -547,15 +568,15 @@ class BajadaPiezas:
         """El hilo `piezas-corte`: avisa que hay un corte, espera a que mpv abra el FIFO y le escribe el encabezado y, desde
         la página elegida, lo que va llegando del temporal. Al terminar (o fallar) cierra el FIFO y borra todo."""
         fd = None
-        fifo = corte.directorio / "pieza.fifo"
+        completo = False
         try:
-            self._al_corte(corte.pista, fifo, corte.inicio)
-            fd = self._abrir_fifo(fifo, corte)
+            self._al_corte(corte.pista, corte.fifo, corte.inicio)
+            fd = self._abrir_fifo(corte.fifo, corte)
             if fd is None:
                 if not corte.abortar.is_set():
                     _log.warning("emisora: mpv no abrió el corte de una pieza a tiempo")
-                    corte.abortar.set()
-                    self._avisar_corte_fallido(corte.pista)
+                    corte.cortar()
+                    self._avisar_corte_fallido(corte.pista, corte.fifo)
                 return
             if not self._escribir(fd, corte.encabezado, corte):
                 return
@@ -568,7 +589,10 @@ class BajadaPiezas:
                         if not self._escribir(fd, datos, corte):
                             return
                         continue
-                    if terminado or corte.abortar.is_set():
+                    if terminado:
+                        completo = True            # le entregó todo a mpv: el corte sigue sonando hasta el final del tema
+                        return
+                    if corte.abortar.is_set():
                         return
                     corte.nuevos.wait(_SONDEO_CORTE)
                     corte.nuevos.clear()
@@ -576,13 +600,16 @@ class BajadaPiezas:
             pass                                   # mpv dejó el FIFO (otra emisora, o se cerró): no es un error
         except Exception as e:
             _log.warning("emisora: falló el corte de una pieza (%s)", self._motivo(e))
-            self._avisar_corte_fallido(corte.pista)
+            corte.cortar()
+            self._avisar_corte_fallido(corte.pista, corte.fifo)
         finally:
-            corte.abortar.set()                    # la bajada del resto no sigue si nadie escucha
+            if completo:
+                corte.abortar.set()
+            else:
+                corte.cortar()                     # la bajada del resto no sigue si nadie escucha
             if fd is not None:
                 os.close(fd)
-            corte.tmp.unlink(missing_ok=True)
-            shutil.rmtree(corte.directorio, ignore_errors=True)
+            shutil.rmtree(corte.directorio, ignore_errors=True)      # el temporal y el FIFO: nada queda del corte
 
     @staticmethod
     def _abrir_fifo(fifo: Path, corte: _Corte) -> int | None:

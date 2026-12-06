@@ -574,7 +574,7 @@ def en_frio(carpeta, estacion, tmp_path, servidor, lector, fallidos=None, ajuste
         lista(s[0], "http://pieza/firmada?X-Amz-Signature=SECRETO", len(servidor.datos)) if i == s[0].id_pieza
         else {"id": i, "estado": "pendiente"} for i in m["ids"]]})
     b, sitio, avisos, _ = armar(carpeta, estacion, sitio, bajar=servidor, runtime=tmp_path / "runtime",
-                                al_corte=lector.al_corte, al_corte_fallido=(fallidos if fallidos is not None else []).append, **kw)
+                                al_corte=lector.al_corte, al_corte_fallido=lambda pista, fifo: (fallidos if fallidos is not None else []).append(pista), **kw)
     if ajuste:
         b.seguir("juan", estacion, ajuste)
     return b, sitio, avisos, s[0]
@@ -617,6 +617,7 @@ def test_lo_que_sale_por_el_fifo_es_el_encabezado_y_las_paginas_desde_la_agenda(
     assert lector.avisos == [(actual, pytest.approx(30.0))]                # el segundo en que empieza el audio que sale
     assert bytes(lector.datos) == datos[:fin] + datos[inicios[30]:]       # la página que termina en el segundo 31
     assert avisos["lista"] == 0                                            # no es una pieza de la caché
+    assert actual.id_pieza not in b._entregas                              # se sirvió entera: sin retroceso para la próxima
     sin_restos(carpeta, tmp_path)
 
 
@@ -633,6 +634,9 @@ def test_el_corte_no_vuelve_a_pedirse_mientras_suena(carpeta, estacion_larga, tm
         time.sleep(0.01)
     assert len(lector.datos) >= 1000                                       # ya suena, con la bajada a medias
     assert b._cortando(actual.id_pieza)
+    assert not list(carpeta.glob("*"))                                     # nada del corte en la caché...
+    (privada,) = (tmp_path / "runtime").glob("corte-*")                    # ...todo en su carpeta privada
+    assert privada.stat().st_mode & 0o777 == 0o700 and sorted(p.name for p in privada.iterdir()) == ["pieza.fifo", "resto.tmp"]
     puerta.set()
     hilo.join(5)
     esperar_corte(b)
@@ -651,7 +655,7 @@ def test_con_la_estimacion_pasada_cae_a_la_bajada_entera(carpeta, estacion_larga
     assert len(servidor.pedidos) == 3 and servidor.pedidos[2] is None      # el encabezado, el resto, y la pieza entera
     assert actual.ruta.read_bytes() == datos and avisos["lista"] == 1
     assert lector.avisos == [] and b._corte is None
-    assert not list(carpeta.glob("*.tmp")) and not (tmp_path / "runtime").exists()
+    assert [p.name for p in carpeta.glob("*")] == [actual.ruta.name] and not list((tmp_path / "runtime").iterdir())
 
 
 def test_con_un_200_en_vez_de_206_cae_a_la_bajada_entera(carpeta, estacion_larga, tmp_path, caplog):
@@ -735,6 +739,7 @@ def test_una_bajada_que_falla_despues_de_empezar_a_sonar_avisa_y_no_deja_restos(
     assert caplog.records and "SECRETO" not in caplog.text and "pieza/firmada" not in caplog.text
     assert fallidos == [actual] and avisos["lista"] == 0
     assert len(lector.datos) < len(datos)
+    assert not b._cortando(actual.id_pieza) and b._entregas[actual.id_pieza] == 1      # el retroceso sigue
     sin_restos(carpeta, tmp_path)
 
 
@@ -807,3 +812,126 @@ def test_iniciar_borra_los_fifo_que_dejo_una_sesion_caida(carpeta, estacion, tmp
         assert not resto.exists() and otro.exists()
     finally:
         b.cerrar()
+
+
+def test_el_corte_sigue_contando_como_sonando_hasta_el_final_del_tema_aunque_el_alimentador_termine(carpeta, estacion_larga,
+                                                                                                    tmp_path):
+    actual = secu(estacion_larga)[0]
+    datos, _, _ = pieza_sintetica(actual.duracion)
+    servidor, lector = Servidor(datos), Lector()
+    b, sitio, _, _ = en_frio(carpeta, estacion_larga, tmp_path, servidor, lector)
+    reloj = b._monotonico
+    b.trabajar()
+    esperar_corte(b)                                                       # el alimentador ya le entregó todo a mpv
+    assert b._cortando(actual.id_pieza)
+    reloj.t += 100                                                         # y mpv lo sigue tocando
+    b.trabajar()
+    assert all(actual.id_pieza not in m[0]["ids"] for m in sitio.mensajes[1:]) and len(servidor.pedidos) == 2
+    reloj.t += actual.duracion - 30 - 100 + 1                              # pasó el final del tema
+    assert not b._cortando(actual.id_pieza)
+
+
+def test_un_corte_cortado_deja_de_contar_como_sonando(carpeta, estacion_larga, tmp_path):
+    actual = secu(estacion_larga)[0]
+    datos, _, _ = pieza_sintetica(actual.duracion)
+    servidor, lector = Servidor(datos), Lector()
+    b, _, _, _ = en_frio(carpeta, estacion_larga, tmp_path, servidor, lector)
+    b.trabajar()
+    esperar_corte(b)
+    assert b._cortando(actual.id_pieza)
+    b.dejar()
+    assert not b._cortando(actual.id_pieza)
+
+
+def test_el_aviso_de_corte_fallido_lleva_el_fifo_del_corte(carpeta, estacion_larga, tmp_path):
+    actual = secu(estacion_larga)[0]
+    datos, _, _ = pieza_sintetica(actual.duracion)
+
+    def romper(n):
+        if n > 100_000:
+            raise OSError("se cortó la red")
+    servidor, lector, avisos_fallo = Servidor(datos, antes=romper), Lector(), []
+    s = secu(estacion_larga)
+    sitio = Sitio(lambda m: {"tipo": "piezas", "piezas": [
+        lista(s[0], "http://pieza/x", len(datos)) if i == s[0].id_pieza else {"id": i, "estado": "pendiente"}
+        for i in m["ids"]]})
+    fifos = []
+
+    def al_corte(pista, fifo, inicio):
+        fifos.append(fifo)
+        lector.al_corte(pista, fifo, inicio)
+    b, _, _, _ = armar(carpeta, estacion_larga, sitio, bajar=servidor, runtime=tmp_path / "runtime", al_corte=al_corte,
+                       al_corte_fallido=lambda pista, fifo: avisos_fallo.append((pista, fifo)))
+    b.trabajar()
+    esperar_corte(b)
+    assert avisos_fallo == [(actual, fifos[0])]
+
+
+def respuestas_por_estado(s, url, tamano, estado):
+    """Un sitio que contesta lo de `estado["actual"]` ("pendiente" o "lista") para la pieza actual y `pendiente` al resto."""
+    return Sitio(lambda m: {"tipo": "piezas", "piezas": [
+        lista(s[0], url, tamano) if i == s[0].id_pieza and estado["actual"] == "lista" else {"id": i, "estado": "pendiente"}
+        for i in m["ids"]]})
+
+
+def test_la_actual_empujada_lista_se_vuelve_a_pedir_con_arranque_y_suena_mientras_se_baja(carpeta, estacion_larga, tmp_path):
+    s = secu(estacion_larga)
+    datos, fin, inicios = pieza_sintetica(s[0].duracion)
+    estado = {"actual": "pendiente"}
+    sitio = respuestas_por_estado(s, "http://pieza/nueva?X-Amz-Signature=SECRETO", len(datos), estado)
+    servidor, lector = Servidor(datos), Lector()
+    b, sitio, avisos, _ = armar(carpeta, estacion_larga, sitio, bajar=servidor, runtime=tmp_path / "runtime",
+                                al_corte=lector.al_corte)
+    b.trabajar()
+    assert "arranque" in sitio.mensajes[0][0] and servidor.pedidos == []            # todo pendiente: nada que bajar
+    estado["actual"] = "lista"                                                       # el dueño la subió
+    b.al_empuje({"tipo": "piezas", "usuario": "juan", "emisora": "Rock",
+                 "piezas": [lista(s[0], "http://pieza/del-empuje", len(datos))]})
+    b.trabajar()                                                                     # enseguida, sin esperar los 30 s
+    esperar_corte(b)
+    assert sitio.mensajes[1][0]["ids"] == [s[0].id_pieza] and sitio.mensajes[1][0]["arranque"] == [s[0].id_pieza]
+    assert len(servidor.pedidos) == 2 and servidor.pedidos[0] == "bytes=0-16383"    # dos rangos con el link nuevo, no el entero
+    assert lector.listo.wait(5) and bytes(lector.datos) == datos[:fin] + datos[inicios[30]:]
+    assert not s[0].ruta.exists() and avisos["lista"] == 0
+    sin_restos(carpeta, tmp_path)
+
+
+def test_una_pieza_que_no_es_la_actual_empujada_lista_se_baja_entera(carpeta, estacion_larga, tmp_path):
+    s = secu(estacion_larga)
+    datos, _, _ = pieza_sintetica(s[1].duracion)
+    servidor, lector = Servidor(datos), Lector()
+    b, sitio, avisos, _ = armar(carpeta, estacion_larga, Sitio(), bajar=servidor, runtime=tmp_path / "runtime",
+                                al_corte=lector.al_corte)
+    b.trabajar()
+    b.al_empuje({"tipo": "piezas", "usuario": "juan", "emisora": "Rock", "piezas": [lista(s[1], "http://pieza/x", len(datos))]})
+    b.trabajar()
+    assert servidor.pedidos == [None] and s[1].ruta.read_bytes() == datos and avisos["lista"] == 1
+    assert lector.avisos == [] and len(sitio.mensajes) == 1
+
+
+def test_la_actual_empujada_con_menos_de_diez_segundos_se_baja_entera(carpeta, estacion_larga, tmp_path):
+    s = secu(estacion_larga)
+    datos, _, _ = pieza_sintetica(s[0].duracion)
+    servidor, lector = Servidor(datos), Lector()
+    b, sitio, avisos, _ = armar(carpeta, estacion_larga, Sitio(), bajar=servidor, runtime=tmp_path / "runtime",
+                                al_corte=lector.al_corte)
+    b.seguir("juan", estacion_larga, s[0].duracion - 30 - 5)                         # quedan 5 s del tema
+    b.trabajar()
+    b.al_empuje({"tipo": "piezas", "usuario": "juan", "emisora": "Rock", "piezas": [lista(s[0], "http://pieza/x", len(datos))]})
+    b.trabajar()
+    assert servidor.pedidos == [None] and s[0].ruta.read_bytes() == datos and lector.avisos == []
+
+
+def test_la_actual_empujada_con_el_corte_sonando_no_se_vuelve_a_pedir(carpeta, estacion_larga, tmp_path):
+    actual = secu(estacion_larga)[0]
+    datos, _, _ = pieza_sintetica(actual.duracion)
+    servidor, lector = Servidor(datos), Lector()
+    b, sitio, _, _ = en_frio(carpeta, estacion_larga, tmp_path, servidor, lector)
+    b.trabajar()
+    esperar_corte(b)
+    n, pedidos = len(sitio.mensajes), len(servidor.pedidos)
+    b.al_empuje({"tipo": "piezas", "usuario": "juan", "emisora": "Rock",
+                 "piezas": [lista(actual, "http://pieza/otra", len(datos))]})
+    b.trabajar()
+    assert all(actual.id_pieza not in m[0]["ids"] for m in sitio.mensajes[n:]) and len(servidor.pedidos) == pedidos
+    assert not actual.ruta.exists()

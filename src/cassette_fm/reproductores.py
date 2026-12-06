@@ -116,11 +116,11 @@ class Reproductores:
             if self._activo is self._local:
                 self._local.corte_listo(pista, fifo, inicio)
 
-    def corte_fallido(self, pista) -> None:
-        """Ese corte se cortó antes de tiempo (solo le importa al mpv)."""
+    def corte_fallido(self, pista, fifo: Path) -> None:
+        """El corte que tocaba por `fifo` se cortó antes de tiempo (solo le importa al mpv)."""
         with self._lock:
             if self._activo is self._local:
-                self._local.corte_fallido(pista)
+                self._local.corte_fallido(pista, fifo)
 
     def marcar_compartida(self, estacion: Estacion | None) -> None:
         """La emisora de Spotify que suena pasó a ser publicada (o dejó de serlo) sin cortar el tema."""

@@ -42,6 +42,7 @@ class Reproductor:
         # los cortes de piezas en frío (ver `corte_listo`): id de la entrada -> segundo del tema en que arranca su audio
         # (mpv cuenta desde 0 lo que le llega por el FIFO); `_sonando` es la entrada que empezó a sonar
         self._desfases: dict[int, float] = {}
+        self._fifos: dict[int, Path] = {}         # id de la entrada de un corte -> su FIFO (para saber de cuál avisan)
         self._sonando: int | None = None
         self._avisada = True
         self._estacion: Estacion | None = None
@@ -105,8 +106,20 @@ class Reproductor:
             if not self._es_pieza() or not self.esperando or not self._mpv.vivo():
                 return
             secuencia_ = secuencia(self._estacion, self._reloj() + self._ajuste)
-            actual, _ = next(secuencia_)
+            actual, desde = next(secuencia_)
             if actual.clave != pista.clave:
+                return
+            try:
+                resp = self._mpv.comando("loadfile", url=str(fifo), flags="replace")
+            except ErrorMpv:
+                # sigue esperando: se vuelve a poner la estática (mpv pudo haberla soltado) con su timer, y el alimentador se
+                # cierra solo al no abrirse el FIFO
+                _log.warning("no se pudo cargar el corte de una pieza en mpv")
+                self._cancelar_espera()
+                try:
+                    self._esperar(actual, desde)
+                except ErrorMpv:
+                    pass
                 return
             self._cancelar_espera()
             self._fallos = 0
@@ -117,26 +130,28 @@ class Reproductor:
             self._pendiente = None
             self.pista_actual = None
             self.esperando = False
-            resp = self._mpv.comando("loadfile", url=str(fifo), flags="replace")
             self._primero = resp["playlist_entry_id"]
             self._registrar(self._primero, actual)
             self._desfases[self._primero] = inicio
+            self._fifos[self._primero] = Path(fifo)
             for _ in range(self._cola):
                 if not self._encolar():
                     break
 
-    def corte_fallido(self, pista: Pista) -> None:
-        """El corte de `pista` se cortó antes de tiempo (la bajada falló o mpv no llegó a abrir el FIFO). Si es lo que suena,
-        se vuelve a sintonizar: con la pieza fuera de la caché, la estática hasta que termine el tema."""
+    def corte_fallido(self, pista: Pista, fifo: Path) -> None:
+        """El corte de `pista` que tocaba por `fifo` se cortó antes de tiempo (la bajada falló o mpv no llegó a abrir el
+        FIFO). Si es justo lo que suena, se vuelve a sintonizar: con la pieza fuera de la caché, la estática hasta que
+        termine el tema. El aviso de un corte viejo (o que nunca llegó a tocarse) no resintoniza."""
         with self._lock:
             if (not self._es_pieza() or self.pista_actual is None or self.pista_actual.clave != pista.clave
-                    or self._sonando not in self._desfases):
+                    or self._fifos.get(self._sonando) != Path(fifo)):
                 return
             self._sintonizar(self._estacion)
 
     def _olvidar_entradas(self) -> None:
         self._pistas = {}
         self._desfases = {}
+        self._fifos = {}
         self._sonando = None
 
     def _es_pieza(self) -> bool:
@@ -308,6 +323,7 @@ class Reproductor:
                     viejo = self._ids.popleft()
                     self._pistas.pop(viejo, None)
                     self._desfases.pop(viejo, None)
+                    self._fifos.pop(viejo, None)
                     self._encolar()
             elif tipo == "file-loaded":
                 self._fallos = 0

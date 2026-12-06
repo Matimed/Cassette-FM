@@ -26,7 +26,7 @@ class Falso:
     def reacomodar(self, e, **extra): self._r("reacomodar", e.nombre); self.extra = extra
     def pieza_lista(self): self._r("pieza_lista")
     def corte_listo(self, pista, fifo, inicio): self._r("corte_listo", pista, fifo, inicio)
-    def corte_fallido(self, pista): self._r("corte_fallido", pista)
+    def corte_fallido(self, pista, fifo): self._r("corte_fallido", pista, fifo)
     def marcar_compartida(self, e): self._r("marcar_compartida", e.nombre if e else None)
 
 
@@ -235,10 +235,10 @@ def test_los_cortes_de_piezas_en_frio_llegan_al_mpv_y_solo_si_es_el_activo():
     r.sintonizar(est("Ajena", "pieza"), compartida=True)
     reg.clear()
     r.corte_listo("pista", Path("/f"), 4.5)
-    r.corte_fallido("pista")
-    assert reg == [("mpv", "corte_listo", "pista", Path("/f"), 4.5), ("mpv", "corte_fallido", "pista")]
+    r.corte_fallido("pista", Path("/f"))
+    assert reg == [("mpv", "corte_listo", "pista", Path("/f"), 4.5), ("mpv", "corte_fallido", "pista", Path("/f"))]
     r.sintonizar(est("Sing", "spotify"))
     reg.clear()
     r.corte_listo("pista", Path("/f"), 4.5)                 # ya no es el activo
-    r.corte_fallido("pista")
+    r.corte_fallido("pista", Path("/f"))
     assert reg == []
