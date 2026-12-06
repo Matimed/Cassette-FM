@@ -1,11 +1,11 @@
 ---
 # CASSETTE-FM-lxhm
 title: Evaluar reproducir la pieza MP3 mientras se baja, para no esperar la primera vez
-status: in-progress
+status: completed
 type: task
 priority: normal
 created_at: 2026-12-06T15:55:51Z
-updated_at: 2026-12-06T21:39:13Z
+updated_at: 2026-12-06T21:54:18Z
 parent: CASSETTE-FM-k960
 ---
 
@@ -87,3 +87,7 @@ Los experimentos (`experimento_pipe.py`, `fifo.py`) quedaron en el scratchpad de
 - El margen hacia atrás baja a ~4 s de audio. Si la estimación cae hasta 15 s después de la agenda, el corte espera con la estática a que la agenda llegue a su primera página, en vez de bajar la pieza entera.
 
 **Prueba real, tres corridas en la notebook:** 5,1 s, 6,4 s y 4,9 s. El corte queda listo a los 2,5–4,2 s. Ahora lo más lento es mpv, que tarda 1,2–2,6 s desde el `loadfile` del FIFO hasta sonar.
+
+
+
+**Cierre (06/12/2026):** imagen `:dev` desplegada en Render. Un arranque en frío con 3 piezas pedidas suma 4 clase B en el sitio (3 links más el arranque).
