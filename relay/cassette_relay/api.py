@@ -17,6 +17,7 @@ from aiohttp import web
 from .almacen import Cuenta, Pc
 from .cadenas import Cadenas
 from .config import CALIDADES, Ajustes
+from . import emisoras_nuevas
 from .cuentas import DURACION_SESION, Cuentas, ErrorCuenta
 from .piezas import Piezas
 from .presencia import directorio, escuchando
@@ -32,6 +33,7 @@ _MAX_CUERPO = 4 * 1024          # los pedidos JSON son chicos
 _SNDBUF_OYENTE = 16 * 1024     # chico: que el atraso de un oyente lento se vea en su cola y no en el kernel
 _BLOQUEADO = "demasiados intentos: probá de nuevo en un minuto"
 _FUERA_DE_LINEA = "la radio está fuera de línea"
+_SIN_PUBLICADORA = "tu PC que publica no está en línea"
 
 
 def _error(status: int, texto: str) -> web.Response:
@@ -140,6 +142,7 @@ class Api:
         self._receptores = receptores
         self._trafico = trafico
         self._piezas = piezas
+        self._creadas = emisoras_nuevas.TopePorHora()      # emisoras nuevas por hora y por cuenta
 
     def rutas(self, app: web.Application) -> None:
         app.middlewares.append(self._middleware)
@@ -151,6 +154,8 @@ class Api:
         r.add_post("/api/salir", self.salir)
         r.add_get("/api/estado", self.estado)
         r.add_post("/api/sintonizar", self.sintonizar)
+        r.add_get("/api/origenes", self.origenes)
+        r.add_post("/api/emisoras", self.crear_emisora)
         r.add_get("/api/cadenas", self.cadenas)
         r.add_get("/api/presencia", self.presencia)
         r.add_post("/api/siguiente", self.siguiente)
@@ -405,12 +410,23 @@ class Api:
                                "visto_hace": r.visto_hace() if r is not None else None})
         return web.json_response({
             "usuario": cuenta.usuario, "nombre": cuenta.nombre,
+            "aviso_publicadora": self._aviso_de_la_publicadora(cuenta.id, receptor),
             "receptor": None if receptor is None else {
                 "pc": receptor.pc.id, "nombre": receptor.pc.nombre, "en_linea": receptor.en_linea,
                 "visto_hace": receptor.visto_hace(),
                 "radio": self._radio(receptor)},
             "receptores": receptores, "calidades": list(CALIDADES), "trafico": self._trafico.estado(),
             "piezas": None if self._piezas is None else self._piezas.estado()})
+
+    def _aviso_de_la_publicadora(self, cuenta_id: int, mostrado: Receptor | None) -> dict | None:
+        """El aviso vigente de la PC que publica cuando la web muestra a otra PC: así el resultado de una emisora creada
+        desde la web le llega a quien la pidió aunque esté viendo a la notebook. Con la que publica a la vista, el aviso ya
+        va en su `radio`."""
+        publicadora = self._receptores.publicadora(cuenta_id)
+        if publicadora is None or publicadora is mostrado:
+            return None
+        aviso = publicadora.aviso_vigente()
+        return None if aviso is None else {"pc": publicadora.pc.id, "aviso": aviso}
 
     async def _orden(self, request: web.Request, tipo: str, **campos) -> web.Response:
         receptor = self._receptor(request)
@@ -439,6 +455,37 @@ class Api:
             if estacion not in self._cadenas.nombres_de(dueno.id):
                 return _error(404, "esa emisora no existe")
         return await self._orden(request, "sintonizar", usuario=usuario, estacion=estacion)
+
+    # --- crear emisoras ---
+
+    async def origenes(self, request: web.Request) -> web.Response:
+        """Qué carpetas y voces ofrece la PC que publica de la cuenta (lo último que dijo, sin rutas)."""
+        publicadora = self._receptores.publicadora(request[CUENTA].id)
+        if publicadora is None:
+            return _error(503, _SIN_PUBLICADORA)
+        return web.json_response(publicadora.origenes or {"carpetas": [], "voces": []},
+                                 headers={"Cache-Control": "no-store"})
+
+    async def crear_emisora(self, request: web.Request) -> web.Response:
+        """Le manda `crear_emisora` a la PC que publica de la cuenta (no al receptor elegido). El cuerpo se valida acá
+        (forma y largo, como la PC) y lo que se manda es lo validado, nunca el texto recibido: el link de la playlist
+        sale como id de 22 caracteres. 10 por hora y por cuenta."""
+        cuerpo, error = await _json(request)
+        if error is not None:
+            return error
+        campos, motivo = emisoras_nuevas.pedido_de_creacion(cuerpo)
+        if campos is None:
+            return _error(400, motivo)
+        cuenta = request[CUENTA]
+        publicadora = self._receptores.publicadora(cuenta.id)
+        if publicadora is None:
+            return _error(503, _SIN_PUBLICADORA)
+        if not self._creadas.disponible(cuenta.id):
+            return _error(429, emisoras_nuevas.TOPE)
+        self._creadas.contar(cuenta.id)
+        _log.info("%s pidió crear la emisora «%s» desde la web", cuenta.usuario, campos["nombre"])
+        status, respuesta = await publicadora.orden("crear_emisora", **campos)
+        return web.json_response(respuesta, status=status)
 
     # --- cadenas y presencia ---
 

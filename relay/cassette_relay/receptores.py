@@ -2,7 +2,18 @@
 oyentes) y la subida de logos (protocolo versión 3, docs/superpowers/specs/2026-11-19-puente-nube-design.md).
 
 Cada PC entra con su propio token. Lo que sabe el sitio de la cadena y los logos lo guarda `cadenas` (otro módulo, que
-se le inyecta): acá solo se atiende el protocolo."""
+se le inyecta): acá solo se atiende el protocolo.
+
+Crear emisoras desde la web (dos mensajes nuevos; un sitio o una PC viejos los ignoran, sigue siendo el protocolo 3):
+
+- `origenes {carpetas: [{id, nombre}], voces: [{alias, idioma}]}`, de la PC **que publica**: qué carpetas de su música y
+  qué voces se pueden usar. Nunca rutas (el id es un hash que solo la PC sabe volver a buscar). Se guarda en memoria, por
+  receptor; si no cumple la forma (topes de 300 y 100, ids de 16 hex, nombres de hasta 200) se descarta entero, y se olvida
+  cuando la PC se desconecta. Lo sirve `GET /api/origenes` (ver `emisoras_nuevas.py`).
+- `crear_emisora {id, nombre, spotify: <id>}` o `{id, nombre, carpeta: <id>, voz?, idioma?}`, del sitio a la PC que publica
+  de la cuenta (nunca al receptor elegido): sale de `POST /api/emisoras`, ya validado y con el tope de 10 por hora. La PC
+  vuelve a validar todo y contesta enseguida `resultado {ok}` («aceptada», se crea en segundo plano) o `{ok: false, error}`
+  con un texto fijo; el resultado final llega por el `aviso` de su estado."""
 import asyncio
 import collections
 import contextvars
@@ -20,6 +31,7 @@ from aiohttp import WSMsgType, web
 from .almacen import Pc
 from .config import CALIDADES, PROTOCOLO, Ajustes
 from .cuentas import Cuentas
+from .emisoras_nuevas import origenes_validos
 from .oyentes import Oyentes
 from .piezas import Piezas
 from .presencia import directorio, escuchando, sintonia_de, sintonia_valida, version
@@ -204,6 +216,8 @@ class Receptor:
         # las piezas que pidió con `pedir_piezas` y todavía no están: `{"usuario", "emisora", "ids", "arranque"}` (a lo
         # sumo 5; `arranque`: las que se pidieron para tocarlas en frío)
         self.pendientes: dict | None = None
+        # lo que esta PC dijo que se puede crear desde la web (`origenes`, ya validado); solo mientras está conectada
+        self.origenes: dict | None = None
         self._aviso_desde: float | None = None       # cuándo (con `reloj`) empezó el aviso del último estado
         self.conectado_desde = 0.0                   # cuándo abrió el control vigente (con `reloj`)
         self.desconectado_desde: float | None = None  # cuándo se cortó su último control (con `reloj`)
@@ -363,6 +377,7 @@ class Receptor:
                 self._control = None
                 self.desconectado_desde = self._reloj()
                 self.pendientes = None
+                self.origenes = None
                 self._fallar_ordenes()
                 self._grupo.pc_desconectada(self)
                 self._grupo.marcar_cambio()
@@ -397,6 +412,8 @@ class Receptor:
             await self._publicacion(conexion, tipo, mensaje)
         elif tipo in _RESPUESTA_PIEZAS:
             self._mensaje_de_piezas(conexion, tipo, mensaje)
+        elif tipo == "origenes":
+            self._origenes_nuevos(mensaje)
         elif tipo == "latido":
             pass
         else:
@@ -432,6 +449,18 @@ class Receptor:
             _log.warning("PC %d: %s inválida (o de algo que ya no está); se ignora", self.pc.id, tipo)
         elif tipo == "cadena":
             self._ultima_cadena = self._reloj()
+
+    def _origenes_nuevos(self, mensaje: dict) -> None:
+        """`origenes` de la PC. Solo vale el de una PC que publica; si no cumple la forma se descarta entero (y queda lo
+        anterior), con un aviso al log por minuto."""
+        if not self.pc.publica:
+            self._avisar_poco("origenes", "manda origenes pero no publica; se ignora")
+            return
+        validos = origenes_validos(mensaje)
+        if validos is None:
+            self._avisar_poco("origenes_mal", "origenes con una forma que no vale; se descarta")
+            return
+        self.origenes = validos
 
     async def _hola(self, conexion: _Control, mensaje: dict) -> None:
         if mensaje.get("protocolo") != PROTOCOLO:
@@ -786,9 +815,13 @@ class Receptores:
                 nombres.add(sintonia[1])
         return sorted(nombres)
 
+    def publicadora(self, cuenta_id: int) -> Receptor | None:
+        """La PC que publica de la cuenta, si tiene el control en línea (la que sube las piezas y crea emisoras)."""
+        return next((r for r in self.de_cuenta(cuenta_id) if r.en_linea and r.pc.publica), None)
+
     def publicadora_en_linea(self, cuenta_id: int) -> bool:
         """Si la PC que publica de la cuenta tiene el control en línea (la que sube las piezas)."""
-        return any(r.en_linea and r.pc.publica for r in self.de_cuenta(cuenta_id))
+        return self.publicadora(cuenta_id) is not None
 
     def correr(self, corrutina) -> None:
         """Corre la corrutina en segundo plano (así un almacenamiento lento no frena el resto del control de la PC)."""
