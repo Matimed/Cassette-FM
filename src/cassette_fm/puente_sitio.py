@@ -11,7 +11,11 @@ dos avisos del sitio: `oyentes_mp3` (a quién se le tiene que subir) y `piezas` 
 
 `pedir_piezas {usuario, emisora, ids}` lleva además, cuando el oyente va a tocar en frío la pieza del tema actual mientras se
 baja (ver bajada_piezas.py), `arranque: [id]` (un id de `ids`): son dos GET con `Range` del mismo link y el sitio cuenta una
-clase B y un link de la cuota por hora de más. Es un campo opcional que un sitio viejo ignora: no cambia el protocolo."""
+clase B y un link de la cuota por hora de más. Es un campo opcional que un sitio viejo ignora: no cambia el protocolo.
+
+Crear emisoras desde la web (todo lo que manda el sitio es dato no confiable: ver origenes_web.py). La PC que publica manda
+`origenes {carpetas: [{id, nombre}], voces: [{alias, idioma}]}` al conectarse y cuando cambian sus emisoras (nunca rutas: el
+id es el `sha256` de la ruta resuelta). Es un mensaje nuevo que un sitio viejo ignora: sigue siendo el protocolo 3."""
 import json
 import logging
 import math
@@ -60,6 +64,7 @@ _BUFFER_ENVIO_BYTES = 8192     # como en la LAN: que el atraso no se esconda en 
 _EMPUJES = ("directorio", "presencia", "agenda_ajena", "emisora_quitada")
 # las respuestas a una `consulta` (llevan el `id` del mensaje que contestan); `emisora` y `piezas` sin `id` son empujes
 _RESPUESTAS = ("emisora", "piezas_estado", "reserva", "pieza_verificada", "piezas")
+_REFRESCO_ORIGENES = 300.0     # s: cada cuánto se revisan las carpetas aunque las emisoras no hayan cambiado
 
 
 def mensaje_estado(estado: dict, seq: int, propio: str | None = None, desfase: float | None = None) -> dict:
@@ -149,7 +154,7 @@ class PuenteSitio:
                  espera: Espera | None = None, timeout_envio_audio: float = 10.0, latido_segundos: float = 120.0,
                  intervalo_publicacion: float = 5.0, espera_bienvenida: float = 10.0, usuario: str | None = None,
                  entre_cadenas: float = 11.0, hora: Callable[[], float] = time.time,
-                 secreto: bytes | None = None):
+                 secreto: bytes | None = None, origenes: Callable[[], dict] | None = None):
         self._radio = radio
         self._secreto = secreto                    # el de los ids de los temas (piezas.py); None: sin emisoras MP3
         self.hay_piezas = False                    # el sitio tiene almacenamiento de piezas (de la bienvenida)
@@ -206,6 +211,12 @@ class PuenteSitio:
         # las piezas pedidas que el sitio dice que ya están listas; los dos corren en el hilo de las órdenes
         self.al_oyentes_mp3: Callable[[frozenset[str]], None] | None = None
         self.al_piezas: Callable[[dict], None] | None = None
+        # crear emisoras desde la web (los conecta el servicio): `origenes()` arma el mensaje de qué se puede crear y
+        # `creador` (`CreadorWeb`) atiende las órdenes `crear_emisora`
+        self.origenes = origenes
+        self._origenes_firma: tuple | None = None     # las emisoras con las que se armó lo último (solo el hilo del control)
+        self._origenes_hora = 0.0
+        self._origenes_enviado: str | None = None
         self._ws_sesion = None                   # el control, ya con la bienvenida (antes no se le pide nada al sitio)
         # consultas en curso por id: (se espera, dónde queda la respuesta, el tipo de respuesta) (bajo `_lock`)
         self._esperas: dict[str, tuple[threading.Event, list, str]] = {}
@@ -358,7 +369,9 @@ class PuenteSitio:
                 self._ordenes.put((ws, {"tipo": "resincronizar"}))
             self._cambio.clear()
             self._revisar.clear()
+            self._origenes_firma = self._origenes_enviado = None      # al conectar se vuelve a mandar
             self._publicar(ws)                   # antes del estado: el sitio pide los logos de lo que ya tiene
+            self._publicar_origenes(ws)
             seq += 1
             self._mandar(ws, self._estado(seq))
             ultimo = revisado = self._reloj()
@@ -384,6 +397,7 @@ class PuenteSitio:
                     if self._publicar(ws):
                         self._cambio.set()
                         ultimo = float("-inf")   # el estado sale ya: con la cadena nueva, el sitio pide sus logos
+                    self._publicar_origenes(ws)
                     # un oyente de la LAN que entra o sale no avisa como cambio de la radio, y el sitio elige por los
                     # oyentes a qué receptor hablarle
                     if (ahora_oyentes := self._radio.oyentes()) != oyentes:
@@ -486,6 +500,28 @@ class PuenteSitio:
                 self._mandar(ws, {"tipo": "agenda", "emisora": nombre, **agenda})
                 self._sitio_agendas[nombre] = agenda["version"]
         return nueva
+
+    def _publicar_origenes(self, ws) -> None:
+        """Manda `origenes` (qué carpetas y voces se pueden usar para crear una emisora desde la web) si cambió. Solo la PC
+        que publica. Se vuelve a armar cuando cambian las emisoras (después de un rescan) y cada `_REFRESCO_ORIGENES` s; no
+        en cada revisión, porque mira el disco."""
+        with self._lock:
+            publica = self._publica
+        if not publica or self.origenes is None:
+            return
+        ahora = self._reloj()
+        firma = tuple((e.nombre, len(e.pistas)) for e in self._radio.estaciones())
+        if firma == self._origenes_firma and ahora - self._origenes_hora < _REFRESCO_ORIGENES:
+            return
+        self._origenes_firma, self._origenes_hora = firma, ahora
+        try:
+            texto = json.dumps({"tipo": "origenes", **self.origenes()}, ensure_ascii=False)
+        except Exception:
+            _log.exception("puente al sitio: no se pudo armar qué emisoras se pueden crear desde la web")
+            return
+        if texto != self._origenes_enviado:
+            self._mandar_texto(ws, texto)
+            self._origenes_enviado = texto
 
     def _fijar_publicados(self, nombres: frozenset[str]) -> None:
         """Lo que esta PC tiene publicado cambió: la radio revisa si la emisora que suena pasa a ser compartida (o deja de

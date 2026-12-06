@@ -13,7 +13,7 @@ from cassette_fm.cliente_dj import ClienteDJ
 from cassette_fm.config import Config, ConfigDJ, Rutas, cargar_estado, guardar_estado
 from cassette_fm.emisoras import Catalogo
 from cassette_fm.intervenciones import RegistroIntervenciones
-from cassette_fm import cuenta, lan_acceso, piezas, recuperacion
+from cassette_fm import cuenta, lan_acceso, origenes_web, piezas, recuperacion
 from cassette_fm.lan_server import crear_servidor_lan
 from cassette_fm.lan_stream import FUENTE_ESTATICA, FUENTE_MONITOR, Difusor, Difusores
 from cassette_fm.locutor import Locutor
@@ -176,6 +176,7 @@ def iniciar_sitio(config: Config, rutas: Rutas, radio, router, difusores, dj_de:
                     bajar_icono=lambda usuario, nombre, version: puente.bajar_icono(usuario, nombre, version),
                     carpeta_piezas=carpeta_piezas, bajada=bajada)
     puente.al_mensaje = ajenas.al_mensaje
+    puente.origenes = lambda: origenes_web.mensaje_origenes(config, rutas)      # qué carpetas y voces ofrece a la web
     puente.al_piezas = bajada.al_empuje
     bajada.iniciar()
     puente.ajenas = ajenas

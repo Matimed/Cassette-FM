@@ -1674,3 +1674,84 @@ def test_mensaje_estado_manda_el_titulo_publico_y_no_el_nombre_del_archivo():
     m = mensaje_estado(estado, 1)
     assert m["pista"] == "Sin título" and "pista_publica" not in m
     assert "grabación 03" not in json.dumps(m, ensure_ascii=False)
+
+
+# --- origenes: qué se puede crear desde la web ---
+
+ORIGENES = {"carpetas": [{"id": "0123456789abcdef", "nombre": "Rock"}], "voces": [{"alias": "dora", "idioma": "es"}]}
+
+
+def test_la_pc_que_publica_manda_origenes_al_conectar(relay, armar):
+    relay.bienvenida["publica"] = True
+    armar(publica=True, origenes=lambda: ORIGENES)
+    c = relay.control()
+    assert relay.recibir_tipo(c, "origenes") == {"tipo": "origenes", **ORIGENES}
+
+
+def test_una_pc_que_no_publica_no_manda_origenes(relay, armar):
+    armar(publica=False, origenes=lambda: ORIGENES)
+    c = relay.control()
+    relay.recibir_tipo(c, "estado")
+    with pytest.raises(AssertionError):
+        relay.recibir_tipo(c, "origenes", timeout=0.4)
+
+
+def test_la_bienvenida_manda_sobre_si_publica(relay, armar):
+    """La PC creía publicar pero el sitio dice que no: no manda `origenes`."""
+    relay.bienvenida["publica"] = False
+    armar(publica=True, origenes=lambda: ORIGENES)
+    c = relay.control()
+    relay.recibir_tipo(c, "estado")
+    with pytest.raises(AssertionError):
+        relay.recibir_tipo(c, "origenes", timeout=0.4)
+
+
+def test_origenes_se_vuelve_a_mandar_si_cambian_las_emisoras_y_no_si_no(relay, armar):
+    relay.bienvenida["publica"] = True
+    actual = {"v": ORIGENES}
+    llamadas = []
+
+    def origenes():
+        llamadas.append(1)
+        return actual["v"]
+    radio = RadioFalsa()
+    armar(radio, publica=True, origenes=origenes, intervalo_publicacion=0.1, intervalo_estado=0.05)
+    c = relay.control()
+    relay.recibir_tipo(c, "origenes")
+    time.sleep(0.5)                                       # sin cambios en las emisoras: no se vuelve a armar
+    assert len(llamadas) == 1
+    actual["v"] = {"carpetas": [], "voces": []}
+    radio._estaciones.append("Nueva")                     # un rescan que trajo una emisora
+    radio.cambiar()
+    assert relay.recibir_tipo(c, "origenes", timeout=2.0) == {"tipo": "origenes", "carpetas": [], "voces": []}
+
+
+def test_origenes_igual_no_se_repite_aunque_se_rearme(relay, armar):
+    relay.bienvenida["publica"] = True
+    radio = RadioFalsa()
+    armar(radio, publica=True, origenes=lambda: ORIGENES, intervalo_publicacion=0.1, intervalo_estado=0.05)
+    c = relay.control()
+    relay.recibir_tipo(c, "origenes")
+    radio._estaciones.append("Nueva")
+    radio.cambiar()
+    with pytest.raises(AssertionError):
+        relay.recibir_tipo(c, "origenes", timeout=0.6)
+
+
+def test_origenes_que_falla_no_rompe_el_control(relay, armar):
+    relay.bienvenida["publica"] = True
+
+    def roto():
+        raise RuntimeError("disco roto")
+    armar(publica=True, origenes=roto)
+    c = relay.control()
+    assert relay.recibir_tipo(c, "estado")["tipo"] == "estado"
+
+
+def test_al_reconectar_se_vuelve_a_mandar_origenes(relay, armar):
+    relay.bienvenida["publica"] = True
+    p = armar(publica=True, origenes=lambda: ORIGENES)
+    relay.recibir_tipo(relay.control(0), "origenes")
+    p.reconectar()
+    assert esperar(lambda: len([c for c in relay.conexiones if c.ruta == "/casa/control"]) >= 2)
+    assert relay.recibir_tipo(relay.control(-1), "origenes")["carpetas"] == ORIGENES["carpetas"]
