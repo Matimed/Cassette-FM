@@ -4,6 +4,7 @@ import hashlib
 import json
 from typing import TYPE_CHECKING
 
+from .almacen import tipo_del_catalogo
 from .cadenas import Cadenas
 from .cuentas import Cuentas
 
@@ -22,7 +23,8 @@ def version(contenido) -> str:
 def directorio(cuentas: Cuentas, cadenas: Cadenas) -> list[dict]:
     """Todas las cuentas por usuario, cada una con las emisoras de su cadena (y la versión de su logo, si lo hay)."""
     return [{"usuario": c.usuario, "nombre": c.nombre,
-             "emisoras": [{"nombre": e.nombre, "icono": e.icono[0] if e.icono else None}
+             "emisoras": [{"nombre": e.nombre, "icono": e.icono[0] if e.icono else None,
+                           "tipo": tipo_del_catalogo(e.catalogo)}
                           for e in cadenas.emisoras_de(c.id)]}
             for c in sorted(cuentas.todas(), key=lambda c: c.usuario)]
 

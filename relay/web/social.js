@@ -35,12 +35,23 @@ export function emisorasDelDial(estado, cadenas, propio) {
   const usuario = (radio && radio.usuario) || propio;
   if (usuario !== propio) {
     const c = cadenaDe(cadenas, usuario);
-    return { usuario, emisoras: c ? c.emisoras.map((e) => ({ nombre: e.nombre, icono: e.icono || null })) : [] };
+    return { usuario, emisoras: c ? c.emisoras.map((e) => ({ nombre: e.nombre, icono: e.icono || null, tipo: e.tipo || "mp3" })) : [] };
   }
   const mia = cadenaDe(cadenas, propio);
-  const iconos = new Map((mia ? mia.emisoras : []).map((e) => [e.nombre, e.icono || null]));
-  return { usuario, emisoras: ((radio && radio.estaciones) || []).map((n) => ({ nombre: n, icono: iconos.get(n) || null })) };
+  const deMia = new Map((mia ? mia.emisoras : []).map((e) => [e.nombre, e]));
+  return { usuario, emisoras: ((radio && radio.estaciones) || []).map((n) => {
+    const e = deMia.get(n);
+    return { nombre: n, icono: (e && e.icono) || null, tipo: (e && e.tipo) || "mp3" };
+  }) };
 }
+
+export const SOLO_PREMIUM = "Solo disponible con una cuenta de Spotify Premium";     // el mismo texto que la PC, el applet y los diales
+
+/** Si la PC elegida puede sintonizar la emisora. Una emisora que trae `disponible` (la PC) manda; el sitio no sabe qué PC
+ * escucha: ahí se calcula con el `spotify` del receptor (`radio`). Lo que falta cuenta como disponible (PC o sitio viejos). */
+export const disponible = (emisora, radio) =>
+  emisora.disponible !== undefined ? emisora.disponible !== false
+    : !(emisora.tipo === "spotify" && !!radio && radio.spotify === false);
 
 /** La emisora es la que suena si coincide la cadena y el nombre (el "Rock" tuyo y el de Juan son distintos). */
 export const esLaQueSuena = (radio, usuario, emisora, propio) =>

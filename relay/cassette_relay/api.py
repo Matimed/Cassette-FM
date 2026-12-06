@@ -505,7 +505,7 @@ class Api:
                 if e["icono"] is not None:
                     icono = (f"/api/icono/{urllib.parse.quote(c['usuario'], safe='')}/"
                              f"{urllib.parse.quote(e['nombre'], safe='')}?v={urllib.parse.quote(e['icono'], safe='')}")
-                emisoras.append({"nombre": e["nombre"], "icono": icono,
+                emisoras.append({"nombre": e["nombre"], "icono": icono, "tipo": e["tipo"],
                                  "oyentes": oyentes.get((c["usuario"], e["nombre"]), [])})
             cadenas.append({"usuario": c["usuario"], "nombre": c["nombre"], "emisoras": emisoras})
         return self._con_etag(request, {"cadenas": cadenas})

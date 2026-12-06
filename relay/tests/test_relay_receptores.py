@@ -1029,7 +1029,7 @@ def test_directorio_y_presencia_tras_la_bienvenida():
         esperado = directorio(m.cuentas, m.cadenas)
         assert dir_["cadenas"] == esperado and dir_["version"] == version(esperado)
         assert [c["usuario"] for c in dir_["cadenas"]] == ["ana", "beto"]
-        assert dir_["cadenas"][0]["emisoras"] == [{"nombre": "Rock", "icono": None}]
+        assert dir_["cadenas"][0]["emisoras"] == [{"nombre": "Rock", "icono": None, "tipo": "spotify"}]
         pres = await recibir(ws, "presencia")
         assert pres["escuchando"] == [] and pres["version"] == version([])
     correr(escenario, con_cadenas, AJUSTES_AJENAS)

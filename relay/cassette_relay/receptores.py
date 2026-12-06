@@ -649,6 +649,8 @@ class Receptor:
             self._aviso_desde = self._reloj() - nuevo["aviso"]["hace"] if nuevo["aviso"] is not None else None
         if "fuera_del_aire" in nuevo:                        # una emisora MP3 ajena sin piezas: la web lo muestra tal cual
             nuevo["fuera_del_aire"] = nuevo["fuera_del_aire"] is True
+        if "spotify" in nuevo:                               # solo `false` lo apaga: una PC vieja no lo manda y se ve con Spotify
+            nuevo["spotify"] = nuevo["spotify"] is not False
         if "desfase_reloj" in nuevo:
             nuevo["desfase_reloj"] = _desfase(nuevo["desfase_reloj"])
         anterior = self.estado or {}

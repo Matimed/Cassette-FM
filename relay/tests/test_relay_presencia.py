@@ -4,7 +4,7 @@ import pytest
 
 from cassette_relay.cadenas import Cadenas
 from cassette_relay.presencia import directorio, escuchando, sintonia_de, version
-from ayudas_relay import cadena, emisora
+from ayudas_relay import cadena, emisora, emisora_mp3
 from test_relay_receptores import AJUSTES, PNG, Mundo, correr, esperar, estado_pc
 
 
@@ -38,9 +38,18 @@ def test_directorio_todas_las_cuentas_en_orden():
         await publicar(m, ana, "Rock", "Jazz")
         assert await m.cadenas.poner_icono(ana.id, "Jazz", "vJazz", "image/png", PNG)
         assert directorio(m.cuentas, m.cadenas) == [
-            {"usuario": "ana", "nombre": "Ana", "emisoras": [{"nombre": "Rock", "icono": None},
-                                                             {"nombre": "Jazz", "icono": "vJazz"}]},
-            {"usuario": "zeta", "nombre": "Zeta", "emisoras": [{"nombre": "Z1", "icono": None}]}]
+            {"usuario": "ana", "nombre": "Ana", "emisoras": [{"nombre": "Rock", "icono": None, "tipo": "spotify"},
+                                                             {"nombre": "Jazz", "icono": "vJazz", "tipo": "spotify"}]},
+            {"usuario": "zeta", "nombre": "Zeta", "emisoras": [{"nombre": "Z1", "icono": None, "tipo": "spotify"}]}]
+    correr(escenario, con_cadenas)
+
+
+def test_directorio_trae_el_tipo_de_cada_emisora():
+    async def escenario(m):
+        ana, _, _ = await m.cuenta("ana")
+        assert await m.cadenas.publicar(ana.id, cadena("v1", emisora("Rock"), emisora_mp3("Carpeta")))
+        emisoras = directorio(m.cuentas, m.cadenas)[0]["emisoras"]
+        assert [(e["nombre"], e["tipo"]) for e in emisoras] == [("Rock", "spotify"), ("Carpeta", "mp3")]
     correr(escenario, con_cadenas)
 
 

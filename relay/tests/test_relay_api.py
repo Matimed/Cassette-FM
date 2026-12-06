@@ -12,8 +12,8 @@ import pytest
 from websockets.exceptions import ConnectionClosed, InvalidHandshake
 
 from ayudas_relay import (ADMIN, AJUSTES_RAPIDOS, CADENAS, CODIGO, CUENTAS, RECEPTORES, TRAFICO, RelayEnHilo,
-                          abrir_link, bearer, casa, cookie_de, entrar, esperar, estado, link_web, pc_en_linea, recibir_tipo,
-                          registrar)
+                          abrir_link, bearer, cadena, casa, cookie_de, emisora, emisora_mp3, entrar, esperar, estado,
+                          link_web, pc_en_linea, recibir_tipo, registrar)
 from cassette_relay.trafico import CABECERAS
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x01" * 50
@@ -355,6 +355,24 @@ def test_estado_radio_deja_pasar_fuera_del_aire_solo_si_es_verdadero(relay):
     ws.close()
 
 
+def test_estado_radio_spotify_solo_es_falso_si_es_falso(relay):
+    token = registrar(relay, "ana")
+    sesion = entrar(relay, token)
+
+    def radio():
+        return _json(relay.pedir("GET", "/api/estado", headers=sesion))["receptor"]["radio"]
+
+    ws = pc_en_linea(relay, token, estacion="Rock")           # una PC vieja no manda `spotify`
+    assert "spotify" not in radio()
+    ws.send(json.dumps(estado(seq=2, estacion="Jazz", spotify=False)))
+    assert esperar(lambda: radio()["estacion"] == "Jazz") and radio()["spotify"] is False
+    ws.send(json.dumps(estado(seq=3, estacion="Pop", spotify=True)))
+    assert esperar(lambda: radio()["estacion"] == "Pop") and radio()["spotify"] is True
+    ws.send(json.dumps(estado(seq=4, estacion="Cumbia", spotify="no")))         # lo que no es `false` cuenta como sí
+    assert esperar(lambda: radio()["estacion"] == "Cumbia") and radio()["spotify"] is True
+    ws.close()
+
+
 def test_estado_con_receptor_y_lo_ultimo_al_irse(relay):
     token = registrar(relay, "ana", "escritorio")
     sesion = entrar(relay, token)
@@ -596,10 +614,21 @@ def test_cadenas_propia_primero_y_sin_mi_presencia(relay):
     cadenas = _cadenas(relay, zeta)
     assert [c["usuario"] for c in cadenas] == ["zeta", "ana", "beto", "carla"]   # la mía, el resto por usuario
     assert cadenas[0] == {"usuario": "zeta", "nombre": "Zeta",
-                          "emisoras": [{"nombre": "Z1", "icono": None, "oyentes": []}]}
+                          "emisoras": [{"nombre": "Z1", "icono": None, "tipo": "spotify", "oyentes": []}]}
     assert cadenas[1]["nombre"] == "Ana" and [e["nombre"] for e in cadenas[1]["emisoras"]] == ["Rock", "Jazz"]
     assert cadenas[2]["emisoras"] == [] and cadenas[3]["emisoras"] == []
     assert all(ws is not None for ws in (ws_zeta, ws_ana, ws_beto, ws_carla))      # las PCs siguen conectadas
+
+
+def test_cadenas_cada_emisora_trae_su_tipo(relay):
+    token = registrar(relay, "ana")
+    ws = pc_en_linea(relay, token)
+    ws.send(json.dumps(cadena("v1", emisora("Rock"), emisora_mp3("Carpeta"))))
+    cuenta_id = _cuenta_id(relay, "ana")
+    assert esperar(lambda: relay.en_loop(lambda: relay.app[CADENAS].nombres_de(cuenta_id)) == ["Rock", "Carpeta"])
+    sesion = entrar(relay, registrar(relay, "beto"))
+    assert [(e["nombre"], e["tipo"]) for e in _cadenas(relay, sesion)[1]["emisoras"]] == [("Rock", "spotify"), ("Carpeta", "mp3")]
+    ws.close()
 
 
 def test_cadenas_icono_con_version_y_nombres_codificados(relay):

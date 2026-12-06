@@ -2,18 +2,18 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   cadenaDeRuta, filasAhora, rotuloCadena, emisorasDelDial, esLaQueSuena, puedeSintonizar,
-  textoOyentes, textoTrafico, textoPiezas, textoPista, avisoNuevo, conPc, crearVigia,
+  textoOyentes, disponible, SOLO_PREMIUM, textoTrafico, textoPiezas, textoPista, avisoNuevo, conPc, crearVigia,
   nombreValido, idDePlaylist, vocesDeIdioma, cuerpoNuevaEmisora, hayPublicadora, textoCreando,
 } from "../social.js";
 
 const CADENAS = {
   cadenas: [
     { usuario: "ana", nombre: "Ana", emisoras: [
-      { nombre: "Rock", icono: "/api/icono/ana/Rock?v=1", oyentes: [] },
-      { nombre: "Jazz", icono: null, oyentes: [{ usuario: "juan", nombre: "Juan" }] }] },
+      { nombre: "Rock", icono: "/api/icono/ana/Rock?v=1", tipo: "spotify", oyentes: [] },
+      { nombre: "Jazz", icono: null, tipo: "mp3", oyentes: [{ usuario: "juan", nombre: "Juan" }] }] },
     { usuario: "juan", nombre: "Juan", emisoras: [
-      { nombre: "Rock", icono: "/api/icono/juan/Rock?v=2", oyentes: [] },
-      { nombre: "Cumbia", icono: null, oyentes: [] }] },
+      { nombre: "Rock", icono: "/api/icono/juan/Rock?v=2", tipo: "spotify", oyentes: [] },
+      { nombre: "Cumbia", icono: null, tipo: "mp3", oyentes: [] }] },
   ],
 };
 
@@ -66,19 +66,33 @@ test("test_emisoras_del_dial_de_la_cadena_que_suena", () => {
   const propia = { receptor: { radio: radioReal("ana", "Rock", ["Rock", "Jazz", "Carpeta"]) } };
   assert.deepEqual(emisorasDelDial(propia, CADENAS, "ana"), {
     usuario: "ana",
-    emisoras: [{ nombre: "Rock", icono: "/api/icono/ana/Rock?v=1" }, { nombre: "Jazz", icono: null }, { nombre: "Carpeta", icono: null }],
+    emisoras: [{ nombre: "Rock", icono: "/api/icono/ana/Rock?v=1", tipo: "spotify" }, { nombre: "Jazz", icono: null, tipo: "mp3" },
+               { nombre: "Carpeta", icono: null, tipo: "mp3" }],     // la que el sitio no conoce: de carpetas, siempre disponible
   });
   const sinUsuario = { receptor: { radio: radioReal(null, "Rock", ["Jazz", "Rock"]) } };   // sin sintonía: la propia
   assert.equal(emisorasDelDial(sinUsuario, CADENAS, "ana").usuario, "ana");
   const ajena = { receptor: { radio: radioReal("juan", "Cumbia", ["Rock", "Jazz"]) } };   // la PC tiene tus emisoras en `estaciones`
   assert.deepEqual(emisorasDelDial(ajena, CADENAS, "ana"), {
     usuario: "juan",
-    emisoras: [{ nombre: "Rock", icono: "/api/icono/juan/Rock?v=2" }, { nombre: "Cumbia", icono: null }],
+    emisoras: [{ nombre: "Rock", icono: "/api/icono/juan/Rock?v=2", tipo: "spotify" }, { nombre: "Cumbia", icono: null, tipo: "mp3" }],
   });
   const perdida = { receptor: { radio: radioReal("zeta", "X", []) } };
   assert.deepEqual(emisorasDelDial(perdida, CADENAS, "ana"), { usuario: "zeta", emisoras: [] });
   assert.deepEqual(emisorasDelDial({ receptor: null }, CADENAS, "ana"), { usuario: "ana", emisoras: [] });
   assert.deepEqual(emisorasDelDial(propia, null, "ana").emisoras.map((e) => e.nombre), ["Rock", "Jazz", "Carpeta"]);
+});
+
+test("test_emisora_disponible_segun_el_spotify_del_receptor", () => {
+  assert.equal(SOLO_PREMIUM, "Solo disponible con una cuenta de Spotify Premium");
+  const spotify = { nombre: "Rock", tipo: "spotify" }, carpeta = { nombre: "Jazz", tipo: "mp3" };
+  assert.equal(disponible(spotify, { spotify: false }), false);
+  assert.equal(disponible(spotify, { spotify: true }), true);
+  assert.equal(disponible(carpeta, { spotify: false }), true);        // las de carpetas siempre
+  assert.equal(disponible(spotify, {}), true);                         // una PC vieja no manda `spotify`: se ve como hoy
+  assert.equal(disponible(spotify, null), true);                       // sin receptor no se sabe: disponible
+  assert.equal(disponible({ nombre: "X" }, { spotify: false }), true);   // un sitio viejo no manda `tipo`: mp3
+  assert.equal(disponible({ ...spotify, disponible: false }, { spotify: true }), false);   // lo que dice la emisora manda
+  assert.equal(disponible({ ...spotify, disponible: true }, { spotify: false }), true);
 });
 
 test("test_misma_emisora_en_dos_cadenas", () => {
