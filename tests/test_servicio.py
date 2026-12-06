@@ -1329,3 +1329,56 @@ def test_iniciar_sitio_arranca_la_bajada_de_piezas_y_la_cierra(tmp_path):
     finally:
         cerrar()
     assert _hilos_de_la_bajada() == []
+
+
+class CapacidadEspia:
+    """Reemplaza a `CapacidadSpotify` en el servicio: anota con qué se creó y cómo la usó."""
+    ultima = None
+
+    def __init__(self, config_spotify, cliente, *a, **kw):
+        self.config_spotify, self.cliente = config_spotify, cliente
+        self.al_cambiar = None
+        self.arrancada_con = None
+        self.disponible = False
+        CapacidadEspia.ultima = self
+
+    def puede(self):
+        return self.disponible
+
+    def arrancar(self, parar):
+        self.arrancada_con = parar
+
+
+def test_servir_conecta_la_capacidad_de_spotify_con_la_radio(tmp_path, dir_corto, monkeypatch):
+    from cassette_fm.config import ConfigSpotify
+    monkeypatch.setattr(servicio, "CapacidadSpotify", CapacidadEspia)
+    rutas = Rutas(tmp_path / "c.toml", tmp_path / "e.json", tmp_path / "d.json", dir_corto)
+    config = Config(raiz_musica=tmp_path / "nada", puerto=puerto_libre(), avisos=False,
+                    spotify=ConfigSpotify(api_url="http://127.0.0.1:9/v1", soloist_ws="ws://127.0.0.1:9"))
+    parar, hilo = _servir_en_hilo(config, rutas)
+    try:
+        capacidad = CapacidadEspia.ultima
+        assert capacidad.config_spotify is config.spotify and capacidad.cliente is not None
+        assert capacidad.arrancada_con is parar
+        assert capacidad.al_cambiar.__name__ == "spotify_cambio"        # `Radio.spotify_cambio`
+        assert llamar(config.puerto, "GET", "/estado")["spotify"] is False
+        capacidad.disponible = True
+        assert llamar(config.puerto, "GET", "/estado")["spotify"] is True
+    finally:
+        parar.set()
+        hilo.join(5)
+
+
+def test_servir_sin_spotify_activo_no_comprueba_la_cuenta(tmp_path, dir_corto, monkeypatch):
+    from cassette_fm.config import ConfigSpotify
+    monkeypatch.setattr(servicio, "CapacidadSpotify", CapacidadEspia)
+    CapacidadEspia.ultima = None
+    rutas = Rutas(tmp_path / "c.toml", tmp_path / "e.json", tmp_path / "d.json", dir_corto)
+    config = Config(raiz_musica=tmp_path / "nada", puerto=puerto_libre(), avisos=False,
+                    spotify=ConfigSpotify(activo=False))
+    parar, hilo = _servir_en_hilo(config, rutas)
+    try:
+        assert CapacidadEspia.ultima.cliente is None and CapacidadEspia.ultima.arrancada_con is None
+    finally:
+        parar.set()
+        hilo.join(5)

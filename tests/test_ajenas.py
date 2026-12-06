@@ -1,7 +1,7 @@
 import pytest
 
 from cassette_fm.ajenas import Ajenas, EmisoraAjenaInexistente, SinSitio, SinSpotify, estacion_de
-from cassette_fm.reproductores import SpotifyNoConfigurado
+from cassette_fm.reproductores import SOLO_PREMIUM, SpotifyNoConfigurado
 from cassette_fm.biblioteca import Estacion, Pedido, Pista
 
 URI_1 = "spotify:track:" + "a" * 22
@@ -28,6 +28,10 @@ class RadioFalsa:
         self.propias = list(propias)
         self.llamadas = []
         self._sintonia = sintonia
+        self.spotify = True          # lo que dice `estado()["spotify"]`
+
+    def estado(self):
+        return {"spotify": self.spotify}
 
     def estaciones(self):
         return [Estacion(n, ()) for n in self.propias]
@@ -419,9 +423,85 @@ def test_sintonizar_una_ajena_sin_spotify_es_un_error_claro():
         raise SpotifyNoConfigurado("la emisora 'Rock' es de Spotify y Spotify no está configurado")
 
     radio.sintonizar_ajena = sin_spotify
-    with pytest.raises(SinSpotify, match="hace falta Spotify"):
+    with pytest.raises(SinSpotify, match=SOLO_PREMIUM):
         ajenas.sintonizar("juan", "Rock")
     assert issubclass(SpotifyNoConfigurado, ValueError)
+
+
+def test_sintonizar_una_propia_de_spotify_sin_premium_es_sin_spotify():
+    ajenas, radio, _ = armar()
+
+    def sin_premium(*a, **k):
+        raise SpotifyNoConfigurado()
+
+    radio.sintonizar = sin_premium
+    with pytest.raises(SinSpotify, match=SOLO_PREMIUM):
+        ajenas.sintonizar(None, "Mi Rock")
+
+
+def test_el_texto_unico_es_el_mismo_en_todos_lados():
+    from cassette_fm import ajenas as modulo, reproductores
+    assert modulo.SOLO_PREMIUM is reproductores.SOLO_PREMIUM
+    assert SOLO_PREMIUM == "Solo disponible con una cuenta de Spotify Premium"
+    assert not hasattr(modulo, "SIN_SPOTIFY")
+    assert str(SinSpotify()) == str(SpotifyNoConfigurado()) == SOLO_PREMIUM
+
+
+def directorio_con_tipos():
+    return [{"usuario": "juan", "nombre": "Juan", "emisoras": [
+        {"nombre": "Rock", "icono": None, "tipo": "spotify"}, {"nombre": "Jazz", "icono": None, "tipo": "mp3"},
+        {"nombre": "Pop", "icono": None, "tipo": "spotify"}, {"nombre": "Folk", "icono": None}]}]
+
+
+def test_sin_premium_no_pide_al_sitio_una_ajena_de_spotify():
+    ajenas, radio, sitio = armar(sitio=Sitio(respuesta("Rock")))
+    radio.spotify = False
+    ajenas.al_mensaje({"tipo": "directorio", "version": "d", "cadenas": directorio_con_tipos()})
+    with pytest.raises(SinSpotify, match=SOLO_PREMIUM):
+        ajenas.sintonizar("juan", "Rock")
+    assert sitio.pedidos == [] and radio.llamadas == []
+
+
+def test_sin_premium_las_de_carpetas_y_las_sin_tipo_se_piden_igual():
+    ajenas, radio, sitio = armar(sitio=Sitio(respuesta("Jazz"), respuesta("Folk")))
+    radio.spotify = False
+    ajenas.al_mensaje({"tipo": "directorio", "version": "d", "cadenas": directorio_con_tipos()})
+    ajenas.sintonizar("juan", "Jazz")
+    ajenas.sintonizar("juan", "Folk")
+    assert sitio.pedidos == [("juan", "Jazz"), ("juan", "Folk")]
+
+
+def test_con_premium_se_pide_la_de_spotify():
+    ajenas, radio, sitio = armar(sitio=Sitio(respuesta("Rock")))
+    ajenas.al_mensaje({"tipo": "directorio", "version": "d", "cadenas": directorio_con_tipos()})
+    ajenas.sintonizar("juan", "Rock")
+    assert sitio.pedidos == [("juan", "Rock")]
+
+
+def test_rotar_sin_premium_saltea_las_de_spotify():
+    radio = RadioFalsa(sintonia=("juan", "Folk"))
+    radio.spotify = False
+    ajenas, _, sitio = armar(radio=radio, sitio=Sitio(respuesta("Jazz")))
+    ajenas.al_mensaje({"tipo": "directorio", "version": "d", "cadenas": directorio_con_tipos()})
+    ajenas.rotar(+1, False)                     # Folk -> Rock (spotify) -> Jazz
+    assert sitio.pedidos == [("juan", "Jazz")]
+    radio._sintonia = ("juan", "Folk")
+    ajenas2, _, sitio2 = armar(radio=radio, sitio=Sitio(respuesta("Jazz")))
+    ajenas2.al_mensaje({"tipo": "directorio", "version": "d", "cadenas": directorio_con_tipos()})
+    ajenas2.rotar(-1, False)                    # Folk -> Pop (spotify) -> Rock (spotify) -> Jazz
+    assert sitio2.pedidos == [("juan", "Jazz")]
+
+
+def test_rotar_sin_premium_y_sin_ninguna_disponible_da_solo_premium():
+    radio = RadioFalsa(sintonia=("juan", "Rock"))
+    radio.spotify = False
+    ajenas, _, sitio = armar(radio=radio)
+    ajenas.al_mensaje({"tipo": "directorio", "version": "d", "cadenas": [
+        {"usuario": "juan", "nombre": "Juan", "emisoras": [
+            {"nombre": "Rock", "icono": None, "tipo": "spotify"}, {"nombre": "Pop", "icono": None, "tipo": "spotify"}]}]})
+    with pytest.raises(SinSpotify, match=SOLO_PREMIUM):
+        ajenas.rotar(+1, True)
+    assert sitio.pedidos == []
 
 
 # --- resincronizar al reconectar ---

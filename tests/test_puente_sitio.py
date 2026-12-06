@@ -207,7 +207,7 @@ def test_estado_sin_volumen_ni_rutas(relay, armar, tmp_path):
 def test_mensaje_estado_tiene_los_campos_del_status_de_la_lan_con_oyentes():
     m = mensaje_estado(RadioFalsa().estado() | {"oyentes": 2, "oyentes_red": 1}, 7)
     assert set(m) == {"tipo", "seq", "encendida", "estacion", "pista", "estaciones", "fuente", "segundo", "oyentes",
-                      "iconos", "sintonia", "desfase_reloj", "aviso", "fuera_del_aire"}
+                      "iconos", "sintonia", "desfase_reloj", "aviso", "fuera_del_aire", "spotify"}
     assert m["seq"] == 7 and m["oyentes"] == 2
 
 
@@ -309,6 +309,16 @@ def test_siguiente_y_anterior(relay, armar):
     relay.mandar(c, {"tipo": "anterior", "id": 2})
     assert relay.recibir_tipo(c, "resultado")["id"] == 1 and relay.recibir_tipo(c, "resultado")["id"] == 2
     assert radio.ordenes == [("siguiente", False), ("anterior", False)]
+
+
+def test_orden_de_la_radio_sin_premium_responde_con_el_texto(relay, armar):
+    from cassette_fm.reproductores import SpotifyNoConfigurado
+    radio = RadioFalsa()
+    radio.falla = SpotifyNoConfigurado()
+    armar(radio)
+    c = relay.control()
+    relay.mandar(c, {"tipo": "sintonizar", "id": "x", "estacion": "A"})
+    assert relay.recibir_tipo(c, "resultado")["error"] == "Solo disponible con una cuenta de Spotify Premium"
 
 
 def test_tipo_desconocido_y_json_roto_no_cortan(relay, armar, caplog):
@@ -1341,7 +1351,7 @@ def test_orden_sintonizar_sin_spotify_responde_con_un_error_claro(relay, armar):
     c = relay.control()
     relay.mandar(c, {"tipo": "sintonizar", "id": "o1", "usuario": "juan", "estacion": "Rock"})
     assert relay.recibir_tipo(c, "resultado") == {"tipo": "resultado", "id": "o1", "ok": False,
-                                                  "error": "para escuchar emisoras de otras cadenas hace falta Spotify"}
+                                                  "error": "Solo disponible con una cuenta de Spotify Premium"}
 
 
 def _puente_con_ajenas(relay, radio, ajenas=None, **kw):

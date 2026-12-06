@@ -1511,6 +1511,51 @@ def test_cadenas_lista_y_presencia(con_cadenas, capsys):
     assert not any("Lentos" in l and "🎧" in l for l in salida.splitlines())
 
 
+CADENAS_SIN_PREMIUM = {"cadenas": [
+    {"usuario": "ana", "nombre": "Ana", "emisoras": [
+        {"nombre": "Lentos", "icono": None, "oyentes": [], "tipo": "mp3", "disponible": True},
+        {"nombre": "Pop", "icono": None, "oyentes": [{"usuario": "caro", "nombre": "Caro"}], "tipo": "spotify",
+         "disponible": False}]},
+    {"usuario": "juan", "nombre": "Juan", "emisoras": [
+        {"nombre": "Rock", "icono": None, "oyentes": [], "tipo": "spotify", "disponible": False},
+        {"nombre": "Viejo", "icono": None, "oyentes": []}]}]}          # un servicio viejo no manda `disponible`
+
+
+def test_cadenas_marca_las_no_disponibles(monkeypatch, servicio, capsys):
+    from cassette_fm import cli
+    original = cli._llamar
+    monkeypatch.setattr(cli, "_llamar", lambda puerto, metodo, ruta, *a, **k: CADENAS_SIN_PREMIUM
+                        if ruta == "/api/cadenas" else original(puerto, metodo, ruta, *a, **k))
+    assert main(["cadenas", "--puerto", servicio.puerto]) == 0
+    salida = capsys.readouterr().out
+    lineas = salida.splitlines()
+    assert "\033" not in salida                                     # sin terminal, sin colores
+    marca = "  (solo con Spotify Premium)"
+    assert [l for l in lineas if "Pop" in l] == [f"    Pop  🎧 Caro{marca}"]
+    assert any("Rock" in l and l.endswith(marca) for l in lineas)
+    assert not any("Lentos" in l and "Premium" in l for l in lineas)
+    assert not any("Viejo" in l and "Premium" in l for l in lineas)
+
+
+def test_imprimir_cadenas_en_gris_si_es_una_terminal(capsys):
+    from cassette_fm.cli import _imprimir_cadenas
+    _imprimir_cadenas(CADENAS_SIN_PREMIUM, {"encendida": False}, color=True)
+    lineas = capsys.readouterr().out.splitlines()
+    pop = next(l for l in lineas if "Pop" in l)
+    assert pop.startswith("\033[2m") and pop.endswith("\033[0m") and "(solo con Spotify Premium)" in pop
+    assert not any("\033" in l for l in lineas if "Lentos" in l or "Viejo" in l)
+    _imprimir_cadenas(CADENAS_SIN_PREMIUM, {"encendida": False}, color=False)
+    assert "\033" not in capsys.readouterr().out
+
+
+def test_tune_a_una_de_spotify_sin_premium_imprime_solo_el_aviso(servicio, capsys):
+    from cassette_fm.reproductores import SOLO_PREMIUM, SpotifyNoConfigurado
+    servicio.radio.error = SpotifyNoConfigurado()
+    assert main(["tune", "Lentos", "--puerto", servicio.puerto]) == 1
+    captura = capsys.readouterr()
+    assert captura.err == SOLO_PREMIUM + "\n" and captura.out == ""
+
+
 def test_setup_esta_en_la_cli():
     with pytest.raises(SystemExit) as e:
         main(["setup", "--help"])

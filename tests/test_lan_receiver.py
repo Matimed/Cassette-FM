@@ -703,7 +703,7 @@ def test_logos_contra_la_api_local_real_baja_el_logo_de_una_emisora_ajena(tmp_pa
             return {"iconos": {}}
 
         def estaciones(self):
-            return [SimpleNamespace(nombre="Mia", pistas=(1,))]
+            return [SimpleNamespace(nombre="Mia", pistas=(1,), fuente="carpeta")]
 
     class AjenasFalsa:
         def directorio(self):

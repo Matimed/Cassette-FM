@@ -17,13 +17,14 @@ from pathlib import Path
 
 from cassette_fm import vista_cadenas
 from cassette_fm.ajenas import SIN_SITIO, EmisoraAjenaInexistente, SinSitio, SinSpotify
+from cassette_fm.reproductores import SpotifyNoConfigurado
 from cassette_fm.lan_stream import CodificadorNoDisponible, SinCapacidad
 from cassette_fm.radio import SinEstaciones
 
 _log = logging.getLogger("cassette_fm")
 
 _CAMPOS = ("encendida", "estacion", "pista", "estaciones", "fuente", "segundo", "oyentes", "aviso",
-           "fuera_del_aire")
+           "fuera_del_aire", "spotify")
 TIPOS_IMAGEN = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp",
                  ".gif": "image/gif"}
 _MAX_LOGO_BYTES = 4 * 1024 * 1024
@@ -213,7 +214,7 @@ def crear_servidor_lan(radio, difusor, token, host: str, puerto: int, ajenas=Non
                     ajenas.sintonizar(usuario, nombre, oir_aca=False)
             except SinSitio:
                 return self._error(503, SIN_SITIO)
-            except SinSpotify as e:
+            except (SinSpotify, SpotifyNoConfigurado) as e:
                 return self._error(409, str(e))
             except EmisoraAjenaInexistente as e:
                 return self._error(404, str(e))
@@ -242,6 +243,8 @@ def crear_servidor_lan(radio, difusor, token, host: str, puerto: int, ajenas=Non
                 radio.sintonizar(nombre, oir_aca=False)
             except SinEstaciones:
                 return self._error(409, "no hay estaciones")
+            except SpotifyNoConfigurado as e:
+                return self._error(409, str(e))
             except Exception:
                 _log.exception("error al sintonizar %r desde la red", nombre)
                 return self._error(500, "error interno")

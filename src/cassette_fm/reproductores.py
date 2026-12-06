@@ -9,8 +9,14 @@ from pathlib import Path
 from cassette_fm.biblioteca import Estacion
 
 
+SOLO_PREMIUM = "Solo disponible con una cuenta de Spotify Premium"     # el único texto: radio, API, web y applet
+
+
 class SpotifyNoConfigurado(ValueError):
-    """Una emisora de Spotify y Spotify sin configurar."""
+    """Una emisora de Spotify y esta PC no puede tocar Spotify (sin configurar o sin cuenta Premium)."""
+
+    def __init__(self, mensaje: str = SOLO_PREMIUM):
+        super().__init__(mensaje)
 
 
 class Reproductores:
@@ -43,7 +49,7 @@ class Reproductores:
         with self._lock:
             if estacion.fuente == "spotify":
                 if self._spotify is None:
-                    raise SpotifyNoConfigurado(f"la emisora {estacion.nombre!r} es de Spotify y Spotify no está configurado")
+                    raise SpotifyNoConfigurado()
                 if self._activo is self._spotify:
                     self._spotify.detener()          # de Spotify a Spotify: que no siga sonando la anterior
                 else:

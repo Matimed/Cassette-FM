@@ -41,6 +41,7 @@ from websockets.sync.client import connect
 
 from cassette_fm import publicacion
 from cassette_fm.ajenas import SIN_SITIO, EmisoraAjenaInexistente, SinSitio, SinSpotify
+from cassette_fm.reproductores import SpotifyNoConfigurado
 from cassette_fm.config import ConfigDJ
 from cassette_fm.cuenta import _abrir as _abrir_sin_redireccion, url_puente
 from cassette_fm.emisora_web import E_NO_PUBLICA, E_SIN_CREADOR
@@ -849,7 +850,7 @@ class PuenteSitio:
             return {"ok": False, "error": str(e) or "esa emisora no existe"}      # el texto del sitio, si lo trae
         except SinSitio:
             return {"ok": False, "error": SIN_SITIO}
-        except SinSpotify as e:
+        except (SinSpotify, SpotifyNoConfigurado) as e:
             return {"ok": False, "error": str(e)}
         except Exception:
             _log.exception("puente al sitio: error al ejecutar %r", tipo)

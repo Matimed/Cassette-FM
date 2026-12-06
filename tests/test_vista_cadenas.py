@@ -5,15 +5,17 @@ from cassette_fm.vista_cadenas import cadenas, etag, presencia
 
 
 class RadioFalsa:
-    def __init__(self, iconos=None, nombres=("Rock", "Carpeta Jazz")):
+    def __init__(self, iconos=None, nombres=("Rock", "Carpeta Jazz"), spotify=True):
         self._iconos = iconos or {}
         self._nombres = nombres
+        self._spotify = spotify
 
     def estaciones(self):
-        return [SimpleNamespace(nombre=n, pistas=()) for n in self._nombres]
+        return [SimpleNamespace(nombre=n, pistas=(), fuente="carpeta" if "Carpeta" in n else "spotify")
+                for n in self._nombres]
 
     def estado(self):
-        return {"estaciones": list(self._nombres), "iconos": self._iconos}
+        return {"estaciones": list(self._nombres), "iconos": self._iconos, "spotify": self._spotify}
 
 
 class AjenasFalsa:
@@ -48,7 +50,41 @@ def test_vista_propia_primero_con_carpetas():
     # todas las emisoras de la radio (también la de carpeta), no las del directorio
     assert [e["nombre"] for e in propia["emisoras"]] == ["Rock", "Carpeta Jazz"]
     assert vista["cadenas"][2]["emisoras"] == [{"nombre": "Rock", "icono": "/api/icono/juan/Rock?v=v9",
-                                               "oyentes": [{"usuario": "caro", "nombre": "Caro"}]}]
+                                               "oyentes": [{"usuario": "caro", "nombre": "Caro"}], "tipo": "mp3",
+                                               "disponible": True}]
+
+
+def _por_nombre(cadena):
+    return {e["nombre"]: e for e in cadena["emisoras"]}
+
+
+def test_vista_propias_con_tipo_y_disponibilidad():
+    vista = cadenas(RadioFalsa(), None, None)
+    propias = _por_nombre(vista["cadenas"][0])
+    assert (propias["Rock"]["tipo"], propias["Rock"]["disponible"]) == ("spotify", True)
+    assert (propias["Carpeta Jazz"]["tipo"], propias["Carpeta Jazz"]["disponible"]) == ("mp3", True)
+
+
+def test_vista_sin_premium_deshabilita_solo_las_de_spotify():
+    directorio = [{"usuario": "juan", "nombre": "Juan", "emisoras": [
+        {"nombre": "Rock", "icono": None, "tipo": "spotify"}, {"nombre": "Jazz", "icono": None, "tipo": "mp3"},
+        {"nombre": "Viejo", "icono": None}, {"nombre": "Raro", "icono": None, "tipo": "otra"}]}]
+    vista = cadenas(RadioFalsa(spotify=False), AjenasFalsa(directorio, []), "ana")
+    propias = _por_nombre(vista["cadenas"][0])
+    assert (propias["Rock"]["tipo"], propias["Rock"]["disponible"]) == ("spotify", False)
+    assert (propias["Carpeta Jazz"]["tipo"], propias["Carpeta Jazz"]["disponible"]) == ("mp3", True)
+    ajenas = _por_nombre(vista["cadenas"][1])
+    assert [(n, ajenas[n]["tipo"], ajenas[n]["disponible"]) for n in ("Rock", "Jazz", "Viejo", "Raro")] == [
+        ("Rock", "spotify", False), ("Jazz", "mp3", True), ("Viejo", "mp3", True), ("Raro", "mp3", True)]
+    con_premium = cadenas(RadioFalsa(spotify=True), AjenasFalsa(directorio, []), "ana")
+    assert _por_nombre(con_premium["cadenas"][1])["Rock"]["disponible"] is True
+
+
+def test_vista_sin_saber_la_capacidad_todo_disponible():
+    radio = RadioFalsa()
+    radio.estado = lambda: {"estaciones": [], "iconos": {}}          # una radio sin el campo `spotify`
+    vista = cadenas(radio, None, None)
+    assert all(e["disponible"] for e in vista["cadenas"][0]["emisoras"])
 
 
 def test_vista_sin_cuenta():

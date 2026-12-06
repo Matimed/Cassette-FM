@@ -22,18 +22,19 @@ class RadioFalsa:
         self.aviso = None
         self.usuario = None
         self.fuera_del_aire = False
+        self.spotify = True
 
     def estado(self):
         return {"encendida": True, "estacion": "Pop Hits F.M.", "pista": "Artista - Tema", "volumen": 70,
                 "monitor_local": True, "estaciones": list(NOMBRES), "fuente": "spotify", "segundo": 12.3,
                 "oyentes": 2, "oyentes_red": 1, "iconos": self.iconos(), "aviso": self.aviso,
-                "usuario": self.usuario, "fuera_del_aire": self.fuera_del_aire}
+                "usuario": self.usuario, "fuera_del_aire": self.fuera_del_aire, "spotify": self.spotify}
 
     def iconos(self):
         return {"Pop Hits F.M.": str(self.logo), "Más Gasolina F.M.": str(self.sin_logo)}
 
     def estaciones(self):
-        return [SimpleNamespace(nombre=n, pistas=()) for n in NOMBRES]
+        return [SimpleNamespace(nombre=n, pistas=(), fuente="spotify") for n in NOMBRES]
 
     def sintonizar(self, nombre, oir_aca=True):
         if self.error:
@@ -120,7 +121,7 @@ def test_status_trae_solo_los_campos_publicos(servidor):
     cuerpo = json.loads(datos)
     assert codigo == 200 and r.getheader("Content-Type").startswith("application/json")
     assert set(cuerpo) == {"encendida", "estacion", "pista", "estaciones", "fuente", "segundo", "oyentes", "iconos",
-                            "aviso", "usuario", "fuera_del_aire"}
+                            "aviso", "usuario", "fuera_del_aire", "spotify"}
     assert cuerpo["oyentes"] == 2
     assert list(cuerpo["iconos"]) == ["Pop Hits F.M."] and cuerpo["estaciones"] == NOMBRES
     assert b"volumen" not in datos and b"monitor_local" not in datos and b"/home/usuario" not in datos
@@ -153,12 +154,25 @@ def test_el_estado_al_sitio_no_cambia():
 def test_estado_publico_no_inventa_campos():
     assert estado_publico({"volumen": 1, "monitor_local": True}) == {
         "encendida": None, "estacion": None, "pista": None, "estaciones": [], "fuente": None, "segundo": None,
-        "oyentes": None, "iconos": {}, "aviso": None, "fuera_del_aire": None}
+        "oyentes": None, "iconos": {}, "aviso": None, "fuera_del_aire": None, "spotify": None}
 
 
 def test_status_lleva_fuera_del_aire(servidor):
     servidor.radio.fuera_del_aire = True
     assert json.loads(pedir(servidor, "GET", "/status")[2])["fuera_del_aire"] is True
+
+
+def test_status_lleva_si_la_pc_puede_spotify(servidor):
+    assert json.loads(pedir(servidor, "GET", "/status")[2])["spotify"] is True
+    servidor.radio.spotify = False
+    assert json.loads(pedir(servidor, "GET", "/status")[2])["spotify"] is False
+
+
+def test_station_de_spotify_sin_premium_409_con_el_texto(servidor):
+    from cassette_fm.reproductores import SpotifyNoConfigurado
+    servidor.radio.error = SpotifyNoConfigurado()
+    codigo, _, datos = pedir(servidor, "POST", "/station/Pop%20Hits%20F.M.")
+    assert codigo == 409 and json.loads(datos) == {"error": "Solo disponible con una cuenta de Spotify Premium"}
 
 
 def test_status_lleva_el_aviso(servidor):
@@ -381,6 +395,13 @@ def test_lan_cadenas_con_clave(con_cadenas):
     assert iconos["Rock"] == "/api/icono/juan/Rock?v=v1"
     assert str(con_cadenas.radio.logo.parent).encode() not in datos          # nunca rutas de la PC
     assert cuerpo["cadenas"][1]["emisoras"][0]["oyentes"] == [{"usuario": "juan", "nombre": "Juan"}]
+    assert all(e["tipo"] == "spotify" and e["disponible"] is True for e in cuerpo["cadenas"][0]["emisoras"])
+
+
+def test_lan_cadenas_sin_premium_marca_las_de_spotify_no_disponibles(con_cadenas):
+    con_cadenas.radio.spotify = False
+    cuerpo = json.loads(pedir(con_cadenas, "GET", "/api/cadenas")[2])
+    assert all(e["disponible"] is False for e in cuerpo["cadenas"][0]["emisoras"])
 
 
 def test_lan_sin_cuenta_solo_la_propia(tmp_path):
@@ -448,10 +469,18 @@ def test_lan_sintonizar_ajena_con_errores(con_cadenas):
     from cassette_fm.ajenas import SinSpotify
     con_cadenas.ajenas.error = SinSpotify()
     codigo, _, datos = pedir(con_cadenas, "POST", "/api/sintonizar", cuerpo=cuerpo)
-    assert codigo == 409 and json.loads(datos) == {"error": "para escuchar emisoras de otras cadenas hace falta Spotify"}
+    assert codigo == 409 and json.loads(datos) == {"error": "Solo disponible con una cuenta de Spotify Premium"}
     con_cadenas.ajenas.error = RuntimeError("detalle interno " + TOKEN)
     codigo, _, datos = pedir(con_cadenas, "POST", "/api/sintonizar", cuerpo=cuerpo)
     assert codigo == 500 and b"detalle" not in datos
+
+
+def test_lan_sintonizar_propia_de_spotify_sin_premium_409(con_cadenas):
+    from cassette_fm.reproductores import SpotifyNoConfigurado
+    con_cadenas.radio.error = SpotifyNoConfigurado()
+    cuerpo = json.dumps({"usuario": "", "estacion": NOMBRES[0]}).encode()
+    codigo, _, datos = pedir(con_cadenas, "POST", "/api/sintonizar", cuerpo=cuerpo)
+    assert codigo == 409 and json.loads(datos) == {"error": "Solo disponible con una cuenta de Spotify Premium"}
 
 
 def test_lan_icono_ajeno(con_cadenas):

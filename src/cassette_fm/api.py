@@ -6,6 +6,7 @@ from pathlib import Path
 
 from cassette_fm import vista_cadenas
 from cassette_fm.ajenas import SIN_SITIO, EmisoraAjenaInexistente, SinSitio, SinSpotify
+from cassette_fm.reproductores import SpotifyNoConfigurado
 from cassette_fm.audio_router import AudioRouterError
 from cassette_fm.config import ErrorConfig
 from cassette_fm.mpv import ErrorMpv
@@ -180,7 +181,7 @@ def crear_servidor(radio, host: str = "127.0.0.1", puerto: int = 7710,
                 self._error(404, str(e))
             except SinSitio:
                 self._error(503, SIN_SITIO)
-            except SinSpotify as e:
+            except (SinSpotify, SpotifyNoConfigurado) as e:
                 self._error(409, str(e))
             except ErrorMpv as e:
                 self._error(503, f"mpv: {e}")

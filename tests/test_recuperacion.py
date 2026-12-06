@@ -131,6 +131,17 @@ def test_retomar_sintoniza_igual_si_lo_que_espera_no_llega(ruta, banco):
     assert radio.llamadas == [("Power F.M.", False)]     # la radio sabe qué hacer si falla (otra emisora, o apagarse)
 
 
+def test_retomar_sin_premium_no_levanta_y_deja_la_radio_apagada(ruta, banco, caplog):
+    from cassette_fm.reproductores import SpotifyNoConfigurado
+    pedir(ruta, banco)
+
+    class RadioSinPremium(RadioFalsa):
+        def sintonizar(self, nombre, oir_aca=True):
+            raise SpotifyNoConfigurado()
+    assert recuperacion.retomar(ruta, RadioSinPremium(), lambda: True, ahora=banco.ahora,
+                                dormir=lambda s: None) is False
+
+
 def test_retomar_sin_marcador_no_hace_nada(ruta, banco):
     radio = RadioFalsa()
     assert recuperacion.retomar(ruta, radio, lambda: True, ahora=banco.ahora, dormir=lambda s: None) is False

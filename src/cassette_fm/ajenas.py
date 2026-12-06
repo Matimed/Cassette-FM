@@ -13,14 +13,13 @@ from collections.abc import Callable
 from pathlib import Path
 
 from cassette_fm.biblioteca import Estacion, Pedido, Pista
-from cassette_fm.reproductores import SpotifyNoConfigurado
+from cassette_fm.reproductores import SOLO_PREMIUM, SpotifyNoConfigurado
 
 _log = logging.getLogger("cassette_fm")
 _MAX_CATALOGOS = 4        # catálogos de ajenas que se recuerdan (la sintonizada y alguna recién dejada)
 
 SIN_SITIO = "no hay conexión con el sitio central"
 NO_EXISTE = "esa emisora no existe"      # lo que contesta el sitio por una emisora que no está en la cadena
-SIN_SPOTIFY = "para escuchar emisoras de otras cadenas hace falta Spotify"
 
 
 class SinSitio(Exception):
@@ -31,9 +30,9 @@ class SinSitio(Exception):
 
 
 class SinSpotify(Exception):
-    """Escuchar una emisora de otra cadena necesita Spotify y esta PC no lo tiene configurado."""
+    """Una emisora de Spotify y esta PC no puede tocar Spotify (sin configurar o sin cuenta Premium)."""
 
-    def __init__(self, mensaje: str = SIN_SPOTIFY):
+    def __init__(self, mensaje: str = SOLO_PREMIUM):
         super().__init__(mensaje)
 
 
@@ -219,8 +218,13 @@ class Ajenas:
         demás se piden al sitio (esperando su respuesta `timeout` segundos, o lo de siempre). `SinSitio` si no hay
         conexión (la radio no cambia); `SinSpotify` si esta PC no tiene Spotify."""
         if usuario is None or (usuario == self._propio() and nombre in [e.nombre for e in self._radio.estaciones()]):
-            self._radio.sintonizar(nombre, oir_aca)
+            try:
+                self._radio.sintonizar(nombre, oir_aca)
+            except SpotifyNoConfigurado:
+                raise SinSpotify() from None
             return
+        if self._tipo_en_directorio(usuario, nombre) == "spotify" and not self._puede_spotify():
+            raise SinSpotify()             # sin pedirle nada al sitio
         respuesta = self._pedir(usuario, nombre) if timeout is None else self._pedir(usuario, nombre, timeout=timeout)
         if not respuesta.get("ok"):
             error = respuesta.get("error")
@@ -232,6 +236,18 @@ class Ajenas:
         except SpotifyNoConfigurado:
             raise SinSpotify() from None
         self._seguir_bajada()
+
+    def _puede_spotify(self) -> bool:
+        return bool(self._radio.estado().get("spotify", True))
+
+    def _tipo_en_directorio(self, usuario: str, nombre: str) -> str | None:
+        """El `tipo` ("spotify" o "mp3") que el directorio dice de esa emisora; None si no está o no lo dice."""
+        for c in self.directorio() or []:
+            if isinstance(c, dict) and c.get("usuario") == usuario:
+                for e in c.get("emisoras") or []:
+                    if isinstance(e, dict) and e.get("nombre") == nombre:
+                        return e.get("tipo")
+        return None
 
     def _de_la_respuesta(self, usuario: str, nombre: str, respuesta: dict) -> tuple[Estacion, float]:
         """La emisora y el ajuste del reloj (para sonar según la hora del dueño: el desfase de esta PC menos el suyo) de
@@ -283,11 +299,19 @@ class Ajenas:
         if directorio is None:
             raise SinSitio()
         usuario, nombre = actual
-        nombres = next(([e["nombre"] for e in c.get("emisoras") or [] if isinstance(e, dict) and "nombre" in e]
-                        for c in directorio if isinstance(c, dict) and c.get("usuario") == usuario), [])
+        emisoras = next(([e for e in c.get("emisoras") or [] if isinstance(e, dict) and "nombre" in e]
+                         for c in directorio if isinstance(c, dict) and c.get("usuario") == usuario), [])
+        nombres = [e["nombre"] for e in emisoras]
         if nombre not in nombres:
             raise EmisoraAjenaInexistente("esa emisora ya no está en la cadena")
-        self.sintonizar(usuario, nombres[(nombres.index(nombre) + paso) % len(nombres)], oir_aca)
+        sin_spotify = {e["nombre"] for e in emisoras if e.get("tipo") == "spotify"} if not self._puede_spotify() else set()
+        i, n = nombres.index(nombre), len(nombres)
+        # las de Spotify sin Premium se saltean; si no queda ninguna (ni la actual, que cierra la vuelta), no hay a dónde ir
+        destino = next((nombres[(i + paso * k) % n] for k in range(1, n + 1)
+                        if nombres[(i + paso * k) % n] not in sin_spotify), None)
+        if destino is None:
+            raise SinSpotify()
+        self.sintonizar(usuario, destino, oir_aca)
 
 
 _EXTENSIONES = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/gif": ".gif"}

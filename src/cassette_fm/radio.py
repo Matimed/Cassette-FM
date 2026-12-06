@@ -17,6 +17,7 @@ from cassette_fm.biblioteca import Estacion, Pedido, Pista
 from cassette_fm.clips import generar_clip_de_prueba
 from cassette_fm.piezas import titulo_publico
 from cassette_fm.reproductor_spotify import OTRO_DISPOSITIVO
+from cassette_fm.reproductores import SOLO_PREMIUM, SpotifyNoConfigurado
 from cassette_fm.config import ConfigDJ, Estado
 from cassette_fm.intervenciones import Intervencion
 
@@ -89,7 +90,9 @@ class Radio:
                  avisar: Callable[[str, str], None] | None = None, dj=None,
                  configuracion_dj: Callable[[str], ConfigDJ] | None = None, dir_clips: Path | None = None,
                  reloj: Callable[[], float] = time.time, planificador=None,
-                 iconos: Callable[[], dict[str, str]] | None = None, router=None):
+                 iconos: Callable[[], dict[str, str]] | None = None, router=None,
+                 puede_spotify: Callable[[], bool] = lambda: True):
+        self._puede_spotify = puede_spotify     # si esta PC puede tocar Spotify (cuenta Premium y Soloist)
         self._iconos = iconos
         self._router = router
         self._dj = dj
@@ -262,8 +265,7 @@ class Radio:
             if self._ajena is not None:
                 self._retomar_ajena(escuchar_aca=True)
                 return
-            actual = self._indice_actual()
-            self._sintonizar(self._estaciones[0 if actual is None else actual], escuchar_aca=True)
+            self._sintonizar(self._primera_a_tocar(), escuchar_aca=True)
 
     def apagar(self) -> None:
         with self._lock:
@@ -305,8 +307,12 @@ class Radio:
             if self._ajena is not None:
                 self._retomar_ajena(oir_aca=False)
                 return
-            actual = self._indice_actual()
-            self._sintonizar(self._estaciones[0 if actual is None else actual], oir_aca=False)
+            try:
+                inicial = self._primera_a_tocar()
+            except SpotifyNoConfigurado:
+                _log.info("se conectó un oyente pero ninguna emisora puede sonar sin Spotify Premium")
+                return
+            self._sintonizar(inicial, oir_aca=False)
 
     def alternar(self) -> None:
         """Play/pausa. Con el bus, "pausa" es silenciar el monitor: la transmisión sigue (ver `apagar`)."""
@@ -379,8 +385,9 @@ class Radio:
             if self._ajena is not None:
                 pass                              # suena una ajena: el rescan de las propias no la toca
             elif self.encendida and actual is None:
-                if self._estaciones:
-                    self._sintonizar(self._estaciones[0])
+                primera = next((e for e in self._estaciones if self._disponible(e)), None)
+                if primera is not None:
+                    self._sintonizar(primera)
                 else:
                     self._apagar()
             elif self.encendida:
@@ -406,6 +413,7 @@ class Radio:
                 "iconos": self._iconos() if self._iconos is not None else {},
                 "aviso": self._aviso_vigente(),
                 "fuera_del_aire": self._fuera_del_aire and self.encendida and self._ajena is not None,
+                "spotify": bool(self._puede_spotify()),
             } | ({"monitor_local": self._router.local_monitor_enabled, "oyentes": self.oyentes(),
                   "oyentes_red": self.oyentes_red()} if self._router is not None else {})
 
@@ -475,6 +483,39 @@ class Radio:
         motivo = "es ambigua" if prefijo else "no existe"
         raise EstacionInexistente(f"la estación {nombre!r} {motivo}")
 
+    def _disponible(self, estacion: Estacion) -> bool:
+        """Una emisora de Spotify solo suena si esta PC puede tocar Spotify."""
+        return estacion.fuente != "spotify" or bool(self._puede_spotify())
+
+    def _primera_a_tocar(self) -> Estacion:
+        """Con el lock tomado: la emisora con la que se enciende (la última, o la primera) si se puede tocar; si no, la
+        primera que sí. `SpotifyNoConfigurado` si no hay ninguna."""
+        actual = self._indice_actual()
+        elegida = self._estaciones[0 if actual is None else actual]
+        if self._disponible(elegida):
+            return elegida
+        return self._primera_disponible(self._estaciones)
+
+    def _primera_disponible(self, estaciones) -> Estacion:
+        for e in estaciones:
+            if self._disponible(e):
+                return e
+        raise SpotifyNoConfigurado()
+
+    def spotify_cambio(self, puede: bool) -> None:
+        """`puede_spotify` cambió (la cuenta ganó o perdió Premium). Si dejó de poder y suena una emisora de Spotify
+        (propia o ajena), la radio se apaga con el aviso `SOLO_PREMIUM`. El estado cambió en cualquier caso."""
+        apagada = None
+        with self._lock:
+            if not puede and self.encendida and self._fuente_actual() == "spotify":
+                apagada = self._ajena[1].nombre if self._ajena is not None else self._estado.estacion
+                self._apagar()
+                self._dejar_aviso(apagada, SOLO_PREMIUM)
+        if apagada is None:
+            self._avisar_cambio()
+        elif self._avisar is not None:
+            self._avisar(apagada, SOLO_PREMIUM)
+
     def _rotar(self, paso: int, oir_aca: bool = True) -> None:
         rotar = self.rotar_ajena
         if rotar is not None and self._ajena is not None:
@@ -483,16 +524,21 @@ class Radio:
         with self._lock:
             self._requerir_estaciones()
             actual = self._indice_actual()
+            n = len(self._estaciones)
             if actual is None:
-                destino = 0 if paso > 0 else len(self._estaciones) - 1
+                candidatas = range(n) if paso > 0 else range(n - 1, -1, -1)
             else:
-                destino = (actual + paso) % len(self._estaciones)
-            self._sintonizar(self._estaciones[destino], oir_aca)
+                candidatas = [(actual + paso * k) % n for k in range(1, n + 1)]
+            # las de Spotify sin Premium se saltean (la actual, al final: si es la única que se puede, se re-sintoniza)
+            destino = self._primera_disponible([self._estaciones[i] for i in candidatas])
+            self._sintonizar(destino, oir_aca)
 
     def _sintonizar(self, estacion: Estacion, oir_aca: bool = True, por_falla: bool = False,
                     escuchar_aca: bool = False, ajena: tuple[str, float] | None = None) -> None:
         """`escuchar_aca`: un pedido explícito de oír en esta PC (encender, dial, subir el volumen): vale aunque haya otros.
         `ajena` = (usuario, ajuste del reloj): la emisora es de otra cadena; no pasa por `Estado`, ni por el DJ."""
+        if not self._disponible(estacion):
+            raise SpotifyNoConfigurado()            # antes de tocar nada
         # quien elige emisora cuando nadie escucha pasa a ser el primer oyente; con otro oyente solo cambia la emisora
         ser_oyente = oir_aca and (escuchar_aca or self._router is None or self.oyentes() == 0)
         if ser_oyente and self._estado.volumen == 0:
@@ -793,5 +839,6 @@ class Radio:
             return None
         i = nombres.index(fallida.nombre)
         otras = [self._estaciones[(i + k) % len(nombres)] for k in range(1, len(nombres))]
+        otras = [e for e in otras if self._disponible(e)]
         distintas = [e for e in otras if e.fuente != fallida.fuente]
         return (distintas or otras or [None])[0]

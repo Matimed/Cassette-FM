@@ -29,7 +29,8 @@ class RadioFalsa:
                 "estaciones": ["A", "B"]}
 
     def estaciones(self):
-        return [SimpleNamespace(nombre="A", pistas=(1, 2)), SimpleNamespace(nombre="B", pistas=(1,))]
+        return [SimpleNamespace(nombre="A", pistas=(1, 2), fuente="spotify"),
+                SimpleNamespace(nombre="B", pistas=(1,), fuente="carpeta")]
 
     def dj_estado(self):
         return {"activo": True, "hablando": False, "desfase_segundos": 0.4, "intervenciones": []}
@@ -384,6 +385,7 @@ def test_api_cadenas_y_presencia(servidor_con_cadenas):
     assert [c["usuario"] for c in cuerpo["cadenas"]] == ["ana", "juan"]
     assert [e["nombre"] for e in cuerpo["cadenas"][0]["emisoras"]] == ["A", "B"]
     assert cuerpo["cadenas"][1]["emisoras"][0]["oyentes"] == [{"usuario": "juan", "nombre": "Juan"}]
+    assert [(e["tipo"], e["disponible"]) for e in cuerpo["cadenas"][0]["emisoras"]] == [("spotify", True), ("mp3", True)]
     codigo, cuerpo = pedir(servidor_con_cadenas, "GET", "/api/presencia")
     assert codigo == 200
     assert [e["usuario"] for e in cuerpo["escuchando"]] == ["juan"]       # sin mi cuenta
@@ -444,12 +446,21 @@ def test_api_sintonizar_sin_sitio_503(servidor_con_cadenas, servidor):
 
 def test_api_sintonizar_y_siguiente_sin_spotify_409(servidor_con_cadenas, servidor):
     from cassette_fm.ajenas import SinSpotify
-    msg = "para escuchar emisoras de otras cadenas hace falta Spotify"
+    msg = "Solo disponible con una cuenta de Spotify Premium"
     srv = servidor_con_cadenas
     srv.ajenas.error = SinSpotify()
     assert pedir(srv, "POST", "/api/sintonizar", {"usuario": "juan", "estacion": "Rock"}) == (409, {"error": msg})
     servidor.radio.error = SinSpotify()
     assert pedir(servidor, "POST", "/siguiente") == (409, {"error": msg})
+
+
+def test_api_radio_sin_premium_409_con_el_texto(servidor):
+    from cassette_fm.reproductores import SpotifyNoConfigurado
+    msg = "Solo disponible con una cuenta de Spotify Premium"
+    servidor.radio.error = SpotifyNoConfigurado()
+    for ruta, cuerpo in [("/siguiente", None), ("/anterior", None), ("/encender", None),
+                         ("/sintonizar", {"estacion": "Rock"}), ("/api/sintonizar", {"estacion": "Rock"})]:
+        assert pedir(servidor, "POST", ruta, cuerpo) == (409, {"error": msg}), ruta
 
 
 def test_api_siguiente_sin_sitio_503(servidor):

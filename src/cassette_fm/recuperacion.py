@@ -14,6 +14,7 @@ from pathlib import Path
 
 from cassette_fm import config
 from cassette_fm.reproductor_spotify import OTRO_DISPOSITIVO
+from cassette_fm.reproductores import SpotifyNoConfigurado
 
 _log = logging.getLogger("cassette_fm")
 
@@ -109,5 +110,9 @@ def retomar(ruta: Path, radio, listo: Callable[[], bool], ahora: Callable[[], fl
     while not listo() and ahora() < limite:
         dormir(1.0)
     _log.info("tras el reinicio se retoma la emisora %r", nombre)
-    radio.sintonizar(nombre, oir_aca=False)
+    try:
+        radio.sintonizar(nombre, oir_aca=False)
+    except SpotifyNoConfigurado as e:
+        _log.warning("no se retoma %r: %s", nombre, e)       # la cuenta dejó de ser Premium con el reinicio
+        return False
     return True

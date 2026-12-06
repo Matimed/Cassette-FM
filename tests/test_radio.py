@@ -209,7 +209,7 @@ def test_estado_dict():
     assert radio.estado() == {"encendida": False, "estacion": "A", "pista": None,
                               "volumen": 60, "estaciones": ["A", "B", "Regueton 2000"],
                               "segundo": None, "fuente": None, "iconos": {}, "usuario": None, "aviso": None,
-                              "fuera_del_aire": False, "pista_publica": None}
+                              "fuera_del_aire": False, "pista_publica": None, "spotify": True}
     radio.encender()
     rep.pista_actual = est("A").pistas[0]
     assert radio.estado()["pista"] == "tema de A"
@@ -1829,3 +1829,155 @@ def test_pieza_lista_le_avisa_al_reproductor():
     rep.pieza_lista = lambda: rep.llamadas.append(("pieza_lista",))
     radio.pieza_lista()
     assert rep.llamadas[-1] == ("pieza_lista",)
+
+
+# --- sin Spotify Premium ---
+
+def crear_sin_premium(nombres=("A", "B", "C"), fuentes=None, puede=None, **kw):
+    """`puede`: lista de un elemento (un bool) para cambiar la capacidad en medio del test."""
+    puede = puede if puede is not None else [False]
+    avisos = []
+    radio, rep, guardados, estado = crear(nombres=nombres, fuentes=fuentes, puede_spotify=lambda: puede[0],
+                                          avisar=lambda e, t: avisos.append((e, t)), **kw)
+    radio.avisos = avisos
+    return radio, rep, estado, puede
+
+
+def test_estado_dice_si_puede_spotify():
+    radio, *_ = crear()
+    assert radio.estado()["spotify"] is True                     # sin saber: disponible
+    radio, *_ = crear_sin_premium()
+    assert radio.estado()["spotify"] is False
+
+
+def test_sintonizar_una_de_spotify_sin_premium_no_toca_nada():
+    from cassette_fm.reproductores import SOLO_PREMIUM, SpotifyNoConfigurado
+    radio, rep, estado, _ = crear_sin_premium(fuentes={"B": "spotify"})
+    radio.sintonizar("A")
+    antes = len(rep.llamadas)
+    with pytest.raises(SpotifyNoConfigurado, match=SOLO_PREMIUM):
+        radio.sintonizar("B")
+    assert len(rep.llamadas) == antes and estado.estacion == "A" and radio.sintonia() == (None, "A")
+
+
+def test_sintonizar_ajena_de_spotify_sin_premium_falla():
+    from cassette_fm.reproductores import SpotifyNoConfigurado
+    radio, rep, estado, _ = crear_sin_premium()
+    with pytest.raises(SpotifyNoConfigurado):
+        radio.sintonizar_ajena("juan", est("Rock", "spotify"))
+    assert rep.sintonizadas() == [] and not radio.encendida and radio.sintonia() is None
+    radio.sintonizar_ajena("juan", est("Pop", "pieza"))          # una de carpetas anda igual
+    assert radio.sintonia() == ("juan", "Pop")
+
+
+def test_siguiente_y_anterior_saltean_las_de_spotify_sin_premium():
+    radio, rep, estado, _ = crear_sin_premium(fuentes={"B": "spotify"})
+    radio.sintonizar("A")
+    radio.siguiente()
+    assert rep.sintonizadas()[-1] == "C"
+    radio.anterior()
+    assert rep.sintonizadas()[-1] == "A"
+
+
+def test_siguiente_sin_ninguna_disponible_da_solo_premium():
+    from cassette_fm.reproductores import SOLO_PREMIUM, SpotifyNoConfigurado
+    radio, rep, *_ = crear_sin_premium(nombres=("A", "B"), fuentes={"A": "spotify", "B": "spotify"})
+    with pytest.raises(SpotifyNoConfigurado, match=SOLO_PREMIUM):
+        radio.siguiente()
+    assert rep.sintonizadas() == []
+
+
+def test_con_premium_siguiente_no_saltea_nada():
+    radio, rep, estado, puede = crear_sin_premium(fuentes={"B": "spotify"}, puede=[True])
+    radio.sintonizar("A")
+    radio.siguiente()
+    assert rep.sintonizadas()[-1] == "B"
+
+
+def test_encender_con_la_guardada_de_spotify_sin_premium_toma_la_primera_disponible():
+    radio, rep, estado, _ = crear_sin_premium(fuentes={"A": "spotify", "B": "spotify"}, estado=Estado(estacion="A"))
+    radio.encender()
+    assert rep.sintonizadas() == ["C"] and radio.encendida
+
+
+def test_encender_sin_ninguna_disponible_da_solo_premium():
+    from cassette_fm.reproductores import SpotifyNoConfigurado
+    radio, rep, *_ = crear_sin_premium(nombres=("A",), fuentes={"A": "spotify"})
+    with pytest.raises(SpotifyNoConfigurado):
+        radio.encender()
+    assert not radio.encendida
+
+
+def test_encender_retomando_una_ajena_de_spotify_sin_premium_falla():
+    from cassette_fm.reproductores import SpotifyNoConfigurado
+    puede = [True]
+    radio, rep, estado, _ = crear_sin_premium(puede=puede)
+    radio.sintonizar_ajena("juan", est("Rock", "spotify"))
+    radio.dormir()
+    puede[0] = False
+    with pytest.raises(SpotifyNoConfigurado):
+        radio.encender()
+    assert not radio.encendida
+
+
+def test_despertar_para_red_sin_premium_no_levanta_ni_enciende():
+    radio, rep, *_ = crear_sin_premium(nombres=("A",), fuentes={"A": "spotify"})
+    radio.despertar_para_red()
+    assert not radio.encendida and rep.sintonizadas() == []
+
+
+def test_perder_premium_con_una_de_spotify_sonando_apaga_con_aviso():
+    from cassette_fm.reproductores import SOLO_PREMIUM
+    puede = [True]
+    radio, rep, estado, _ = crear_sin_premium(fuentes={"A": "spotify"}, puede=puede)
+    cambios = []
+    radio.al_cambiar = lambda: cambios.append(1)
+    radio.sintonizar("A")
+    puede[0] = False
+    cambios.clear()
+    radio.spotify_cambio(False)
+    assert not radio.encendida and rep.llamadas[-1] == ("detener",)
+    aviso = radio.estado()["aviso"]
+    assert (aviso["emisora"], aviso["texto"]) == ("A", SOLO_PREMIUM)
+    assert ("A", SOLO_PREMIUM) in radio.avisos and cambios
+
+
+def test_perder_premium_con_una_ajena_de_spotify_sonando_apaga_con_aviso():
+    from cassette_fm.reproductores import SOLO_PREMIUM
+    puede = [True]
+    radio, rep, estado, _ = crear_sin_premium(puede=puede)
+    radio.sintonizar_ajena("juan", est("Rock", "spotify"))
+    puede[0] = False
+    radio.spotify_cambio(False)
+    assert not radio.encendida and ("Rock", SOLO_PREMIUM) in radio.avisos
+    assert radio.sintonia() == ("juan", "Rock")
+
+
+def test_perder_premium_con_una_de_carpetas_sonando_solo_avisa_el_cambio():
+    puede = [True]
+    radio, rep, estado, _ = crear_sin_premium(fuentes={"B": "spotify"}, puede=puede)
+    cambios = []
+    radio.al_cambiar = lambda: cambios.append(1)
+    radio.sintonizar("A")
+    cambios.clear()
+    puede[0] = False
+    radio.spotify_cambio(False)
+    assert radio.encendida and radio.estado()["aviso"] is None and cambios and radio.avisos == []
+
+
+def test_recuperar_premium_avisa_el_cambio_sin_tocar_la_radio():
+    puede = [False]
+    radio, rep, estado, _ = crear_sin_premium(puede=puede)
+    cambios = []
+    radio.al_cambiar = lambda: cambios.append(1)
+    puede[0] = True
+    radio.spotify_cambio(True)
+    assert cambios and not radio.encendida
+    assert radio.estado()["spotify"] is True
+
+
+def test_la_alterna_tras_una_falla_no_es_una_de_spotify_sin_premium():
+    radio, rep, estado, _ = crear_sin_premium(nombres=("A", "B", "C"), fuentes={"B": "spotify"})
+    radio.sintonizar("A")
+    rep.al_fallar(est("A"), "no suena")
+    assert rep.sintonizadas()[-1] == "C"

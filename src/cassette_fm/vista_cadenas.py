@@ -49,9 +49,15 @@ def presencia(ajenas, propio: str | None) -> dict:
     return {"escuchando": _escuchando(ajenas, propio)}
 
 
+def _tipo(valor) -> str:
+    """"spotify" o "mp3" (lo que no se entiende, o un directorio viejo que no lo dice, cuenta como "mp3")."""
+    return "spotify" if valor == "spotify" else "mp3"
+
+
 def cadenas(radio, ajenas, propio: str | None) -> dict:
     """La cadena propia primero (todas las emisoras de la radio; `usuario` es el propio o "" sin cuenta) y después las
-    del directorio. `oyentes`: de la presencia, sin la cuenta propia."""
+    del directorio. `oyentes`: de la presencia, sin la cuenta propia. `tipo` ("spotify" | "mp3") y `disponible`: una
+    emisora de Spotify no está disponible si esta PC no puede tocar Spotify (`radio.estado()["spotify"]`)."""
     yo = propio or ""
     oyentes: dict[tuple[str, str], list[dict]] = {}
     for e in _escuchando(ajenas, propio):
@@ -60,13 +66,17 @@ def cadenas(radio, ajenas, propio: str | None) -> dict:
             {"usuario": e["usuario"], "nombre": e["nombre"] if isinstance(e.get("nombre"), str) else e["usuario"]})
     directorio = _directorio(ajenas)
     nombre = next((c["nombre"] for c in directorio if c["usuario"] == propio), yo)
-    iconos = radio.estado().get("iconos") or {}
+    estado = radio.estado()
+    iconos = estado.get("iconos") or {}
+    puede_spotify = estado.get("spotify", True)
     emisoras = []
     for e in radio.estaciones():
         ruta = iconos.get(e.nombre)
         version = _version_logo(Path(ruta)) if ruta else None
+        tipo = _tipo(e.fuente)
         emisoras.append({"nombre": e.nombre, "icono": url_icono(yo, e.nombre, version) if version else None,
-                         "oyentes": oyentes.get((yo, e.nombre), [])})
+                         "oyentes": oyentes.get((yo, e.nombre), []), "tipo": tipo,
+                         "disponible": tipo != "spotify" or bool(puede_spotify)})
     resultado = [{"usuario": yo, "nombre": nombre, "emisoras": emisoras}]
     for c in directorio:
         if c["usuario"] == propio:
@@ -76,9 +86,11 @@ def cadenas(radio, ajenas, propio: str | None) -> dict:
             if not isinstance(e, dict) or not _texto(e.get("nombre")):
                 continue
             version = e.get("icono")
+            tipo = _tipo(e.get("tipo"))
             emisoras.append({"nombre": e["nombre"],
                              "icono": url_icono(c["usuario"], e["nombre"], version) if _texto(version) else None,
-                             "oyentes": oyentes.get((c["usuario"], e["nombre"]), [])})
+                             "oyentes": oyentes.get((c["usuario"], e["nombre"]), []), "tipo": tipo,
+                             "disponible": tipo != "spotify" or bool(puede_spotify)})
         resultado.append({"usuario": c["usuario"], "nombre": c["nombre"], "emisoras": emisoras})
     return {"cadenas": resultado}
 

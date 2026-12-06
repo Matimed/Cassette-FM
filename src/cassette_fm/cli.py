@@ -321,8 +321,10 @@ def _emisora_de_otra_cadena(puerto: int, texto: str) -> tuple[str, str] | None:
     return None
 
 
-def _imprimir_cadenas(datos: dict, estado: dict) -> None:
-    """Cada cadena con sus emisoras: `▶` en la que suena y `🎧` quién más la escucha."""
+def _imprimir_cadenas(datos: dict, estado: dict, color: bool | None = None) -> None:
+    """Cada cadena con sus emisoras: `▶` en la que suena y `🎧` quién más la escucha. Las que esta PC no puede tocar
+    (`disponible` en false: Spotify sin Premium) llevan el aviso y, en una terminal, van en gris."""
+    color = sys.stdout.isatty() if color is None else color
     sonando = (estado.get("usuario"), estado.get("estacion")) if estado.get("encendida") else None
     for i, cadena in enumerate(datos.get("cadenas") or []):
         propia = i == 0
@@ -333,7 +335,12 @@ def _imprimir_cadenas(datos: dict, estado: dict) -> None:
             suena = sonando is not None and e["nombre"] == sonando[1] and (
                 sonando[0] is None if propia else sonando[0] == usuario)
             oyentes = ", ".join(o.get("nombre") or o.get("usuario") or "" for o in e.get("oyentes") or [])
-            print(f"  {'▶' if suena else ' '} {e['nombre']}{f'  🎧 {oyentes}' if oyentes else ''}")
+            linea = f"  {'▶' if suena else ' '} {e['nombre']}{f'  🎧 {oyentes}' if oyentes else ''}"
+            if e.get("disponible") is False:
+                linea += "  (solo con Spotify Premium)"
+                if color:
+                    linea = f"\033[2m{linea}\033[0m"
+            print(linea)
 
 
 def _modulo_waybar(puerto: int) -> None:

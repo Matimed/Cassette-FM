@@ -9,6 +9,7 @@ from cassette_fm.api import crear_servidor
 from cassette_fm.audio_router import AudioRouter, AudioRouterError
 from cassette_fm.avisos import Notificador
 from cassette_fm.bajada_piezas import BajadaPiezas
+from cassette_fm.capacidad_spotify import CapacidadSpotify
 from cassette_fm.cliente_dj import ClienteDJ
 from cassette_fm.config import Config, ConfigDJ, Rutas, cargar_estado, guardar_estado
 from cassette_fm.emisora_web import CreadorWeb
@@ -293,9 +294,15 @@ def servir(config: Config, rutas: Rutas, avisar: Callable[[str, str], None] | No
                                         rutas.planificador, rutas.clips,
                                         gracia_segundos=config.dj.tolerancia_desfase_segundos)
             extra_radio["planificador"] = planificador
+    # si esta PC puede tocar Spotify (Soloist y cuenta Premium): las emisoras de Spotify se ven pero no suenan sin eso
+    capacidad = CapacidadSpotify(config.spotify, cliente)
     radio = Radio(reproductor, estaciones, estado,
                   guardar=lambda e: guardar_estado(rutas.estado, e),
-                  escanear=escanear, avisar=avisar, iconos=catalogo.iconos, router=router, **extra_radio)
+                  escanear=escanear, avisar=avisar, iconos=catalogo.iconos, router=router,
+                  puede_spotify=capacidad.puede, **extra_radio)
+    capacidad.al_cambiar = radio.spotify_cambio
+    if cliente is not None:
+        capacidad.arrancar(parar)
     # teclas multimedia y botones del parlante; sin bus de sesión la radio anda igual. La instancia de desarrollo
     # (`mpris = false`) no se anuncia, así no le saca las teclas a la de siempre
     mpris = None
