@@ -5,7 +5,7 @@ status: in-progress
 type: feature
 priority: normal
 created_at: 2026-12-06T22:19:25Z
-updated_at: 2026-12-06T22:29:56Z
+updated_at: 2026-12-06T23:19:41Z
 parent: CASSETTE-FM-k960
 blocked_by:
     - CASSETTE-FM-srr5
@@ -33,3 +33,14 @@ Segunda fase de CASSETTE-FM-srr5: hoy solo `cassette nueva` y el applet de Cinna
   - **logo:** no se acepta una ruta. En todo caso, una imagen subida con tope de tamaño y tipo verificado.
 - **Topes:** límite de pedidos de creación por hora y aviso en la PC de cada emisora creada desde la web.
 - **Tests:** tests adversariales con nombres y links maliciosos (`..`, `/`, `$(...)`, `;`, NUL, unicode raro, rutas absolutas, symlinks que salen de la raíz) y revisión de seguridad antes de cerrar.
+
+
+
+**Decisión del usuario (06/12/2026), publicación:** las emisoras creadas desde la web se publican solas en la cadena (opción B). La web es sobre todo para emisoras públicas.
+- **El riesgo que se acepta:** una sesión robada podría publicar una carpeta de `~/Música` que el dueño no quería compartir.
+- **Lo que lo acota:**
+  - el aviso de escritorio en la PC por cada creación;
+  - el tope de 10 por hora;
+  - que con Spotify solo sirven las playlists propias o colaborativas del dueño, cuyo id no viaja al sitio.
+
+Lo propuso la revisión de seguridad (MEDIA 3); la alternativa A era que nacieran sin publicar.
