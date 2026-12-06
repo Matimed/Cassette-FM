@@ -619,7 +619,8 @@ class CassetteApplet extends Applet.TextIconApplet {
     }
 }
 
-// El modal de "Nueva emisora…": nombre, playlist, idioma y voz; crea la emisora con `cassette nueva`.
+// El modal de "Nueva emisora…": nombre, origen (playlist de Spotify o carpeta de música), idioma y voz; crea la
+// emisora con `cassette nueva`.
 // Compone un ModalDialog en vez de heredarlo: una subclase GObject no se puede volver a registrar al recargar el applet.
 class DialogoEmisora {
     constructor(applet) {
@@ -644,10 +645,12 @@ class DialogoEmisora {
         const campo = (pista) => new St.Entry({ style_class: "run-dialog-entry", hint_text: pista, can_focus: true,
                                                x_expand: true });
         this._nombre = campo("Synthwave F.M.");
-        this._link = campo("https://open.spotify.com/playlist/…");
+        this._origen = campo("link de playlist de Spotify o carpeta");
+        this._botonCarpeta = new St.Button({ label: "Carpeta…", style_class: "dialog-button", can_focus: true });
+        this._botonCarpeta.connect("clicked", () => this._alElegirCarpeta());
         caja.add_child(fila("Nombre", this._nombre));
-        caja.add_child(fila("Playlist", this._link));
-        for (const campo of [this._nombre, this._link]) campo.clutter_text.connect("activate", () => this._alEnter());
+        caja.add_child(fila("Origen", this._origen, this._botonCarpeta));
+        for (const campo of [this._nombre, this._origen]) campo.clutter_text.connect("activate", () => this._alEnter());
 
         const filaIdioma = fila("Idioma");
         this._botonesIdioma = [["", "Cualquiera"], ["es", "Español"], ["en", "Inglés"]].map(([idioma, texto]) => {
@@ -804,21 +807,31 @@ class DialogoEmisora {
         });
     }
 
-    // "Examinar…": zenity elige la imagen. Mientras está abierto, el modal suelta el teclado y el mouse y se esconde
-    // (si no, la ventana de zenity queda tapada e inalcanzable); al cerrarse, vuelve.
-    _alExaminar() {
+    // "Examinar…" y "Carpeta…": zenity elige la imagen o la carpeta. Mientras está abierto, el modal suelta el teclado
+    // y el mouse y se esconde (si no, la ventana de zenity queda tapada e inalcanzable); al cerrarse, vuelve.
+    _elegirConZenity(argumentos, alElegir, errorAlAbrir) {
         this._cortarMuestra();
         this._dialogo.popModal();
         this._dialogo.hide();
-        this._applet._correr("zenity", AppletDir.logic.argumentosExaminar(), LIMITE_EXAMINAR_SEGUNDOS, (r) => {
+        this._applet._correr("zenity", argumentos, LIMITE_EXAMINAR_SEGUNDOS, (r) => {
             if (this._cerrado) return;
             this._dialogo.show();
             this._dialogo.pushModal();
             const ruta = r.error ? null : AppletDir.logic.rutaElegida(r.codigo, r.stdout);
-            if (ruta) this._icono = ruta;
-            else if (r.error) this._mostrarError("No pude abrir el selector de imágenes: " + r.error);
+            if (ruta) alElegir(ruta);
+            else if (r.error) this._mostrarError(errorAlAbrir + r.error);
             this._refrescar();
         });
+    }
+
+    _alExaminar() {
+        this._elegirConZenity(AppletDir.logic.argumentosExaminar(), (ruta) => { this._icono = ruta; },
+                              "No pude abrir el selector de imágenes: ");
+    }
+
+    _alElegirCarpeta() {
+        this._elegirConZenity(AppletDir.logic.argumentosCarpeta(), (ruta) => { this._origen.set_text(ruta); },
+                              "No pude abrir el selector de carpetas: ");
     }
 
     _cortarMuestra() {
@@ -843,12 +856,12 @@ class DialogoEmisora {
         // un botón no reactivo tampoco responde a su tecla (Enter, Escape): no hay doble `cassette nueva`
         this._crear.reactive = !si;
         this._cancelar.reactive = !si;
-        for (const campo of [this._nombre, this._link]) {
+        for (const campo of [this._nombre, this._origen]) {
             campo.reactive = !si;
             campo.clutter_text.editable = !si;
         }
         for (const boton of [this._botonVoz, this._botonMuestra, this._botonExaminar, this._botonQuitarLogo,
-                             ...this._botonesIdioma, ...this._opciones.get_children()])
+                             this._botonCarpeta, ...this._botonesIdioma, ...this._opciones.get_children()])
             boton.reactive = !si;
         if (!si) this._refrescar();     // el ▶ vuelve a depender de la voz elegida
     }
@@ -860,15 +873,15 @@ class DialogoEmisora {
 
     _alCrear() {
         const nombre = this._nombre.get_text();
-        const link = this._link.get_text();
-        const falta = AppletDir.logic.faltante(nombre, link);
+        const origen = this._origen.get_text();
+        const falta = AppletDir.logic.faltante(nombre, origen);
         if (falta) {
             this._mostrarError(falta);
             return;
         }
         this._error.hide();
         this._ocupado(true);
-        const argumentos = AppletDir.logic.argumentosNueva(nombre, link, this._seleccion, this._icono);
+        const argumentos = AppletDir.logic.argumentosNueva(nombre, origen, this._seleccion, this._icono);
         this._applet._correr("cassette", argumentos, LIMITE_NUEVA_SEGUNDOS, (r) => {
             if (!r.error && r.codigo === 0) {
                 this._cerrar();

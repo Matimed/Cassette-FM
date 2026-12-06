@@ -157,8 +157,9 @@ test("cambiar a un idioma que la voz no habla la vuelve a Al azar", () => {
 
 test("faltante", () => {
   assert.equal(L.faltante("  ", "x"), "Falta el nombre");
-  assert.equal(L.faltante("Sing", " "), "Falta el link de la playlist");
+  assert.equal(L.faltante("Sing", " "), "Falta la playlist o la carpeta");
   assert.equal(L.faltante("Sing", "x"), null);
+  assert.equal(L.faltante("Sing", "/home/x/Música/Rock"), null);
 });
 
 test("argumentosNueva: cada dato es un argumento, sin shell; las opciones antes de -- y del nombre", () => {
@@ -210,6 +211,16 @@ test("argumentosExaminar y rutaElegida", () => {
   assert.equal(L.rutaElegida(0, "/a/b c.png\n"), "/a/b c.png");
   assert.equal(L.rutaElegida(1, ""), null);
   assert.equal(L.rutaElegida(0, "\n"), null);
+});
+
+test("argumentosCarpeta: zenity elige una carpeta", () => {
+  assert.deepEqual(L.argumentosCarpeta(), ["--file-selection", "--directory", "--title=Carpeta de la emisora"]);
+  assert.equal(L.rutaElegida(0, "/home/x/Música/Rock\n"), "/home/x/Música/Rock");
+});
+
+test("argumentosNueva con una carpeta: la ruta va donde iba el link", () => {
+  assert.deepEqual(L.argumentosNueva("Rock", "/home/x/Mi música/Rock", { idioma: "", voz: null }),
+                   ["nueva", "--", "Rock", "/home/x/Mi música/Rock"]);
 });
 
 // --- el dial ---

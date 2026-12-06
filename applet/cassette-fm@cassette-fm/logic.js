@@ -123,20 +123,26 @@ function elegirIdioma(seleccion, idioma) {
     return { idioma: idioma, voz: habla ? seleccion.voz : null };
 }
 
-function faltante(nombre, link) {
+function faltante(nombre, origen) {
     if (!nombre.trim()) return "Falta el nombre";
-    if (!link.trim()) return "Falta el link de la playlist";
+    if (!origen.trim()) return "Falta la playlist o la carpeta";
     return null;
 }
 
 // Los argumentos de `cassette nueva`, uno por elemento: el proceso se lanza sin shell. Las opciones van antes de
-// "--" para que un nombre que empieza con "-" no se tome como opción.
-function argumentosNueva(nombre, link, seleccion, icono) {
+// "--" para que un nombre que empieza con "-" no se tome como opción. El origen es el link de una playlist de
+// Spotify o la ruta de una carpeta con música: `cassette nueva` distingue cuál es.
+function argumentosNueva(nombre, origen, seleccion, icono) {
     const args = ["nueva"];
     if (seleccion.voz) args.push("--voz", seleccion.voz.alias);
     if (seleccion.idioma !== "") args.push("--idioma", seleccion.idioma);
     if (icono) args.push("--icono=" + icono);
-    return args.concat(["--", nombre, link]);
+    return args.concat(["--", nombre, origen]);
+}
+
+// "Carpeta…" del origen: zenity elige la carpeta con la música de la emisora (su ruta sale por `rutaElegida`).
+function argumentosCarpeta() {
+    return ["--file-selection", "--directory", "--title=Carpeta de la emisora"];
 }
 
 // "Examinar…" del logo: zenity elige la imagen (el filtro distingue mayúsculas).
@@ -511,7 +517,7 @@ if (typeof module !== "undefined") {
     module.exports = {
         etiqueta, tooltip, accionDeRueda, crearLimitador, pedidoHttp, parsearRespuesta,
         parsearVoces, idiomaBase, vocesDelIdioma, etiquetaDeVoz, elegirVoz, elegirIdioma, faltante, argumentosNueva,
-        mensajeDeError, argumentosMuestra, botonMuestra, rutaDeMuestra, argumentosExaminar, rutaElegida,
+        mensajeDeError, argumentosMuestra, botonMuestra, rutaDeMuestra, argumentosExaminar, argumentosCarpeta, rutaElegida,
         filaDial, teclaDial, muteada, crearCola, barraVolumen, iconoDe, volumenTrasRespuesta, receptorTrasVolumen,
         parsearUrlServidor, idEstacion, planRemoto, estadoRemoto, parsearReceptor, parsearIconos, musicaSonando,
         TIMEOUT_MS, TIMEOUT_SINTONIZAR_MS, timeoutDe, claveEmisora, cadenasODeEstado, esLaQueSuena, rotuloCadena,

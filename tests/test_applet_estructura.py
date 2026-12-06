@@ -87,7 +87,7 @@ def test_mientras_crea_se_bloquea_todo_el_modal():
     js = _js()
     cuerpo = js[js.index("    _ocupado(si) {"):]
     cuerpo = cuerpo[:cuerpo.index("\n    }\n")]
-    for widget in ("this._nombre", "this._link", "this._botonVoz", "this._botonesIdioma", "this._opciones",
+    for widget in ("this._nombre", "this._origen", "this._botonCarpeta", "this._botonVoz", "this._botonesIdioma", "this._opciones",
                    "this._crear", "this._cancelar"):
         assert widget in cuerpo, widget
 
@@ -107,6 +107,16 @@ def test_el_modal_elige_el_logo_con_zenity_y_lo_bloquea_al_crear():
     cuerpo = js[js.index("    _ocupado(si) {"):]
     cuerpo = cuerpo[:cuerpo.index("\n    }\n")]
     assert "this._botonExaminar" in cuerpo and "this._botonQuitarLogo" in cuerpo
+
+
+def test_el_modal_elige_la_carpeta_con_zenity_igual_que_el_logo():
+    js = _js()
+    assert "argumentosCarpeta" in js
+    for donde in ("_alExaminar()", "_alElegirCarpeta()"):
+        assert "this._elegirConZenity(" in _cuerpo(js, donde), donde
+    cuerpo = _cuerpo(js, "_elegirConZenity(argumentos, alElegir, errorAlAbrir)")
+    assert "this._dialogo.popModal()" in cuerpo and "this._dialogo.hide()" in cuerpo
+    assert "this._dialogo.show()" in cuerpo and "this._dialogo.pushModal()" in cuerpo
 
 
 def _cuerpo(js, firma):
