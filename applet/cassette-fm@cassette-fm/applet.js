@@ -10,6 +10,7 @@ const ByteArray = imports.byteArray;
 const Clutter = imports.gi.Clutter;
 const Gio = imports.gi.Gio;
 const GLib = imports.gi.GLib;
+const Pango = imports.gi.Pango;
 const St = imports.gi.St;
 
 const UUID = "cassette-fm@cassette-fm";
@@ -350,7 +351,13 @@ class CassetteApplet extends Applet.TextIconApplet {
         const menu = AppletDir.logic.menuCadenas(this._cadenas || AppletDir.logic.cadenasODeEstado({ codigo: 0, datos: null }, estado), estado);
         const entrada = (e) => {
             const item = new PopupMenu.PopupMenuItem(e.texto, { reactive: e.estacion !== null });
-            if (e.estacion !== null) item.connect("activate", () => this._sintonizarEn(e.usuario, e.estacion));
+            if (e.estacion !== null && e.disponible === false) {
+                // una de Spotify que esta PC no puede tocar (sin Premium): se ve en gris y avisa en vez de sintonizar
+                item.label.style = "color: #888;";
+                item.connect("activate", () => Main.notify("cassette-fm", AppletDir.logic.SOLO_PREMIUM));
+            } else if (e.estacion !== null) {
+                item.connect("activate", () => this._sintonizarEn(e.usuario, e.estacion));
+            }
             return item;
         };
         if (menu.plano) {           // una sola cadena: las emisoras sueltas, como siempre
@@ -1082,6 +1089,7 @@ class Dial {
         for (const e of this._cadenas[i].emisoras) {
             const gicon = this._gicon(i, e.nombre);
             const logo = new St.Icon({ gicon: gicon, icon_size: DIAL_GRANDE, reactive: true, opacity: 0 });
+            if (!AppletDir.logic.disponible(e)) logo.add_effect(new Clutter.DesaturateEffect({ factor: 1.0 }));   // sin Premium: en gris
             logo.set_pivot_point(0.5, 0.5);
             logo.set_y(DIAL_OYENTES_ALTO);
             logo.connect("button-press-event", () => {
@@ -1177,10 +1185,26 @@ class Dial {
         this._cadena.visible = this._cadenas.length > 1;
         if (this._cadena.visible) this._cadena.text = AppletDir.logic.rotuloCadena(this._cadenas[this._i], this._i);
         const cadena = this._cadenas[this._i];
-        this._nombre.text = AppletDir.logic.nombreDelDial(this._actual, this._estado, this._cadenas[0].usuario,
-                                                           cadena ? cadena.usuario : "");     // "· fuera del aire" si no tiene audio
-        this._ayuda.text = this._muteada && this._volumen > 0 ? "Muteada" : AppletDir.logic.barraVolumen(this._volumen);
+        const disponible = AppletDir.logic.emisoraDisponible(cadena, this._actual);
+        // "· fuera del aire" si no tiene audio; en gris si esta PC no la puede tocar (y SOLO_PREMIUM abajo)
+        this._ponerTexto(this._nombre, AppletDir.logic.nombreDelDial(this._actual, this._estado, this._cadenas[0].usuario,
+                                                                     cadena ? cadena.usuario : ""), !disponible);
+        this._ponerTexto(this._ayuda, AppletDir.logic.ayudaDelDial(disponible, this._muteada, this._volumen), false);
         this._centrar();
+    }
+
+    // El texto de uno de los renglones de abajo: SOLO_PREMIUM no entra en una línea y baja de renglón; `gris`, el nombre
+    // de una emisora que no se puede tocar.
+    _ponerTexto(label, texto, gris) {
+        const largo = texto === AppletDir.logic.SOLO_PREMIUM;
+        const esNombre = label === this._nombre;
+        label.style = "font-size: " + (largo ? "1em" : esNombre ? "1.5em" : "1.25em") + ";"
+                      + (esNombre && !largo ? " font-weight: bold;" : "")
+                      + " color: " + (gris ? "#888" : esNombre ? "#fff" : "rgba(255,255,255,0.8)") + "; text-align: center;";
+        label.clutter_text.line_wrap = largo;
+        label.clutter_text.line_wrap_mode = Pango.WrapMode.WORD_CHAR;
+        label.clutter_text.ellipsize = largo ? Pango.EllipsizeMode.NONE : Pango.EllipsizeMode.END;
+        label.text = texto;
     }
 
     _centrar() {
@@ -1193,9 +1217,21 @@ class Dial {
 
     _mostrarAviso(texto) {
         this._cadena.visible = false;
-        this._nombre.text = texto;
-        this._ayuda.text = " ";
+        this._ponerTexto(this._nombre, texto, false);
+        this._ponerTexto(this._ayuda, " ", false);
         this._centrar();
+    }
+
+    // Un aviso que se va solo a los DIAL_AVISO_MS (vuelven los textos de siempre), sin cerrar el dial.
+    _avisoPasajero(texto) {
+        this._mostrarAviso(texto);
+        if (this._avisoTimer) Mainloop.source_remove(this._avisoTimer);
+        this._avisoTimer = Mainloop.timeout_add(DIAL_AVISO_MS, () => {
+            this._avisoTimer = 0;
+            if (!this._cerrado) this._refrescarTextos();
+            return false;
+        });
+        this._reiniciarCierre();
     }
 
     _avisarYCerrar(texto) {
@@ -1215,8 +1251,11 @@ class Dial {
     }
 
     _alTecla(event) {
-        const accion = AppletDir.logic.teclaDial(_nombreDeTecla(event.get_key_symbol()));
-        if (accion === "cerrar") this.cerrar();
+        const tecla = _nombreDeTecla(event.get_key_symbol());
+        const accion = AppletDir.logic.teclaDial(tecla);
+        if (accion === "cerrar" && AppletDir.logic.esEnter(tecla) && this._estado && !this._actualDisponible())
+            this._avisoPasajero(AppletDir.logic.SOLO_PREMIUM);      // Enter sobre una que no se puede tocar: el aviso, y no cierra
+        else if (accion === "cerrar") this.cerrar();
         else if (accion === "anterior") this._mover(-1);
         else if (accion === "siguiente") this._mover(+1);
         else if (accion === "cadenaAnterior") this._cambiarCadena(-1);
@@ -1225,6 +1264,11 @@ class Dial {
         else if (accion === "bajar") this._cambiarVolumen(-DIAL_PASO_VOLUMEN);
         else if (accion === "alternar") this._alternar();
         return Clutter.EVENT_STOP;
+    }
+
+    // ¿Se puede sintonizar la emisora centrada? (las de Spotify sin Premium se ven pero no se tocan).
+    _actualDisponible() {
+        return AppletDir.logic.emisoraDisponible(this._cadenas[this._i], this._actual);
     }
 
     _mover(paso) {
@@ -1275,6 +1319,11 @@ class Dial {
         const yaPedida = this._pedida && this._pedida.usuario === usuario && this._pedida.estacion === nombre;
         this._actual = nombre;
         if (nombre !== null) this._recordadas.set(usuario, nombre);
+        if (nombre !== null && !this._actualDisponible()) {
+            this._ubicar(true);         // se ve (con SOLO_PREMIUM abajo) pero no se sintoniza: la radio sigue con lo que sonaba
+            this._refrescarTextos();
+            return;
+        }
         if (nombre === null || (yaPedida && AppletDir.logic.esLaQueSuena(this._estado, propio, usuario, nombre))) {
             this._ubicar(true);         // ya suena (o la cadena no tiene emisoras): solo se centra
             this._refrescarTextos();
@@ -1345,14 +1394,7 @@ class Dial {
         if (this._numeroRespondido !== this._numeroPedido) return;     // ya se pidió otra: el error del viejo no cuenta
         this._sintonizando = false;
         this._vigilia++;
-        this._mostrarAviso((r.datos && r.datos.error) || "no pude sintonizarla");
-        if (this._avisoTimer) Mainloop.source_remove(this._avisoTimer);
-        this._avisoTimer = Mainloop.timeout_add(DIAL_AVISO_MS, () => {
-            this._avisoTimer = 0;
-            if (!this._cerrado) this._refrescarTextos();
-            return false;
-        });
-        this._reiniciarCierre();
+        this._avisoPasajero((r.datos && r.datos.error) || "no pude sintonizarla");
     }
 
     // Mira cada tanto si ya suena la música de la emisora elegida; entonces sí empieza la cuenta del cierre (DIAL_CIERRE_MS). Cada nueva
@@ -1361,7 +1403,8 @@ class Dial {
         if (this._vigiliaTimer) Mainloop.source_remove(this._vigiliaTimer);
         this._vigiliaTimer = 0;
         if (this._cerrado || vigilia !== this._vigilia) return;
-        this._applet._musicaSonando(this._cadenas[0].usuario, this._cadenas[this._i].usuario, this._actual,
+        // la última que se pidió: la centrada puede ser una que no se puede tocar (no se pidió)
+        this._applet._musicaSonando(this._cadenas[0].usuario, this._pedida.usuario, this._pedida.estacion,
                                     this._temaAntes, (suena) => {
             if (this._cerrado || vigilia !== this._vigilia) return;
             if (suena) {

@@ -206,3 +206,61 @@ def test_fuera_del_aire_dice_lo_mismo_en_todas_las_puntas():
         m = re.search(r'FUERA_DEL_AIRE = "([^"]+)"', (RAIZ / ruta).read_text(encoding="utf-8"))
         textos.append(m.group(1))
     assert textos == [L.FUERA_DEL_AIRE, L.FUERA_DEL_AIRE] == ["fuera del aire", "fuera del aire"]
+
+
+SIN_PREMIUM = [
+    {"usuario": "yo", "nombre": "Yo", "emisoras": [
+        {"nombre": "Rock", "tipo": "mp3", "disponible": True, "icono": None, "oyentes": []},
+        {"nombre": "Pop", "tipo": "spotify", "disponible": False, "icono": None, "oyentes": []}]},
+    {"usuario": "juan", "nombre": "Juan", "emisoras": [
+        {"nombre": "Lista", "tipo": "spotify", "disponible": False, "icono": None,
+         "oyentes": [{"usuario": "ana", "nombre": "Ana"}]},
+        {"nombre": "Cumbia", "tipo": "mp3", "disponible": True, "icono": None, "oyentes": []}]},
+    {"usuario": "eva", "nombre": "Eva", "emisoras": [
+        {"nombre": "Solo", "tipo": "spotify", "disponible": False, "icono": None, "oyentes": []}]},
+]
+
+
+def test_solo_premium_y_disponible():
+    assert L.SOLO_PREMIUM == "Solo disponible con una cuenta de Spotify Premium"
+    assert L.disponible({"nombre": "A"}) is True                  # ausente: radio vieja
+    assert L.disponible({"nombre": "A", "disponible": True}) is True
+    assert L.disponible({"nombre": "A", "disponible": False}) is False
+
+
+def test_emisora_disponible():
+    assert L.emisora_disponible(SIN_PREMIUM[0], "Pop") is False
+    assert L.emisora_disponible(SIN_PREMIUM[0], "Rock") is True
+    assert L.emisora_disponible(SIN_PREMIUM[0], "Nada") is True
+    assert L.emisora_disponible(SIN_PREMIUM[0], None) is True
+
+
+def test_emisora_al_entrar_prefiere_una_disponible():
+    assert L.emisora_al_entrar(SIN_PREMIUM[1], None) == "Cumbia"      # la de los oyentes no se puede tocar
+    assert L.emisora_al_entrar(SIN_PREMIUM[1], "Lista") == "Lista"    # la recordada se respeta
+    assert L.emisora_al_entrar(SIN_PREMIUM[2], None) == "Solo"        # si no hay ninguna, la primera
+    assert L.emisora_al_entrar(SIN_PREMIUM[0], None) == "Rock"
+
+
+def test_dial_inicial_sin_lo_que_suena_abre_en_una_disponible():
+    c = L.cadenas_del_dial(SIN_PREMIUM)
+    assert L.dial_inicial(c, {"encendida": True, "estacion": "Cumbia", "usuario": "juan"}) == (1, "Cumbia")
+    assert L.dial_inicial(c, None) == (0, "Rock")
+
+
+def test_ayuda_del_dial():
+    assert L.ayuda_del_dial(False, False, 50) == L.SOLO_PREMIUM
+    assert L.ayuda_del_dial(True, False, 50) == L.barra_volumen(50)
+    assert L.ayuda_del_dial(True, True, 50) == "Muteada"
+    assert L.ayuda_del_dial(True, True, 0) == "Apagada"
+
+
+def test_es_enter():
+    assert L.es_enter("Return") and L.es_enter("KP_Enter")
+    assert not L.es_enter("Escape") and not L.es_enter(None)
+
+
+def test_solo_premium_dice_lo_mismo_en_el_applet():
+    m = re.search(r'SOLO_PREMIUM = "([^"]+)"',
+                  (RAIZ / "applet/cassette-fm@cassette-fm/logic.js").read_text(encoding="utf-8"))
+    assert m.group(1) == L.SOLO_PREMIUM

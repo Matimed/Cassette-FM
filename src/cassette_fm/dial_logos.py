@@ -12,6 +12,10 @@ from typing import Callable
 # (logic.js), la terminal, este dial y la web.
 FUERA_DEL_AIRE = "fuera del aire"
 
+# Lo que se avisa al querer sintonizar una emisora de Spotify en una PC que no puede tocarla (sin Premium): el mismo
+# texto que la radio, el applet (logic.js), la terminal y la web.
+SOLO_PREMIUM = "Solo disponible con una cuenta de Spotify Premium"
+
 # --- las medidas y los tiempos de applet.js ---
 
 GRANDE = 160            # el logo de la emisora actual
@@ -61,6 +65,25 @@ def fila_dial(estaciones: list[str], actual: str | None, lado: int = LADO) -> li
     return [(estaciones[(i + d) % n], d) for d in range(-izquierda, derecha + 1)]
 
 
+def disponible(emisora: dict | None) -> bool:
+    """¿Se puede sintonizar? La radio dice `disponible: false` solo en las que esta PC no puede tocar; en una radio vieja
+    el campo no está y vale como disponible."""
+    return emisora is None or emisora.get("disponible") is not False
+
+
+def emisora_disponible(cadena: dict | None, nombre: str | None) -> bool:
+    """¿Está disponible la emisora `nombre` de la cadena? Una que no está en la cadena (o None) cuenta como disponible."""
+    emisora = next((e for e in (cadena or {}).get("emisoras") or [] if e.get("nombre") == nombre), None)
+    return disponible(emisora)
+
+
+def ayuda_del_dial(disponible_la_elegida: bool, muteada_local: bool, volumen: int) -> str:
+    """El renglón de abajo del dial: SOLO_PREMIUM si la emisora elegida no se puede tocar; si no, el volumen."""
+    if not disponible_la_elegida:
+        return SOLO_PREMIUM
+    return "Muteada" if muteada_local and volumen > 0 else barra_volumen(volumen)
+
+
 # Los nombres de GDK (Gdk.keyval_name): ▲ ▼ cambian de cadena; el volumen es + − y RePág/AvPág; el teclado numérico, con
 # y sin NumLock.
 _TECLAS = {
@@ -78,6 +101,11 @@ _TECLAS = {
 
 def tecla_dial(nombre: str | None) -> str | None:
     return _TECLAS.get(nombre) if nombre else None
+
+
+def es_enter(nombre: str | None) -> bool:
+    """Enter cierra el dial, salvo sobre una emisora que no se puede tocar: ahí muestra el aviso (Escape cierra siempre)."""
+    return nombre in ("Return", "KP_Enter")
 
 
 def muteada(estado: dict | None) -> bool:
@@ -168,14 +196,16 @@ def paso_ciclico(n: int, i: int, paso: int) -> int:
 
 
 def emisora_al_entrar(cadena: dict, recordada: str | None) -> str | None:
-    """La recordada; si no, la primera con oyentes; si no, la primera."""
-    nombres = [e["nombre"] for e in cadena.get("emisoras") or []]
-    if recordada is not None and recordada in nombres:
+    """La recordada; si no, la primera con oyentes; si no, la primera. De las dos últimas, las que se pueden tocar antes
+    que las que no (si no hay ninguna, la primera igual)."""
+    emisoras = cadena.get("emisoras") or []
+    if recordada is not None and recordada in [e["nombre"] for e in emisoras]:
         return recordada
-    con_oyentes = next((e["nombre"] for e in cadena.get("emisoras") or [] if e.get("oyentes")), None)
+    candidatas = [e for e in emisoras if disponible(e)] or emisoras
+    con_oyentes = next((e["nombre"] for e in candidatas if e.get("oyentes")), None)
     if con_oyentes is not None:
         return con_oyentes
-    return nombres[0] if nombres else None
+    return candidatas[0]["nombre"] if candidatas else None
 
 
 def dial_inicial(cadenas: list[dict], estado: dict | None) -> tuple[int, str | None]:
@@ -260,8 +290,11 @@ class Dial:
         if self.aviso is not None:
             return None, self.aviso, " "
         cadena = rotulo_cadena(self.cadenas[self.i], self.i) if len(self.cadenas) > 1 else None
-        ayuda = "Muteada" if self._muteada and self.volumen > 0 else barra_volumen(self.volumen)
-        return cadena, self._nombre_actual(), ayuda
+        return cadena, self._nombre_actual(), ayuda_del_dial(self.actual_disponible(), self._muteada, self.volumen)
+
+    def actual_disponible(self) -> bool:
+        """¿Se puede sintonizar la emisora centrada? (las de Spotify sin Premium se ven pero no se tocan)."""
+        return bool(self.cadenas) and emisora_disponible(self.cadenas[self.i], self.actual)
 
     def _nombre_actual(self) -> str:
         """La emisora centrada; si es la que suena y está fuera del aire, lo dice al lado."""
@@ -341,7 +374,10 @@ class Dial:
 
     def tecla(self, nombre: str | None) -> None:
         accion = tecla_dial(nombre)
-        if accion == "cerrar":
+        if accion == "cerrar" and es_enter(nombre) and self.estado and not self.actual_disponible():
+            self._reiniciar_cierre()
+            self._aviso_pasajero(SOLO_PREMIUM)      # Enter sobre una que no se puede tocar: el aviso, y no cierra
+        elif accion == "cerrar":
             self.cerrar()
         elif accion in ("anterior", "siguiente"):
             self.mover(-1 if accion == "anterior" else 1)
@@ -391,6 +427,11 @@ class Dial:
         self.actual = nombre
         if nombre is not None:
             self._recordadas[usuario] = nombre
+        if nombre is not None and not emisora_disponible(self.cadenas[self.i], nombre):
+            # se ve (con SOLO_PREMIUM abajo) pero no se sintoniza: la radio sigue con lo que sonaba
+            self._al_cambiar("fila", {"animado": True})
+            self._al_cambiar("textos", {})
+            return
         if nombre is None or (ya_pedida and es_la_que_suena(self.estado, propio, usuario, nombre)):
             self._al_cambiar("fila", {"animado": True})     # ya suena (o la cadena no tiene emisoras): solo se centra
             self._al_cambiar("textos", {})
@@ -501,7 +542,11 @@ class Dial:
             return                      # ya se pidió otra: el error del viejo no cuenta
         self._sintonizando = False
         self._vigilia += 1
-        self._mostrar_aviso((datos or {}).get("error") or "no pude sintonizarla")
+        self._aviso_pasajero((datos or {}).get("error") or "no pude sintonizarla")
+
+    def _aviso_pasajero(self, texto: str) -> None:
+        """Dice algo en lugar del nombre durante AVISO_MS, sin cerrar el dial."""
+        self._mostrar_aviso(texto)
         if self._aviso_timer is not None:
             self._cancelar(self._aviso_timer)
 
@@ -530,8 +575,8 @@ class Dial:
         if self.cerrado or vigilia != self._vigilia:
             return
         propio = self.cadenas[0].get("usuario")
-        usuario = self.cadenas[self.i].get("usuario")
-        actual = self.actual
+        # la última que se pidió: la centrada puede ser una que no se puede tocar (no se pidió)
+        usuario, actual = self._pedida
 
         def respuesta(codigo: int, datos: dict | None) -> None:
             if self.cerrado or vigilia != self._vigilia:

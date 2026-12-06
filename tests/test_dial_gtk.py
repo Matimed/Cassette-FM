@@ -73,6 +73,31 @@ def test_captura_dibuja_el_dial(tmp_path):
     assert 100 < alfa_recuadro < 200 and rojo_recuadro < 40  # el recuadro oscuro y semitransparente
 
 
+# el rojo y el verde de unos puntos de un PNG (premultiplicados, B G R A)
+LEER_COLORES = """
+import cairo, json, sys
+s = cairo.ImageSurface.create_from_png(sys.argv[1])
+d, paso = s.get_data(), s.get_stride()
+print(json.dumps([[d[y * paso + x * 4 + 2], d[y * paso + x * 4 + 1]] for x, y in json.loads(sys.argv[2])]))
+"""
+
+
+def test_captura_pone_en_gris_el_logo_de_una_no_disponible(tmp_path):
+    logos = tmp_path / "logos"
+    logos.mkdir()
+    for nombre in ("Dos", "Tres"):                           # "Dos" no está disponible (ver MUESTRA); "Tres" sí
+        _logo_rojo(logos / f"{nombre}.png")
+    r = _capturar(tmp_path, logos)
+    assert r.returncode == 0, r.stderr
+    medio, y = int(L.ANCHO_FILA / 2), L.OYENTES_ALTO + L.GRANDE // 2
+    puntos = [(medio + int(L.centro(1)), y), (medio + int(L.centro(2)), y)]
+    salida = subprocess.run([PYTHON, "-c", LEER_COLORES, str(tmp_path / "dial.png"), json.dumps(puntos)],
+                            capture_output=True, text=True, check=True)
+    (rojo_dos, verde_dos), (rojo_tres, verde_tres) = json.loads(salida.stdout)
+    assert verde_dos > 20 and abs(rojo_dos - verde_dos) <= 3     # gris: los canales iguales
+    assert rojo_tres > 20 and verde_tres == 0                    # la disponible sigue roja
+
+
 def test_captura_con_logo_roto(tmp_path):
     logos = tmp_path / "logos"
     logos.mkdir()

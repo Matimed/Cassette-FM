@@ -7,10 +7,11 @@ import time
 from dataclasses import dataclass
 from typing import Callable
 
-from cassette_fm.dial_logos import FUERA_DEL_AIRE
+from cassette_fm.dial_logos import FUERA_DEL_AIRE, SOLO_PREMIUM, disponible
 
 REFRESCO_SEGUNDOS = 5.0
 PASO_VOLUMEN = 5
+SOLO_CON_PREMIUM = "(solo con Spotify Premium)"       # al lado del nombre de las que esta PC no puede tocar
 AYUDA = "↑↓ emisora · ←→ cadena · Enter sintoniza · +− volumen · Espacio escuchar/parar · q salir"
 
 
@@ -23,6 +24,7 @@ class Fila:
     suena: bool = False
     oyentes: str = ""
     fuera_del_aire: bool = False    # suena, pero es de otra cadena y no tiene audio
+    disponible: bool = True         # False: es de Spotify y esta PC no la puede tocar (sin Premium)
 
 
 def armar_filas(cadenas: list[dict], estado: dict) -> list[Fila]:
@@ -40,17 +42,18 @@ def armar_filas(cadenas: list[dict], estado: dict) -> list[Fila]:
                 sonando[0] is None if i == 0 else sonando[0] == usuario)
             oyentes = ", ".join(o.get("nombre") or o.get("usuario") or "" for o in e.get("oyentes") or [])
             filas.append(Fila(e["nombre"], i, usuario, e["nombre"], suena, oyentes,
-                              suena and bool(estado.get("fuera_del_aire"))))
+                              suena and bool(estado.get("fuera_del_aire")), disponible(e)))
     return filas
 
 
 def texto_de_fila(f: Fila) -> str:
     """Lo que se dibuja de una emisora: la marca de la que suena, el nombre, quién más la escucha y, si no tiene audio,
-    que está fuera del aire."""
+    que está fuera del aire o que hace falta Spotify Premium."""
     marca = "▶" if f.suena else " "
     oyentes = f"  🎧 {f.oyentes}" if f.oyentes else ""
     fuera = f"  · {FUERA_DEL_AIRE}" if f.fuera_del_aire else ""
-    return f"   {marca} {f.texto}{oyentes}{fuera}"
+    premium = f"  {SOLO_CON_PREMIUM}" if not f.disponible else ""
+    return f"   {marca} {f.texto}{oyentes}{fuera}{premium}"
 
 
 def _emisoras(filas: list[Fila]) -> list[int]:
@@ -58,9 +61,11 @@ def _emisoras(filas: list[Fila]) -> list[int]:
 
 
 def inicial(filas: list[Fila]) -> int:
-    """La fila de lo que suena; si no suena nada, la primera emisora (o 0 si no hay ninguna)."""
+    """La fila de lo que suena; si no suena nada, la primera emisora que se pueda tocar (o la primera, o 0 si no hay
+    ninguna)."""
     emisoras = _emisoras(filas)
-    return next((i for i in emisoras if filas[i].suena), emisoras[0] if emisoras else 0)
+    tocables = [i for i in emisoras if filas[i].disponible]
+    return next((i for i in emisoras if filas[i].suena), (tocables or emisoras or [0])[0])
 
 
 def mover(filas: list[Fila], i: int, paso: int) -> int:
@@ -101,7 +106,10 @@ def hay_que_prender(estado: dict) -> bool:
 
 def elegir(fila: Fila, estado: dict, llamar: Callable) -> dict:
     """Enter: sintoniza la emisora marcada (salvo que ya sea la que suena) y, si así no se oye en esta PC, la prende
-    para escuchar acá (`/encender` no vuelve a sintonizar si la radio ya suena). Devuelve el estado final."""
+    para escuchar acá (`/encender` no vuelve a sintonizar si la radio ya suena). Devuelve el estado final. Una que no se
+    puede tocar (Spotify sin Premium) no pide nada."""
+    if not fila.disponible:
+        return estado
     if not (fila.suena and estado.get("encendida")):
         ruta, cuerpo, espera = pedido_sintonizar(fila)
         estado = llamar("POST", ruta, cuerpo, timeout=espera)
@@ -145,7 +153,8 @@ def _dibujar(ventana, filas: list[Fila], cursor: int, desde: int, abajo: str) ->
         if f.emisora is None:
             _poner(ventana, y, f" {f.texto}", curses.A_BOLD)
             continue
-        _poner(ventana, y, texto_de_fila(f), curses.A_REVERSE if i == cursor else 0)
+        atributo = (curses.A_REVERSE if i == cursor else 0) | (0 if f.disponible else curses.A_DIM)
+        _poner(ventana, y, texto_de_fila(f), atributo)
     _poner(ventana, alto - 2, f" {abajo}")
     _poner(ventana, alto - 1, f" {AYUDA}", curses.A_DIM)
     ventana.refresh()
@@ -180,6 +189,9 @@ def correr(llamar: Callable, linea_estado: Callable[[dict], str], error: type[Ex
                     cursor = mover(filas, cursor, -1 if accion == "arriba" else 1)
                 elif accion in ("cadena_anterior", "cadena_siguiente"):
                     cursor = saltar_cadena(filas, cursor, -1 if accion == "cadena_anterior" else 1)
+                elif accion == "sintonizar" and cursor < len(filas) and filas[cursor].emisora is not None \
+                        and not filas[cursor].disponible:
+                    abajo = SOLO_PREMIUM                # no se sintoniza ni se cierra: se avisa en la línea de estado
                 elif accion == "sintonizar" and cursor < len(filas) and filas[cursor].emisora is not None:
                     _dibujar(ventana, filas, cursor, desde, f"sintonizando {filas[cursor].emisora}…")
                     estado = elegir(filas[cursor], estado, llamar)

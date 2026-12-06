@@ -212,3 +212,60 @@ def test_en_la_terminal_enter_deja_la_lista_abierta(monkeypatch):
 def test_en_ventana_si_falla_queda_abierto(monkeypatch):
     codigo, pantalla, _ = _correr_dial(monkeypatch, cerrar=True, falla=True)
     assert codigo == 0 and pantalla.teclas == []        # mostró el error y siguió hasta la q
+
+
+# --- emisoras que esta PC no puede tocar (Spotify sin Premium) ---
+
+SIN_PREMIUM = [
+    {"usuario": "yo", "nombre": "Yo", "emisoras": [
+        {"nombre": "Pop", "tipo": "spotify", "disponible": False, "oyentes": []},
+        {"nombre": "Rock", "tipo": "mp3", "disponible": True, "oyentes": []}]},
+]
+
+
+def test_armar_filas_marca_las_no_disponibles():
+    filas = d.armar_filas(SIN_PREMIUM, {"encendida": False})
+    assert [(f.emisora, f.disponible) for f in filas if f.emisora] == [("Pop", False), ("Rock", True)]
+    viejas = d.armar_filas(CADENAS, {"encendida": False})                    # sin el campo: disponibles
+    assert all(f.disponible for f in viejas)
+
+
+def test_texto_de_fila_dice_que_hace_falta_premium():
+    filas = d.armar_filas(SIN_PREMIUM, {"encendida": False})
+    assert d.texto_de_fila(filas[1]).endswith("(solo con Spotify Premium)")
+    assert "Premium" not in d.texto_de_fila(filas[2])
+
+
+def test_inicial_prefiere_una_disponible_si_no_suena_nada():
+    filas = d.armar_filas(SIN_PREMIUM, {"encendida": False})
+    assert filas[d.inicial(filas)].emisora == "Rock"
+    solo = d.armar_filas([{"usuario": "yo", "nombre": "Yo", "emisoras": [
+        {"nombre": "Pop", "disponible": False, "oyentes": []}]}], {"encendida": False})
+    assert solo[d.inicial(solo)].emisora == "Pop"
+
+
+def test_elegir_una_no_disponible_no_pide_nada():
+    filas = d.armar_filas(SIN_PREMIUM, {"encendida": False})
+
+    def llamar(*a, **k):
+        raise AssertionError("no tendría que llamar a la radio")
+    estado = {"encendida": False}
+    assert d.elegir(filas[1], estado, llamar) is estado
+
+
+def test_enter_sobre_una_no_disponible_avisa_en_la_linea_de_estado(monkeypatch):
+    pantalla = PantallaFalsa([ord("j"), 10, ord("q")])    # arranca en Rock, j da la vuelta a Pop, Enter, q
+    textos = []
+    pantalla.addnstr = lambda y, x, texto, *a: textos.append(texto)
+    monkeypatch.setattr(d.curses, "wrapper", lambda funcion: funcion(pantalla))
+    monkeypatch.setattr(d.curses, "curs_set", lambda n: None)
+    pedidos = []
+
+    def llamar(metodo, ruta, cuerpo=None, timeout=10):
+        pedidos.append(ruta)
+        if ruta == "/api/cadenas":
+            return {"cadenas": SIN_PREMIUM}
+        return {"encendida": False}
+    assert d.correr(llamar, lambda estado: "", RuntimeError, cerrar_al_elegir=True) == 0
+    assert "/sintonizar" not in pedidos and pantalla.teclas == []     # no cerró: siguió hasta la q
+    assert any("Solo disponible con una cuenta de Spotify Premium" in t for t in textos)

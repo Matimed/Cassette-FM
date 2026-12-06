@@ -649,3 +649,68 @@ test("planRemoto: sintonizar de la cadena propia usa /station/ (servidor LAN vie
   assert.equal(L.planRemoto("/api/sintonizar", { usuario: "juan", estacion: "A" }, status.datos, receptor).ruta,
                "/api/sintonizar");
 });
+
+// --- emisoras que esta PC no puede tocar (Spotify sin Premium) ---
+
+const SIN_PREMIUM = [
+  { usuario: "yo", nombre: "Yo", emisoras: [
+    { nombre: "Rock", tipo: "mp3", disponible: true, icono: null, oyentes: [] },
+    { nombre: "Pop", tipo: "spotify", disponible: false, icono: null, oyentes: [] }] },
+  { usuario: "juan", nombre: "Juan", emisoras: [
+    { nombre: "Lista", tipo: "spotify", disponible: false, icono: null, oyentes: [{ usuario: "ana", nombre: "Ana" }] },
+    { nombre: "Cumbia", tipo: "mp3", disponible: true, icono: null, oyentes: [] }] },
+  { usuario: "eva", nombre: "Eva", emisoras: [
+    { nombre: "Solo", tipo: "spotify", disponible: false, icono: null, oyentes: [] }] },
+];
+
+test("SOLO_PREMIUM dice lo mismo que la radio", () => {
+  assert.equal(L.SOLO_PREMIUM, "Solo disponible con una cuenta de Spotify Premium");
+});
+
+test("disponible: ausente cuenta como disponible (radios viejas)", () => {
+  assert.equal(L.disponible({ nombre: "A" }), true);
+  assert.equal(L.disponible({ nombre: "A", disponible: true }), true);
+  assert.equal(L.disponible({ nombre: "A", disponible: false }), false);
+});
+
+test("emisoraDisponible: busca por nombre en la cadena; la que no está cuenta como disponible", () => {
+  assert.equal(L.emisoraDisponible(SIN_PREMIUM[0], "Pop"), false);
+  assert.equal(L.emisoraDisponible(SIN_PREMIUM[0], "Rock"), true);
+  assert.equal(L.emisoraDisponible(SIN_PREMIUM[0], "Nada"), true);
+  assert.equal(L.emisoraDisponible(SIN_PREMIUM[0], null), true);
+});
+
+test("menuCadenas: cada emisora dice si está disponible", () => {
+  const m = L.menuCadenas(SIN_PREMIUM, null);
+  assert.deepEqual(m.cadenas[0].emisoras.map((e) => e.disponible), [true, false]);
+  assert.deepEqual(m.cadenas[1].emisoras.map((e) => e.disponible), [false, true]);
+  const vieja = L.menuCadenas(CADENAS, null);       // sin el campo: todas disponibles
+  assert.ok(vieja.cadenas[0].emisoras.every((e) => e.disponible === true));
+});
+
+test("emisoraAlEntrar: prefiere una disponible", () => {
+  assert.equal(L.emisoraAlEntrar(SIN_PREMIUM[1], null), "Cumbia");      // la de los oyentes no se puede tocar
+  assert.equal(L.emisoraAlEntrar(SIN_PREMIUM[1], "Lista"), "Lista");    // la recordada se respeta
+  assert.equal(L.emisoraAlEntrar(SIN_PREMIUM[2], null), "Solo");        // si no hay ninguna, la primera
+  assert.equal(L.emisoraAlEntrar(SIN_PREMIUM[0], null), "Rock");
+});
+
+test("dialInicial: sin lo que suena, abre en una disponible", () => {
+  const c = L.cadenasDelDial(SIN_PREMIUM);
+  assert.deepEqual(L.dialInicial(c, { encendida: true, estacion: "Cumbia", usuario: "juan" }), { i: 1, emisora: "Cumbia" });
+  assert.deepEqual(L.dialInicial(c, null), { i: 0, emisora: "Rock" });
+});
+
+test("ayudaDelDial: SOLO_PREMIUM si la elegida no está disponible; si no, el volumen", () => {
+  assert.equal(L.ayudaDelDial(false, false, 50), L.SOLO_PREMIUM);
+  assert.equal(L.ayudaDelDial(true, false, 50), L.barraVolumen(50));
+  assert.equal(L.ayudaDelDial(true, true, 50), "Muteada");
+  assert.equal(L.ayudaDelDial(true, true, 0), "Apagada");
+});
+
+test("esEnter: Enter y el Enter del teclado numérico", () => {
+  assert.equal(L.esEnter("Return"), true);
+  assert.equal(L.esEnter("KP_Enter"), true);
+  assert.equal(L.esEnter("Escape"), false);
+  assert.equal(L.esEnter(null), false);
+});

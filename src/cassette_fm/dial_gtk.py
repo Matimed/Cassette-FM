@@ -220,8 +220,18 @@ class Dibujo:
         self.base = self.fuente.get_size() / Pango.SCALE or 10
         self.logo_de = logo_de                      # (i, nombre) → un GdkPixbuf ya escalado a GRANDE·factor
         self.factor = factor
+        self._grises: dict[int, tuple] = {}         # id(pixbuf) → (pixbuf, su versión en grises): se arma una sola vez
 
-    def _layout(self, cr, texto: str, em: float, negrita: bool, ancho: float):
+    def _en_gris(self, pixbuf):
+        """El logo sin color, para las emisoras que esta PC no puede tocar (Spotify sin Premium)."""
+        hecho = self._grises.get(id(pixbuf))
+        if hecho is None or hecho[0] is not pixbuf:        # (guarda el original: así su id no se reusa)
+            gris = pixbuf.copy()
+            pixbuf.saturate_and_pixelate(gris, 0.0, False)
+            hecho = self._grises[id(pixbuf)] = (pixbuf, gris)
+        return hecho[1]
+
+    def _layout(self, cr, texto: str, em: float, negrita: bool, ancho: float, ajustar: bool = False):
         layout = PangoCairo.create_layout(cr)
         # sobre un fondo transparente, el suavizado subpíxel deja bordes de color: en grises
         opciones = cairo.FontOptions()
@@ -237,11 +247,15 @@ class Dibujo:
         layout.set_text(texto, -1)
         layout.set_width(int(ancho * Pango.SCALE))
         layout.set_alignment(Pango.Alignment.CENTER)
-        layout.set_ellipsize(Pango.EllipsizeMode.END)
+        if ajustar:                                 # un texto largo (SOLO_PREMIUM) baja de renglón en vez de cortarse
+            layout.set_wrap(Pango.WrapMode.WORD_CHAR)
+        else:
+            layout.set_ellipsize(Pango.EllipsizeMode.END)
         return layout
 
-    def _texto(self, cr, layout, x: float, y: float, alfa: float) -> float:
-        cr.set_source_rgba(1, 1, 1, alfa)
+    def _texto(self, cr, layout, x: float, y: float, alfa: float, gris: bool = False) -> float:
+        tono = 0.533 if gris else 1.0                # #888, como el nombre de las no disponibles en el applet
+        cr.set_source_rgba(tono, tono, tono, alfa)
         cr.move_to(x, y)
         PangoCairo.show_layout(cr, layout)
         return layout.get_pixel_size()[1]
@@ -293,6 +307,8 @@ class Dibujo:
         escala = logo.escala.valor(ahora)
         opacidad = logo.opacidad.valor(ahora)
         pixbuf = self.logo_de(i, emisora["nombre"])
+        if pixbuf is not None and not L.disponible(emisora):
+            pixbuf = self._en_gris(pixbuf)
         cy = y0 + L.OYENTES_ALTO + L.GRANDE / 2
         cr.save()
         cr.translate(cx, cy)
@@ -316,19 +332,27 @@ class Dibujo:
         cadena, nombre, ayuda = dial.textos()
         interior = L.ANCHO_TEXTOS - 48
         renglones = []
+        # la emisora elegida que no se puede tocar lleva el nombre en gris (y SOLO_PREMIUM abajo, ver Dial.textos)
+        gris = dial.aviso is None and not dial.actual_disponible()
+
+        def renglon(texto: str, em: float, negrita: bool, alfa: float, de_gris: bool = False) -> None:
+            largo = texto == L.SOLO_PREMIUM                  # no entra en una línea al tamaño de los demás
+            layout = self._layout(cr, texto, min(em, 1.0) if largo else em, negrita and not largo, interior, largo)
+            renglones.append((layout, alfa, de_gris))
+
         if cadena is not None:
-            renglones.append((self._layout(cr, cadena, 1.05, False, interior), 0.7))
-        renglones.append((self._layout(cr, nombre, 1.5, True, interior), 1.0))
-        renglones.append((self._layout(cr, ayuda, 1.25, False, interior), 0.8))
-        alto = 20 + sum(l.get_pixel_size()[1] for l, _ in renglones) + 4 * (len(renglones) - 1)
+            renglon(cadena, 1.05, False, 0.7)
+        renglon(nombre, 1.5, True, 1.0, gris)
+        renglon(ayuda, 1.25, False, 0.8)
+        alto = 20 + sum(l.get_pixel_size()[1] for l, _, _ in renglones) + 4 * (len(renglones) - 1)
         self._alto_recuadro = alto
         _, (x, y, ancho, _) = self.zonas(ancho_total, arriba)
         _rectangulo_redondeado(cr, x, y, ancho, alto, 18)
         cr.set_source_rgba(20 / 255, 20 / 255, 26 / 255, 0.6)
         cr.fill()
         y += 10
-        for layout, alfa in renglones:
-            y += self._texto(cr, layout, x + 24, y, alfa) + 4
+        for layout, alfa, de_gris in renglones:
+            y += self._texto(cr, layout, x + 24, y, alfa, de_gris) + 4
 
 
 # --- los logos ---
@@ -642,7 +666,8 @@ def _borrar_pid(archivo: Path | None) -> None:
 # --- la captura (pruebas y para mirar el dibujo sin Wayland) ---
 
 MUESTRA = [{"usuario": "yo", "nombre": "Yo", "emisoras": [
-    {"nombre": n, "icono": None, "oyentes": [{"usuario": "ana", "nombre": "Ana"}] if n == "Dos" else []}
+    {"nombre": n, "icono": None, "oyentes": [{"usuario": "ana", "nombre": "Ana"}] if n == "Dos" else [],
+     "disponible": n != "Dos"}              # "Dos" es de Spotify y esta PC no puede tocarla: en gris
     for n in ("Uno", "Dos", "Tres", "Cuatro", "Cinco", "Seis", "Siete")]},
     {"usuario": "juan", "nombre": "Juan", "emisoras": [{"nombre": "Cumbia", "icono": None, "oyentes": []}]}]
 

@@ -5,6 +5,22 @@
 // terminal y la web).
 const FUERA_DEL_AIRE = "fuera del aire";
 
+// Lo que se avisa al querer sintonizar una emisora de Spotify en una PC que no puede tocarla (sin Premium): el mismo
+// texto que la radio, la terminal, el dial de logos y la web.
+const SOLO_PREMIUM = "Solo disponible con una cuenta de Spotify Premium";
+
+// ¿Se puede sintonizar la emisora? La radio dice `disponible: false` solo en las que esta PC no puede tocar; en una
+// radio vieja el campo no está y vale como disponible.
+function disponible(emisora) {
+    return !emisora || emisora.disponible !== false;
+}
+
+// ¿Está disponible la emisora `nombre` de la cadena? Una que no está en la cadena (o null) cuenta como disponible.
+function emisoraDisponible(cadena, nombre) {
+    const e = ((cadena && cadena.emisoras) || []).find((x) => x.nombre === nombre);
+    return disponible(e);
+}
+
 function etiqueta(estado, mostrarEstacion) {
     if (!estado || !estado.encendida || !mostrarEstacion) return "";
     return estado.estacion || "";
@@ -203,6 +219,12 @@ function filaDial(estaciones, actual, lado = 3) {
     return fila;
 }
 
+// El renglón de abajo del dial: SOLO_PREMIUM si la emisora elegida no se puede tocar; si no, el volumen.
+function ayudaDelDial(disponibleLaElegida, muteadaLocal, volumen) {
+    if (!disponibleLaElegida) return SOLO_PREMIUM;
+    return muteadaLocal && volumen > 0 ? "Muteada" : barraVolumen(volumen);
+}
+
 // ▲ ▼ cambian de cadena; el volumen es + − y RePág/AvPág.
 const _TECLAS_DIAL = { Left: "anterior", Right: "siguiente", Up: "cadenaAnterior", Down: "cadenaSiguiente",
                       plus: "subir", KP_Add: "subir", Page_Up: "subir",
@@ -211,6 +233,11 @@ const _TECLAS_DIAL = { Left: "anterior", Right: "siguiente", Up: "cadenaAnterior
 
 function teclaDial(nombreTecla) {
     return _TECLAS_DIAL[nombreTecla] || null;
+}
+
+// Enter cierra el dial, salvo sobre una emisora que no se puede tocar: ahí muestra el aviso (Escape cierra siempre).
+function esEnter(nombreTecla) {
+    return nombreTecla === "Return" || nombreTecla === "KP_Enter";
 }
 
 // ¿Se oye la radio en esta PC? Apagada, o con el bus de audio y el monitor local silenciado, no.
@@ -441,7 +468,7 @@ function menuCadenas(cadenas, estado) {
             const emisoras = cadena.emisoras.map((e) => {
                 const oyentes = rotuloOyentes(e.oyentes);
                 return { texto: marca(suena(e)) + e.nombre + (oyentes ? "  · " + oyentes : ""),
-                         usuario: cadena.usuario, estacion: e.nombre };
+                         usuario: cadena.usuario, estacion: e.nombre, disponible: disponible(e) };
             });
             return {
                 titulo: marca(cadena.emisoras.some(suena)) + rotuloCadena(cadena, i),
@@ -461,13 +488,16 @@ function pasoCiclico(n, i, paso) {
     return ((i + paso) % n + n) % n;
 }
 
-// La emisora en la que cae el dial al entrar a una cadena: la recordada, si no la primera con oyentes, si no la primera.
+// La emisora en la que cae el dial al entrar a una cadena: la recordada, si no la primera con oyentes, si no la primera;
+// de las dos últimas, las que se pueden tocar antes que las que no (si no hay ninguna, la primera igual).
 function emisoraAlEntrar(cadena, recordada) {
     const nombres = cadena.emisoras.map((e) => e.nombre);
     if (recordada !== null && recordada !== undefined && nombres.includes(recordada)) return recordada;
-    const conOyentes = cadena.emisoras.find((e) => e.oyentes && e.oyentes.length > 0);
+    const tocables = cadena.emisoras.filter(disponible);
+    const candidatas = tocables.length ? tocables : cadena.emisoras;
+    const conOyentes = candidatas.find((e) => e.oyentes && e.oyentes.length > 0);
     if (conOyentes) return conOyentes.nombre;
-    return nombres.length ? nombres[0] : null;
+    return candidatas.length ? candidatas[0].nombre : null;
 }
 
 // El pedido para sintonizar una emisora: la propia (sin usuario) va por /sintonizar, que entiende cualquier servicio
@@ -518,6 +548,7 @@ if (typeof module !== "undefined") {
         etiqueta, tooltip, accionDeRueda, crearLimitador, pedidoHttp, parsearRespuesta,
         parsearVoces, idiomaBase, vocesDelIdioma, etiquetaDeVoz, elegirVoz, elegirIdioma, faltante, argumentosNueva,
         mensajeDeError, argumentosMuestra, botonMuestra, rutaDeMuestra, argumentosExaminar, argumentosCarpeta, rutaElegida,
+        SOLO_PREMIUM, disponible, emisoraDisponible, ayudaDelDial, esEnter,
         filaDial, teclaDial, muteada, crearCola, barraVolumen, iconoDe, volumenTrasRespuesta, receptorTrasVolumen,
         parsearUrlServidor, idEstacion, planRemoto, estadoRemoto, parsearReceptor, parsearIconos, musicaSonando,
         TIMEOUT_MS, TIMEOUT_SINTONIZAR_MS, timeoutDe, claveEmisora, cadenasODeEstado, esLaQueSuena, rotuloCadena,

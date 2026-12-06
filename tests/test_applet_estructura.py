@@ -141,7 +141,7 @@ def test_el_dial_siempre_suelta_el_teclado_al_cerrarse():
 
 def test_el_dial_usa_la_logica_probada():
     js = _js()
-    for funcion in ("teclaDial", "filaDial", "crearCola", "barraVolumen", "rutaLogo", "cadenasDelDial", "esLaQueSuena"):
+    for funcion in ("teclaDial", "filaDial", "crearCola", "ayudaDelDial", "rutaLogo", "cadenasDelDial", "esLaQueSuena"):
         assert f"AppletDir.logic.{funcion}(" in js, funcion
 
 
@@ -413,8 +413,10 @@ def test_el_dial_avisa_por_que_no_pudo_sintonizar_y_sigue_abierto():
     responder = _funcion(js, "    _alResponder(r, cola, eraSintonizar) {")
     assert "_avisarFalla(r)" in responder and "this.cerrar()" not in responder and "_avisarYCerrar" not in responder
     falla = _funcion(js, "    _avisarFalla(r) {")
-    assert "r.datos.error" in falla and "no pude sintonizarla" in falla and "DIAL_AVISO_MS" in falla
-    assert "_reiniciarCierre()" in falla and "_sintonizando = false" in falla     # sigue abierto y deja de esperar
+    assert "r.datos.error" in falla and "no pude sintonizarla" in falla and "_avisoPasajero(" in falla
+    assert "_sintonizando = false" in falla                                       # deja de esperar la música
+    pasajero = _funcion(js, "    _avisoPasajero(texto) {")
+    assert "DIAL_AVISO_MS" in pasajero and "_reiniciarCierre()" in pasajero       # sigue abierto y el aviso se va solo
 
 
 def test_la_musica_sonando_compara_tambien_la_cadena():
@@ -479,3 +481,15 @@ def test_al_quitar_el_applet_lo_que_vuelve_despues_no_toca_nada():
 
 def test_los_comentarios_del_cierre_no_dicen_3_s():
     assert not re.search(r"\b3 s\b", _js())
+
+
+def test_el_dial_y_el_menu_no_sintonizan_las_emisoras_sin_premium():
+    js = _js()
+    elegir = _funcion(js, "    _elegir(nombre) {")
+    assert "_actualDisponible()" in elegir and elegir.index("_actualDisponible()") < elegir.index("this._colaEmisora.pedir")
+    tecla = _funcion(js, "    _alTecla(event) {")
+    assert "esEnter(" in tecla and "SOLO_PREMIUM" in tecla and "_avisoPasajero(" in tecla
+    assert "DesaturateEffect" in _funcion(js, "    _filaDe(i) {")                 # el logo en gris
+    assert "AppletDir.logic.SOLO_PREMIUM" in js and "Main.notify(" in js         # el aviso del menú
+    musica = _funcion(js, "    _vigilarMusica(vigilia) {")
+    assert "this._pedida" in musica                                              # vigila la pedida, no la centrada

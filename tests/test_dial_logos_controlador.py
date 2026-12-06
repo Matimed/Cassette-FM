@@ -303,3 +303,86 @@ def test_elegir_la_que_ya_suena_no_vuelve_a_pedirla(radio):
     dial.abrir()
     dial.elegir("Rock")
     assert radio.rutas() == ["/estado", "/api/cadenas"]
+
+
+# --- emisoras que esta PC no puede tocar (Spotify sin Premium) ---
+
+SIN_PREMIUM = [
+    {"usuario": "yo", "nombre": "Yo", "emisoras": [
+        {"nombre": "Rock", "tipo": "mp3", "disponible": True, "icono": None, "oyentes": []},
+        {"nombre": "Pop", "tipo": "spotify", "disponible": False, "icono": None, "oyentes": []},
+        {"nombre": "Jazz", "tipo": "mp3", "disponible": True, "icono": None, "oyentes": []}]},
+    {"usuario": "juan", "nombre": "Juan", "emisoras": [
+        {"nombre": "Lista", "tipo": "spotify", "disponible": False, "icono": None, "oyentes": []}]},
+]
+
+
+@pytest.fixture
+def radio_sin_premium(radio):
+    radio.respuestas["/api/cadenas"] = (200, {"cadenas": SIN_PREMIUM})
+    return radio
+
+
+def test_elegir_una_no_disponible_la_muestra_con_el_aviso_y_no_sintoniza(radio_sin_premium):
+    radio = radio_sin_premium
+    dial = _dial(radio)
+    dial.abrir()
+    dial.mover(+1)                                      # Rock -> Pop (Spotify sin Premium)
+    assert dial.actual == "Pop"
+    assert "/sintonizar" not in radio.rutas()
+    assert dial.textos()[1:] == ("Pop", L.SOLO_PREMIUM)
+    assert ("fila", {"animado": True}) in radio.eventos
+    assert dial.actual_disponible() is False
+    dial.mover(+1)                                      # Pop -> Jazz: esta sí se sintoniza
+    assert _sintonia(radio)[2] == {"estacion": "Jazz"}
+    assert dial.textos()[2] == L.barra_volumen(60)
+
+
+def test_clic_en_una_no_disponible_no_sintoniza(radio_sin_premium):
+    radio = radio_sin_premium
+    dial = _dial(radio)
+    dial.abrir()
+    dial.clic_en_logo(0, "Pop")
+    assert dial.actual == "Pop" and "/sintonizar" not in radio.rutas()
+
+
+def test_enter_sobre_una_no_disponible_avisa_sin_cerrar_ni_sintonizar(radio_sin_premium):
+    radio = radio_sin_premium
+    dial = _dial(radio)
+    dial.abrir()
+    dial.mover(+1)
+    dial.tecla("Return")
+    assert not dial.cerrado
+    assert dial.textos() == (None, L.SOLO_PREMIUM, " ")
+    assert "/sintonizar" not in radio.rutas()
+    radio.disparar(L.AVISO_MS)                          # el aviso se va solo
+    assert dial.textos()[1] == "Pop"
+    dial.tecla("KP_Enter")
+    assert not dial.cerrado
+    dial.tecla("Escape")                                # Escape cierra siempre
+    assert dial.cerrado
+
+
+def test_enter_sobre_una_disponible_cierra(radio_sin_premium):
+    dial = _dial(radio_sin_premium)
+    dial.abrir()
+    dial.tecla("Return")
+    assert dial.cerrado
+
+
+def test_cambiar_a_una_cadena_cuya_emisora_no_esta_disponible_no_sintoniza(radio_sin_premium):
+    radio = radio_sin_premium
+    dial = _dial(radio)
+    dial.abrir()
+    dial.cambiar_cadena(+1)
+    assert (dial.i, dial.actual) == (1, "Lista")
+    assert "/api/sintonizar" not in radio.rutas()
+    assert dial.textos()[0:3] == ("Cadena de Juan", "Lista", L.SOLO_PREMIUM)
+
+
+def test_sin_el_campo_disponible_todas_se_sintonizan(radio):
+    dial = _dial(radio)
+    dial.abrir()
+    assert dial.actual_disponible() is True
+    dial.mover(+1)
+    assert _sintonia(radio)[2] == {"estacion": "Jazz"}
