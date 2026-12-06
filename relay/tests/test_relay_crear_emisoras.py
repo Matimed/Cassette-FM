@@ -4,7 +4,7 @@ import json
 import threading
 
 import pytest
-from ayudas_relay import CUENTAS, RECEPTORES, casa, entrar, esperar, pc_en_linea, recibir_tipo, registrar
+from ayudas_relay import CUENTAS, RECEPTORES, entrar, esperar, pc_en_linea, recibir_tipo, registrar
 from test_relay_api import _asociar, _contestar, _json, _link_pc
 
 ID = "4iHcTVQbU4QvIJV5Xao0fs"
