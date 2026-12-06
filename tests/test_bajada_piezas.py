@@ -935,3 +935,88 @@ def test_la_actual_empujada_con_el_corte_sonando_no_se_vuelve_a_pedir(carpeta, e
     b.trabajar()
     assert all(actual.id_pieza not in m[0]["ids"] for m in sitio.mensajes[n:]) and len(servidor.pedidos) == pedidos
     assert not actual.ruta.exists()
+
+
+def test_la_actual_empujada_con_arranque_se_arranca_con_ese_link_sin_volver_a_pedir(carpeta, estacion_larga, tmp_path):
+    s = secu(estacion_larga)
+    datos, fin, inicios = pieza_sintetica(s[0].duracion)
+    servidor, lector = Servidor(datos), Lector()
+    b, sitio, avisos, _ = armar(carpeta, estacion_larga, Sitio(), bajar=servidor, runtime=tmp_path / "runtime",
+                                al_corte=lector.al_corte)
+    b.trabajar()
+    assert sitio.mensajes[0][0]["arranque"] == [s[0].id_pieza]
+    b.al_empuje({"tipo": "piezas", "usuario": "juan", "emisora": "Rock",
+                 "piezas": [{**lista(s[0], "http://pieza/del-empuje", len(datos)), "arranque": True}]})
+    b.trabajar()
+    esperar_corte(b)
+    assert len(sitio.mensajes) == 1                                                  # no se vuelve a pedir
+    assert len(servidor.pedidos) == 2 and servidor.pedidos[0] == "bytes=0-16383"
+    assert lector.listo.wait(5) and bytes(lector.datos) == datos[:fin] + datos[inicios[30]:]
+    assert not s[0].ruta.exists() and avisos["lista"] == 0
+    sin_restos(carpeta, tmp_path)
+
+
+def test_la_actual_empujada_con_arranque_pero_con_menos_de_diez_segundos_se_baja_entera(carpeta, estacion_larga, tmp_path):
+    s = secu(estacion_larga)
+    datos, _, _ = pieza_sintetica(s[0].duracion)
+    servidor, lector = Servidor(datos), Lector()
+    b, sitio, avisos, _ = armar(carpeta, estacion_larga, Sitio(), bajar=servidor, runtime=tmp_path / "runtime",
+                                al_corte=lector.al_corte)
+    b.seguir("juan", estacion_larga, s[0].duracion - 30 - 5)
+    b.trabajar()
+    b.al_empuje({"tipo": "piezas", "usuario": "juan", "emisora": "Rock",
+                 "piezas": [{**lista(s[0], "http://pieza/x", len(datos)), "arranque": True}]})
+    b.trabajar()
+    assert servidor.pedidos == [None] and s[0].ruta.read_bytes() == datos and lector.avisos == []
+
+
+@pytest.mark.parametrize("sitio_nuevo", [True, False], ids=["con arranque en el empuje", "sitio viejo: se vuelve a pedir"])
+def test_la_actual_se_arranca_antes_de_bajar_las_otras_piezas_empujadas(carpeta, estacion_larga, tmp_path, sitio_nuevo):
+    s = secu(estacion_larga)
+    datos = {p.id_pieza: pieza_sintetica(p.duracion)[0] for p in s[:2]}
+    registro, estado = [], {"actual": "pendiente"}
+
+    def bajar(pedido, timeout=None):
+        url = pedido.full_url if isinstance(pedido, urllib.request.Request) else pedido
+        registro.append(("get", url.rsplit("/", 1)[1], pedido.get_header("Range") if hasattr(pedido, "get_header") else None))
+        return Servidor(datos[url.rsplit("/", 1)[1]])(pedido, timeout)
+
+    def sitio_responde(m):
+        registro.append(("pedido", tuple(m["ids"])))
+        return {"tipo": "piezas", "piezas": [
+            lista(s[0], "http://pieza/" + s[0].id_pieza, len(datos[s[0].id_pieza])) if i == s[0].id_pieza
+            and estado["actual"] == "lista" else {"id": i, "estado": "pendiente"} for i in m["ids"]]}
+    lector = Lector()
+    b, _, _, _ = armar(carpeta, estacion_larga, Sitio(sitio_responde), bajar=bajar, runtime=tmp_path / "runtime",
+                       al_corte=lector.al_corte)
+    b.trabajar()                                                                     # todo pendiente
+    estado["actual"] = "lista"
+    del registro[:]
+    marca = {"arranque": True} if sitio_nuevo else {}
+    b.al_empuje({"tipo": "piezas", "usuario": "juan", "emisora": "Rock", "piezas": [
+        {**lista(s[1], "http://pieza/" + s[1].id_pieza, len(datos[s[1].id_pieza]))},         # primero la otra, en el empuje
+        {**lista(s[0], "http://pieza/" + s[0].id_pieza, len(datos[s[0].id_pieza])), **marca}]})
+    b.trabajar()
+    esperar_corte(b)
+    primero_actual = next(i for i, r in enumerate(registro) if r[0] == "get" and r[1] == s[0].id_pieza and r[2])
+    entera_otra = next(i for i, r in enumerate(registro) if r[0] == "get" and r[1] == s[1].id_pieza)
+    assert primero_actual < entera_otra
+    assert s[1].ruta.read_bytes() == datos[s[1].id_pieza] and not s[0].ruta.exists()
+    assert (("pedido", (s[0].id_pieza,)) in registro) == (not sitio_nuevo)           # solo el sitio viejo la vuelve a pedir
+
+
+def test_un_tema_largo_arranca_con_un_margen_acotado_en_segundos(carpeta, tmp_path):
+    catalogo = {"tipo": "mp3", "temas": [{"id": f"{i:032x}", "duracion": 3600.0 + i, "titulo": f"t{i}"} for i in range(N)]}
+    estacion = estacion_de("Rock", catalogo, None, carpeta, "juan")
+    actual = secu(estacion)[0]
+    datos, fin, inicios = pieza_sintetica(actual.duracion, cuerpo=6000)             # ~22 MB: el 3 % pasaba los 512 KB de antes
+    assert 0.03 * len(datos) > 512 * 1024
+    servidor, lector = Servidor(datos), Lector()
+    b, _, avisos, _ = en_frio(carpeta, estacion, tmp_path, servidor, lector)
+    b.trabajar()
+    esperar_corte(b)
+    desde = int(servidor.pedidos[1].removeprefix("bytes=").removesuffix("-"))
+    assert len(datos) * (33.0 / actual.duracion) - desde == pytest.approx(10 * len(datos) / actual.duracion, abs=2)   # 10 s
+    assert lector.listo.wait(10) and bytes(lector.datos) == datos[:fin] + datos[inicios[30]:]
+    assert avisos["lista"] == 0 and not actual.ruta.exists()
+    sin_restos(carpeta, tmp_path)

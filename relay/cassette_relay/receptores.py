@@ -201,7 +201,8 @@ class Receptor:
         self.estado: dict | None = None
         # `((usuario, emisora), catálogo, versión de la agenda)` de la última ajena que pidió (o que se le avisó)
         self.servida: tuple[tuple[str, str], dict, str | None] | None = None
-        # las piezas que pidió con `pedir_piezas` y todavía no están: `{"usuario", "emisora", "ids"}` (a lo sumo 5)
+        # las piezas que pidió con `pedir_piezas` y todavía no están: `{"usuario", "emisora", "ids", "arranque"}` (a lo
+        # sumo 5; `arranque`: las que se pidieron para tocarlas en frío)
         self.pendientes: dict | None = None
         self._aviso_desde: float | None = None       # cuándo (con `reloj`) empezó el aviso del último estado
         self.conectado_desde = 0.0                   # cuándo abrió el control vigente (con `reloj`)
@@ -559,7 +560,8 @@ class Receptor:
         Campo opcional `arranque`: lista de a lo sumo un id de `ids`, la pieza que el oyente va a tocar en frío mientras se
         baja (dos GET con `Range` del mismo link en vez de uno). El sitio cuenta de más, para esa pieza y solo si sale con
         link, una clase B y un link de la cuota por hora (`Piezas.bajada`). Un sitio viejo lo ignora (cuenta uno menos); no
-        cambia `PROTOCOLO`. Mal formado, se ignora sin romper el pedido."""
+        cambia `PROTOCOLO`. Mal formado, se ignora sin romper el pedido. Si la pieza estaba pendiente, el empuje `lista` la
+        trae con `arranque: true` y se cuenta igual (dos links, dos clase B, la salida una vez)."""
         usuario, emisora, ids = mensaje.get("usuario"), mensaje.get("emisora"), mensaje.get("ids")
         dueno = self._cuentas.por_usuario(usuario) if _texto(usuario, _MAX_NOMBRE) and _texto(emisora, _MAX_NOMBRE) else None
         permitidos = self._cadenas.ids_de(dueno.id, emisora) if dueno is not None else frozenset()
@@ -577,7 +579,9 @@ class Receptor:
                 if en_linea:
                     pendientes.append(id)
             respuestas.append({"id": id, **bajada})
-        self.pendientes = {"usuario": usuario, "emisora": emisora, "ids": pendientes} if pendientes else None
+        # `arranque`: las pendientes que se pidieron para tocarlas en frío; al empujarlas listas se cuentan como tales
+        self.pendientes = ({"usuario": usuario, "emisora": emisora, "ids": pendientes,
+                            "arranque": [i for i in pendientes if i in arranque]} if pendientes else None)
         conexion.mandar({"tipo": "piezas", "id": ident, "piezas": respuestas})
 
     @staticmethod
@@ -799,9 +803,13 @@ class Receptores:
             pendientes = r.pendientes
             if not r.en_linea or pendientes is None or pendientes["usuario"] != dueno.usuario or id not in pendientes["ids"]:
                 continue
-            bajada = self.piezas.bajada(r.pc.cuenta_id, cuenta_id, id)
+            arranque = id in pendientes.get("arranque", ())
+            bajada = self.piezas.bajada(r.pc.cuenta_id, cuenta_id, id, arranque=arranque)
             if bajada["estado"] != "falta":
-                r.empujar_piezas([{"id": id, **bajada}])
+                # una pieza pedida con `arranque` se empuja con `arranque: true` (y se contó como tal: dos GET con el
+                # link): la PC la toca en frío con ese link, sin volver a pedirla. Un sitio viejo no lo manda.
+                r.empujar_piezas([{"id": id, **bajada, **({"arranque": True} if arranque and bajada["estado"] == "lista"
+                                                          else {})}])
 
     def pc_desconectada(self, receptor: Receptor) -> None:
         """Se cortó el control de una PC. Si era la que publica, a los oyentes que esperaban piezas suyas se les dice que

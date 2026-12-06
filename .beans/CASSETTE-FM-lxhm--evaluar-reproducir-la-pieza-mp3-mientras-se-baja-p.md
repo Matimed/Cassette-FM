@@ -5,7 +5,7 @@ status: in-progress
 type: task
 priority: normal
 created_at: 2026-12-06T15:55:51Z
-updated_at: 2026-12-06T16:09:54Z
+updated_at: 2026-12-06T18:08:43Z
 parent: CASSETTE-FM-k960
 ---
 
@@ -48,3 +48,10 @@ Los experimentos se hicieron en esta PC con mpv 0.37 y una pieza real del recodi
 **Alternativa sin el GET del encabezado:** sintetizar OpusHead y OpusTags genéricos con el número de serie de las páginas recibidas, y la cantidad de canales sacada del byte TOC del primer paquete. Ahorra la clase B extra y el cambio de protocolo, pero es más frágil. Por ahora no.
 
 Los experimentos (`experimento_pipe.py`, `fifo.py`) quedaron en el scratchpad de la sesión, fuera del repo.
+
+
+
+## Limitaciones conocidas
+
+- Un arranque fallido (la estimación del byte se pasó, o no se encontró el encabezado) cae a la bajada entera con el mismo link, que el sitio contó como dos GET: en ese caso raro son tres GET y se subcuenta una clase B.
+- Un corte que se corta sin que falle la bajada (se resintoniza la misma ajena, o `reacomodar`) deja la estática hasta el próximo arranque de esa pieza: como mucho 30 s, con retroceso creciente si se repite.

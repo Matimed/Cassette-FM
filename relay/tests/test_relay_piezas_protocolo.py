@@ -568,3 +568,38 @@ def test_un_arranque_mal_formado_se_ignora_sin_romper_el_pedido(mundo, s3, arran
     antes = clase_b(relay)
     assert pedir_con(beto, [A], arranque)["piezas"][0]["estado"] == "lista"
     assert clase_b(relay) == antes + 1
+
+
+def test_el_empuje_de_una_pieza_pedida_con_arranque_la_cuenta_como_arranque_y_lo_marca(mundo, s3):
+    relay, ana, beto = mundo
+    assert pedir_con(beto, [A, B], [A])["piezas"] == [{"id": A, "estado": "pendiente"}, {"id": B, "estado": "pendiente"}]
+    antes = relay.en_loop(lambda: relay.app[PIEZAS].uso_del_mes())
+    subir_pieza(relay, ana, s3, A)
+    empuje = beto.recibir("piezas")["piezas"]
+    assert empuje == [{"id": A, "estado": "lista", "tamano": 4, "arranque": True,
+                       "url": f"https://s3.falso/{clave(cuenta_id(relay, 'ana'), A)}?firma=baja&vence=120"}]
+    uso = relay.en_loop(lambda: relay.app[PIEZAS].uso_del_mes())
+    assert uso["clase_b"] - antes["clase_b"] == 1 + 2                   # la verificación de la subida y los dos GET
+    assert uso["salida"] - antes["salida"] == 4                         # el tamaño una sola vez
+    beto_id = cuenta_id(relay, "beto")
+    assert relay.en_loop(lambda: len(relay.app[PIEZAS]._links[beto_id])) == 2
+    subir_pieza(relay, ana, s3, B, 6)                                   # la otra pendiente sigue empujándose, sin arranque
+    assert beto.recibir("piezas")["piezas"][0].get("arranque") is None
+
+
+def test_el_empuje_de_una_pieza_pedida_sin_arranque_no_lo_lleva_ni_cuenta_de_mas(mundo, s3):
+    relay, ana, beto = mundo
+    pedir(beto, [A])
+    antes = relay.en_loop(lambda: relay.app[PIEZAS].uso_del_mes())
+    subir_pieza(relay, ana, s3, A)
+    assert "arranque" not in beto.recibir("piezas")["piezas"][0]
+    uso = relay.en_loop(lambda: relay.app[PIEZAS].uso_del_mes())
+    assert uso["clase_b"] - antes["clase_b"] == 1 + 1
+
+
+def test_un_arranque_de_una_pieza_que_sale_con_link_no_deja_marca_de_pendiente(mundo, s3):
+    relay, ana, beto = mundo
+    subir_pieza(relay, ana, s3, A)
+    assert pedir_con(beto, [A, B], [A])["piezas"][0] == {
+        "id": A, "estado": "lista", "tamano": 4,
+        "url": f"https://s3.falso/{clave(cuenta_id(relay, 'ana'), A)}?firma=baja&vence=120"}     # la respuesta directa, sin la marca

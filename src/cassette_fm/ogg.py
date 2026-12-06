@@ -94,11 +94,12 @@ def pre_skip(datos: bytes) -> int:
     return struct.unpack_from("<H", datos, cuerpo + 10)[0]
 
 
-def sincronizar(datos: bytes) -> int | None:
+def sincronizar(datos: bytes, completo: bool = False) -> int | None:
     """El primer `OggS` de `datos` que sea una página de verdad: cabecera válida (versión 0), la página entera cabe y a
     continuación sigue otro `OggS` (o se acaban los datos). Sirve para empezar a leer desde un byte cualquiera sin
-    confundirse con un `OggS` que casualmente esté dentro del audio. None si todavía no hay ninguno confirmado (con más
-    datos puede aparecer)."""
+    confundirse con un `OggS` que casualmente esté dentro del audio. Una página que termina justo al final de `datos` no
+    se puede confirmar (falta ver qué sigue): se espera a tener más, salvo con `completo=True` (ya no llegan más datos).
+    None si todavía no hay ninguno confirmado (con más datos puede aparecer)."""
     inicio = datos.find(_CAPTURA)
     while inicio != -1:
         try:
@@ -107,7 +108,7 @@ def sincronizar(datos: bytes) -> int | None:
             fin = -1
         if fin is None or (fin != -1 and fin > len(datos)):
             return None                # puede ser la buena, pero todavía no se la puede confirmar
-        if fin != -1 and _CAPTURA.startswith(datos[fin:fin + 4]):
+        if fin != -1 and (fin < len(datos) or completo) and _CAPTURA.startswith(datos[fin:fin + 4]):
             return inicio
         inicio = datos.find(_CAPTURA, inicio + 1)
     return None

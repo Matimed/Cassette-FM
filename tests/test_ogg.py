@@ -98,7 +98,9 @@ def test_sincronizar_devuelve_none_si_todavia_no_se_puede_confirmar():
     assert ogg.sincronizar(b"") is None and ogg.sincronizar(b"sin nada") is None
     assert ogg.sincronizar(audio[0][:20]) is None                # la cabecera no llegó
     assert ogg.sincronizar(audio[0][:-3]) is None                # la página no llegó entera
-    assert ogg.sincronizar(audio[0]) == 0                        # entera y al final de los datos
+    assert ogg.sincronizar(audio[0]) is None                     # entera y al final de los datos: falta ver qué sigue
+    assert ogg.sincronizar(audio[0], completo=True) == 0         # salvo que ya no lleguen más datos
+    assert ogg.sincronizar(audio[0] + audio[1]) == 0             # con algo detrás, confirmada
     assert ogg.sincronizar(audio[0] + audio[1][:2]) == 0         # el siguiente OggS, a medias
 
 

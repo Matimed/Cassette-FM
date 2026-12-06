@@ -52,11 +52,12 @@ _BLOQUE = 64 * 1024
 _TIMEOUT_BAJADA = 60.0
 _MIN_ARRANQUE = 10.0     # s: con menos que esto del tema por delante no se corta: suena la estática hasta el que sigue
 _ADELANTO = 3.0          # s: el byte de arranque se estima para este tanto después del segundo de la agenda...
-_MARGEN_VBR = 0.03       # ...y se retrocede esta fracción del tamaño (la pieza es VBR: los bytes no son lineales en el tiempo)
+_MARGEN_VBR = 0.03       # ...y se retrocede esta fracción del tamaño (la pieza es VBR: los bytes no son lineales en el tiempo)...
+_MARGEN_MAX = 10.0       # ...pero no más que los bytes de estos segundos (en un tema largo el 3 % son minutos de audio)
 _PASADA = 2.0            # s: si la primera página recibida ya termina más allá de «ahora» + esto, la estimación se pasó
 _ENCABEZADO = 16 * 1024  # bytes del primer GET (OpusHead y OpusTags ocupan unos 260)
 _LECTURA = 16 * 1024     # bytes que se leen por vez del GET del resto, para ver cuanto antes lo que llega
-_MAX_UBICAR = 512 * 1024 # bytes recibidos sin ubicar la página de arranque: no es una pieza normal
+_HOLGURA_UBICAR = 256 * 1024   # bytes recibidos de más que el margen sin ubicar la página de arranque: no es una pieza normal
 _ESPERA_FIFO = 10.0      # s que se espera a que mpv abra el FIFO
 _SONDEO_CORTE = 0.05     # s entre dos miradas del alimentador a lo que se va bajando
 _CONTENIDO = re.compile(r"bytes (\d+)-(\d+)/(\d+)")
@@ -280,15 +281,22 @@ class BajadaPiezas:
             self._vista, self._proximo, self._estados, self._entregas = generacion, {}, {}, {}
         necesarias, actual, desde = self._necesarias(estacion, self._reloj() + ajuste)
         por_id = {p.id_pieza: p for p in necesarias}
-        # el dueño subió en frío la pieza que suena y el sitio la empuja `lista`: ese link no se usa (bajaría la pieza entera
-        # y esperaría los minutos de siempre); se la vuelve a pedir ya, con `arranque`, y se la toca mientras se baja. El
-        # sitio cuenta un link de más (el del empuje); las demás piezas empujadas se bajan enteras. Si su corte ya suena, el
-        # empuje sobra
+        # el dueño subió en frío la pieza que suena y el sitio la empuja `lista`. Si el empuje trae `arranque: true` (el
+        # sitio sabe que se pidió para tocarla en frío y ya contó los dos GET), se la arranca con ese mismo link. Si no (un
+        # sitio viejo), ese link no se usa (bajaría la pieza entera y esperaría los minutos de siempre): se la vuelve a pedir
+        # ya, con `arranque` (el sitio cuenta un link de más). En los dos casos primero la actual y después las demás piezas
+        # empujadas, que se bajan enteras. Si el corte de la actual ya suena, su empuje sobra
         propios = [e for e in empujes if actual.id_pieza is not None and e.get("id") == actual.id_pieza
                    and e.get("estado") == "lista"]
-        repetir = bool(propios) and self._arranca(actual, desde) and not self._cortando(actual.id_pieza)
-        if propios and (repetir or self._cortando(actual.id_pieza)):
+        cortando = actual.id_pieza is not None and self._cortando(actual.id_pieza)
+        puede = bool(propios) and self._arranca(actual, desde) and not cortando
+        if propios and (puede or cortando):
             empujes = [e for e in empujes if not any(e is x for x in propios)]
+        directas = [e for e in propios if e.get("arranque") is True] if puede else []
+        if directas:
+            self._aplicar(directas[:1], por_id, estacion.nombre, generacion, (actual.id_pieza, estacion, ajuste))
+        elif puede:
+            self._pedir([actual.id_pieza], usuario, estacion, ajuste, actual, desde, por_id, generacion)
         self._aplicar(empujes, por_id, estacion.nombre, generacion)
         ahora = self._monotonico()
         for p in necesarias:      # una pieza que sigue en la caché pasado su retroceso sirvió: el próximo fallo vuelve a empezar
@@ -296,30 +304,9 @@ class BajadaPiezas:
                 del self._entregas[p.id_pieza]
         pedir = [p.id_pieza for p in necesarias
                  if not self._en_disco(p) and not self._cortando(p.id_pieza)
-                 and (self._proximo.get(p.id_pieza, float("-inf")) <= ahora
-                      or (repetir and p.id_pieza == actual.id_pieza))][:_MAX_PEDIDO]
+                 and self._proximo.get(p.id_pieza, float("-inf")) <= ahora][:_MAX_PEDIDO]
         if pedir:
-            for id in pedir:
-                self._proximo[id] = ahora + _ESPERA_PEDIDO
-            pedido = {"tipo": "pedir_piezas", "usuario": usuario, "emisora": estacion.nombre, "ids": pedir}
-            arranque = None
-            if self._arranca(actual, desde) and actual.id_pieza in pedir:
-                # el sitio cuenta el GET de más del arranque (una clase B más y un link más de la cuota por hora)
-                pedido["arranque"] = [actual.id_pieza]
-                arranque = (actual.id_pieza, estacion, ajuste)
-            try:
-                respuesta = self._consultar(pedido, "piezas")
-            except SinSitio:
-                _log.warning("bajada de piezas: el sitio no contesta; se reintenta en %d s", _ESPERA_PEDIDO)
-            else:
-                entradas = respuesta.get("piezas")
-                if isinstance(entradas, list):
-                    self._aplicar([e for e in entradas if isinstance(e, dict)], por_id, estacion.nombre, generacion,
-                                  arranque)
-                else:
-                    # `sin_piezas` (el sitio no tiene almacenamiento) o algo que no se entiende: no se insiste enseguida
-                    for id in pedir:
-                        self._proximo[id] = ahora + _ESPERA_LIMITE
+            self._pedir(pedir, usuario, estacion, ajuste, actual, desde, por_id, generacion)
         with self._lock:
             sigue = self._generacion == generacion
         if not sigue:
@@ -333,6 +320,32 @@ class BajadaPiezas:
             ahora = self._monotonico()
             return max(_HOLGURA, min(self._proximo.get(p.id_pieza, ahora) for p in faltan) - ahora)
         return max(_HOLGURA, min(_MAX_ESPERA, _SONDEO, actual.duracion - desde + _HOLGURA))
+
+    def _pedir(self, pedir: list[str], usuario: str, estacion: Estacion, ajuste: float, actual: Pista, desde: float,
+               por_id: dict[str, Pista], generacion: int) -> None:
+        """Un `pedir_piezas` de `pedir` (con `arranque` si entre ellas está la actual y vale arrancarla en frío) y baja lo que
+        el sitio entregue."""
+        ahora = self._monotonico()
+        for id in pedir:
+            self._proximo[id] = ahora + _ESPERA_PEDIDO
+        pedido = {"tipo": "pedir_piezas", "usuario": usuario, "emisora": estacion.nombre, "ids": pedir}
+        arranque = None
+        if actual.id_pieza in pedir and self._arranca(actual, desde):
+            # el sitio cuenta el GET de más del arranque (una clase B más y un link más de la cuota por hora)
+            pedido["arranque"] = [actual.id_pieza]
+            arranque = (actual.id_pieza, estacion, ajuste)
+        try:
+            respuesta = self._consultar(pedido, "piezas")
+        except SinSitio:
+            _log.warning("bajada de piezas: el sitio no contesta; se reintenta en %d s", _ESPERA_PEDIDO)
+            return
+        entradas = respuesta.get("piezas")
+        if isinstance(entradas, list):
+            self._aplicar([e for e in entradas if isinstance(e, dict)], por_id, estacion.nombre, generacion, arranque)
+        else:
+            # `sin_piezas` (el sitio no tiene almacenamiento) o algo que no se entiende: no se insiste enseguida
+            for id in pedir:
+                self._proximo[id] = ahora + _ESPERA_LIMITE
 
     def _arranca(self, actual: Pista, desde: float) -> bool:
         """Si vale arrancar en frío la pieza del tema actual: hay con qué tocarla y quedan más de 10 s del tema."""
@@ -448,14 +461,15 @@ class BajadaPiezas:
             raise
         return respuesta
 
-    def _ubicar(self, datos: bytes, pre_skip: int, ahora: float) -> tuple[int, float] | bool | None:
+    def _ubicar(self, datos: bytes, pre_skip: int, ahora: float, limite: int) -> tuple[int, float] | bool | None:
         """Mira lo recibido del resto de la pieza (`datos`, desde un byte cualquiera) y decide por dónde empezar a tocar:
         (byte donde empieza la página, segundo del tema en que arranca su audio) cuando ya llegó una página que termina
         después de `ahora` y otra anterior que da el segundo de inicio; None si hace falta más; False si la estimación
-        se pasó (la primera página ya termina más de 2 s después de `ahora`) o no hay forma de ubicarse."""
+        se pasó (la primera página ya termina más de 2 s después de `ahora`) o no hay forma de ubicarse (se recibieron `limite`
+        bytes sin dar con ella)."""
         raiz = ogg.sincronizar(datos)
         if raiz is None:
-            return None if len(datos) < _MAX_UBICAR else False
+            return None if len(datos) < limite else False
         previa = None                    # (índice, segundo final) de la última página con paquete terminado
         todas = list(ogg.paginas(datos[raiz:]))
         for i, pagina in enumerate(todas):
@@ -467,7 +481,7 @@ class BajadaPiezas:
             if previa is not None and fin > ahora:
                 return raiz + todas[previa[0] + 1].inicio, previa[1]
             previa = (i, fin)
-        return None if len(datos) < _MAX_UBICAR else False
+        return None if len(datos) < limite else False
 
     def _arrancar(self, pista: Pista, url, tamano, emisora: str, generacion: int, estacion: Estacion,
                   ajuste: float) -> bool:
@@ -492,7 +506,8 @@ class BajadaPiezas:
             if segundo is None or pista.duracion - segundo <= _MIN_ARRANQUE:
                 raise _ErrorBajada("ya no hay tema por delante")
             objetivo = segundo + _ADELANTO
-            desde = max(fin_cabecera, int(tamano * (objetivo / pista.duracion) - _MARGEN_VBR * tamano))
+            margen = min(_MARGEN_VBR * tamano, _MARGEN_MAX * tamano / pista.duracion)
+            desde = max(fin_cabecera, int(tamano * (objetivo / pista.duracion) - margen))
             if desde >= tamano:
                 raise _ErrorBajada("el rango queda fuera de la pieza")
             self._runtime.mkdir(parents=True, exist_ok=True)
@@ -510,7 +525,8 @@ class BajadaPiezas:
                     if corte is None:
                         recibidos += bloque
                         ahora = self._segundo_de(estacion, ajuste, pista)
-                        ubicacion = self._ubicar(bytes(recibidos), pre_skip, ahora) if ahora is not None else False
+                        ubicacion = (self._ubicar(bytes(recibidos), pre_skip, ahora, max(0, int(margen)) + _HOLGURA_UBICAR)
+                                     if ahora is not None else False)
                         if ubicacion is False:
                             raise _ErrorBajada("el arranque estimado no sirve")
                         if ubicacion is not None:
