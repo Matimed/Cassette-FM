@@ -3,8 +3,9 @@
 title: 'Oyentes sin Spotify Premium: emisoras de Spotify visibles pero deshabilitadas'
 status: todo
 type: feature
+priority: normal
 created_at: 2026-12-06T16:10:22Z
-updated_at: 2026-12-06T16:10:22Z
+updated_at: 2026-12-06T22:23:50Z
 parent: CASSETTE-FM-k960
 ---
 
@@ -26,3 +27,12 @@ Tiene que verse así en el applet, el dial (logos y terminal), la web, el contro
 **Hay que decidir:**
 - si una PC sin Spotify puede tener emisoras propias de Spotify (seguramente no: no tiene forma de crearlas);
 - qué pasa si Premium se vence con una emisora de Spotify sonando: pasa a fuera del aire con el mismo aviso.
+
+
+
+**Del asistente (06/12/2026, revisión de srr5):** `cassette setup` todavía obliga a configurar Spotify (Client ID, clave de Soloist, conexión) antes de la primera emisora, y la intro pide Spotify Premium. Para un oyente sin Premium:
+- los pasos de Spotify tienen que poder saltearse;
+- el paso de la emisora ya acepta una carpeta;
+- `_emisora_hecho` cuenta solo las emisoras de Spotify.
+
+Cuidado: `estaciones.json` se llena solo con las subcarpetas de `~/Música`, así que contar cualquier emisora saltearía siempre el paso.
