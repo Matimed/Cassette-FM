@@ -16,6 +16,7 @@ from pathlib import Path
 
 import cassette_fm
 from cassette_fm import __version__, applet, atajos, config
+from cassette_fm.avisos import escapar_markup
 from cassette_fm.dial_logos import FUERA_DEL_AIRE
 
 # `on` es "escuchar acá" y `mute` "dejar de escuchar acá": la radio se duerme sola sin oyentes; el apagado de verdad es `stop`
@@ -359,7 +360,7 @@ def _avisar_en_el_escritorio(mensaje: str) -> None:
     notificar = shutil.which("notify-send")
     if notificar:
         try:
-            subprocess.run([notificar, "cassette-fm", mensaje], timeout=5)
+            subprocess.run([notificar, "--", "cassette-fm", escapar_markup(mensaje)], timeout=5)
         except (OSError, subprocess.SubprocessError):
             pass
 

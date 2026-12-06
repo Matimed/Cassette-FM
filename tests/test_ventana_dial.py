@@ -130,13 +130,22 @@ def test_ventana_cierra_el_dial_que_ya_esta_abierto(ventana, monkeypatch):
     assert ventana["matados"] == [(4242, signal.SIGTERM)] and ventana["lanzados"] == []
 
 
+def test_el_aviso_del_escritorio_escapa_el_markup(ventana, monkeypatch):
+    def caida(*a, **k):
+        raise cli._ServicioCaido("la emisora <b>--urgency=critical</b> & más")
+    monkeypatch.setattr(cli, "_llamar", caida)
+    cli.main(["dial", "--ventana"])
+    assert ventana["corridos"] == [["/usr/bin/notify-send", "--", "cassette-fm",
+                                    "la emisora &lt;b&gt;--urgency=critical&lt;/b&gt; &amp; más"]]
+
+
 def test_ventana_con_la_radio_caida_avisa_y_no_abre(ventana, monkeypatch, capsys):
     def caida(*a, **k):
         raise cli._ServicioCaido("cassette-fm no está corriendo")
     monkeypatch.setattr(cli, "_llamar", caida)
     assert cli.main(["dial", "--ventana"]) == 1
     assert ventana["lanzados"] == []
-    assert ventana["corridos"] == [["/usr/bin/notify-send", "cassette-fm", "cassette-fm no está corriendo"]]
+    assert ventana["corridos"] == [["/usr/bin/notify-send", "--", "cassette-fm", "cassette-fm no está corriendo"]]
     assert "no está corriendo" in capsys.readouterr().err
 
 
@@ -231,7 +240,7 @@ def test_nueva_ventana_sin_gtk_avisa_en_el_escritorio_y_sale_con_1(ventana, caps
     assert cli.main(["nueva", "--ventana"]) == 1
     assert ventana["lanzados"] == []
     [aviso] = [c for c in ventana["corridos"] if c[0] == "/usr/bin/notify-send"]
-    assert aviso[1] == "cassette-fm" and "cassette nueva" in aviso[2] and "terminal" in aviso[2]
+    assert aviso[1:3] == ["--", "cassette-fm"] and "cassette nueva" in aviso[3] and "terminal" in aviso[3]
     assert "cassette nueva" in capsys.readouterr().err
 
 

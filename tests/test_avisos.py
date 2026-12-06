@@ -5,7 +5,7 @@ import time
 import pytest
 
 from cassette_fm import servicio
-from cassette_fm.avisos import Notificador
+from cassette_fm.avisos import Notificador, escapar_markup
 from cassette_fm.config import Config, Rutas
 
 
@@ -28,8 +28,31 @@ def test_primer_aviso_sin_replace_y_luego_reemplaza(notify_send_falso):
     n("Lentos", "Otro tema")
     n.esperar()
     primera, segunda = notify_send_falso.read_text().splitlines()
-    assert primera == "--app-name=cassette-fm|-p|Lentos|10cc - I'm Not In Love|"
-    assert segunda == "--app-name=cassette-fm|--replace-id=42|-p|Lentos|Otro tema|"
+    assert primera == "--app-name=cassette-fm|-p|--|Lentos|10cc - I'm Not In Love|"
+    assert segunda == "--app-name=cassette-fm|--replace-id=42|-p|--|Lentos|Otro tema|"
+
+
+@pytest.mark.parametrize("hostil", ["--version", "--urgency=critical", "--replace-id=5", "-h", "--hint=string:x:y"])
+def test_un_nombre_con_forma_de_opcion_llega_como_texto_despues_de_dos_guiones(notify_send_falso, hostil):
+    n = Notificador()
+    n(hostil, hostil)
+    n.esperar()
+    (llamada,) = notify_send_falso.read_text().splitlines()
+    assert llamada == f"--app-name=cassette-fm|-p|--|{hostil}|{hostil}|"
+
+
+def test_el_markup_del_titulo_y_del_cuerpo_sale_escapado(notify_send_falso):
+    n = Notificador()
+    n("<b>Rock</b> & Pop", "<a href='x'>Q&A</a>")
+    n.esperar()
+    (llamada,) = notify_send_falso.read_text().splitlines()
+    assert llamada == ("--app-name=cassette-fm|-p|--|&lt;b&gt;Rock&lt;/b&gt; &amp; Pop|"
+                       "&lt;a href='x'&gt;Q&amp;A&lt;/a&gt;|")
+
+
+def test_escapar_markup_escapa_el_ampersand_primero():
+    assert escapar_markup("a & b < c > d") == "a &amp; b &lt; c &gt; d"
+    assert escapar_markup("&lt;") == "&amp;lt;"           # es texto: se muestra tal cual
 
 
 def test_sin_notify_send_no_falla(tmp_path, monkeypatch):
