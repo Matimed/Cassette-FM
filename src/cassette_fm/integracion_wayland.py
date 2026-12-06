@@ -110,6 +110,7 @@ def modulo_waybar(cassette: str) -> dict:
         "tooltip": True,
         "on-click": _comando(cassette, "dial", "--ventana"),
         "on-click-right": _comando(cassette, "toggle"),
+        "on-click-middle": _comando(cassette, "nueva", "--ventana"),       # la ventana de emisora nueva
         "on-scroll-up": _comando(cassette, "next"),
         "on-scroll-down": _comando(cassette, "prev"),
         "smooth-scrolling-threshold": 2,

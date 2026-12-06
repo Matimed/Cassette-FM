@@ -126,6 +126,7 @@ Fuera de Cinnamon, en Wayland (lo instala `scripts/instalar-wayland.sh`, ver
   |---|---|
   | Clic | abre o cierra el dial en una ventana |
   | Clic derecho | escuchar / parar (`cassette toggle`) |
+  | Clic del medio | abre la ventana de **emisora nueva** (`cassette nueva --ventana`) |
   | Rueda | emisora siguiente / anterior |
 
   Las clases CSS (`sonando`, `muda`, `apagada`, `caida`) van en `#custom-cassette-fm` para cambiarle el estilo.
@@ -133,6 +134,12 @@ Fuera de Cinnamon, en Wayland (lo instala `scripts/instalar-wayland.sh`, ver
   cadena, + − volumen, Espacio mutea, Esc o Enter cierran, y se cierra solo a los 8 s. Con gtk-layer-shell va por encima
   de todo; en GNOME es una ventana sin bordes. Sin GTK3 en el sistema, se abre el dial de la terminal.
 - **En Hyprland**, `Super+Alt+R` lo abre y lo cierra. En otro compositor, atale un atajo a `cassette dial --ventana`.
+- **Emisora nueva**: `cassette nueva --ventana` abre una ventana GTK3, la misma del applet de Cinnamon: nombre, origen
+  (el link de una playlist de Spotify o una carpeta, con «Carpeta…»), idioma, voz y logo. «Crear» corre `cassette nueva`
+  y, si sale bien, se cierra; si no, muestra el error en la ventana. Como el dial, necesita GTK3 en el Python del
+  sistema (si no, avisa en el escritorio que uses `cassette nueva` desde una terminal). Tiene la clase (app-id)
+  `cassette-fm.nueva`, para que el compositor la haga flotar. Atale un atajo, o usá el clic del medio del módulo de
+  Waybar (si ya tenías el módulo instalado, sumá `"on-click-middle": "cassette nueva --ventana"` a su bloque).
 
 ## Emisoras
 
@@ -141,7 +148,7 @@ Las emisoras viven en `~/.config/cassette-fm/estaciones.json`, una lista en el o
 
 | Comando | Qué hace |
 |---|---|
-| `cassette nueva "Synthwave F.M." <link o carpeta>` | crea una emisora de Spotify (con el link de una playlist tuya) o de carpeta (con su ruta), con un DJ de voz propia, y la sintoniza (ver abajo) |
+| `cassette nueva "Synthwave F.M." <link o carpeta>` | crea una emisora de Spotify (con el link de una playlist tuya) o de carpeta (con su ruta), con un DJ de voz propia, y la sintoniza (ver abajo). `cassette nueva --ventana` abre la ventana para completarlo (Wayland) |
 | `cassette borrar "sing"` | la saca de `estaciones.json`, preguntando antes (`--si` no pregunta); si sonaba, pasa a la primera. No toca la música ni la caché de Spotify |
 | `cassette renombrar "sing" "Cantemos"` | le cambia el nombre (si sonaba, sigue en ella). El orden de los temas sale del nombre: después de renombrarla queda en otro punto de su lista |
 | `cassette icono "Power F.M." ~/Descargas/power.png` | le pone un logo (`--quitar` se lo saca) |

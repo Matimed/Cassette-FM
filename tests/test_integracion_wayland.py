@@ -116,6 +116,7 @@ def test_modulo_waybar_escapa_y_cita_rutas():
     assert m["exec"] == "'/home/a b/cassette' waybar"
     assert m["on-click"] == "'/home/a b/cassette' dial --ventana"
     assert m["on-click-right"] == "'/home/a b/cassette' toggle"
+    assert m["on-click-middle"] == "'/home/a b/cassette' nueva --ventana"        # la ventana de emisora nueva
     assert m["on-scroll-up"] == "'/home/a b/cassette' next" and m["on-scroll-down"] == "'/home/a b/cassette' prev"
     assert m["smooth-scrolling-threshold"] > 0
     assert m["restart-interval"] == 5          # si el proceso se muere igual, Waybar lo vuelve a lanzar

@@ -188,6 +188,64 @@ def test_ventana_prueba_el_segundo_python_si_el_primero_no_tiene_gtk(ventana, mo
     assert ventana["lanzados"][0][0][0] == "/opt/python3"
 
 
+# --- cassette nueva --ventana ---
+
+def test_nueva_ventana_abre_la_ventana_de_gtk_sin_atarse(ventana):
+    ventana["pythons"] = ["/usr/bin/python3"]
+    ventana["gtk"] = True
+    assert cli.main(["nueva", "--ventana"]) == 0
+    [(argv, opciones)] = ventana["lanzados"]
+    assert argv[0] == "/usr/bin/python3" and argv[1].endswith("/cassette_fm/nueva_gtk.py")
+    assert argv[2:] == ["--cassette", "/usr/bin/cassette"]
+    assert opciones["start_new_session"] is True
+    assert ventana["corridos"] == [["/usr/bin/python3", "-c", v.PRUEBA_GTK]]
+    assert ventana["pedidos"] == []                     # no le pide nada a la radio: la ventana corre cassette nueva
+
+
+def test_nueva_ventana_no_necesita_nombre_ni_origen_pero_sin_ventana_si(ventana, capsys):
+    ventana["pythons"] = ["/usr/bin/python3"]
+    ventana["gtk"] = True
+    assert cli.main(["nueva", "--ventana"]) == 0
+    with pytest.raises(SystemExit) as e:
+        cli.main(["nueva"])
+    assert e.value.code == 2 and "nombre" in capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        cli.main(["nueva", "Solo el nombre"])
+    assert len(ventana["lanzados"]) == 1
+
+
+def test_nueva_ventana_prueba_el_segundo_python_si_el_primero_no_tiene_gtk(ventana, monkeypatch):
+    ventana["pythons"] = ["/usr/bin/python3", "/opt/python3"]
+    original = subprocess.run
+
+    def correr(argv, **k):
+        r = original(argv, **k)
+        return subprocess.CompletedProcess(argv, 0 if argv[0] == "/opt/python3" else 1)
+    monkeypatch.setattr(subprocess, "run", correr)
+    assert cli.main(["nueva", "--ventana"]) == 0
+    assert ventana["lanzados"][0][0][0] == "/opt/python3"
+
+
+def test_nueva_ventana_sin_gtk_avisa_en_el_escritorio_y_sale_con_1(ventana, capsys):
+    ventana["pythons"] = ["/usr/bin/python3"]           # sin GTK3
+    assert cli.main(["nueva", "--ventana"]) == 1
+    assert ventana["lanzados"] == []
+    [aviso] = [c for c in ventana["corridos"] if c[0] == "/usr/bin/notify-send"]
+    assert aviso[1] == "cassette-fm" and "cassette nueva" in aviso[2] and "terminal" in aviso[2]
+    assert "cassette nueva" in capsys.readouterr().err
+
+
+def test_nueva_ventana_sin_ningun_python_del_sistema_avisa(ventana):
+    assert cli.main(["nueva", "--ventana"]) == 1 and ventana["lanzados"] == []
+
+
+def test_nueva_ventana_no_corre_con_shell(ventana):
+    ventana["pythons"] = ["/usr/bin/python3"]
+    ventana["gtk"] = True
+    cli.main(["nueva", "--ventana"])
+    assert all(k.get("shell") is not True for _, k in ventana["lanzados"])
+
+
 def test_dial_abierto_reconoce_el_de_gtk():
     gtk = b"/usr/bin/python3\0/x/src/cassette_fm/dial_gtk.py\0--en-ventana\0--puerto\0" + b"7710\0"
     assert v.dial_abierto("77", lambda pid: gtk) == 77

@@ -176,12 +176,15 @@ def _armar_parser() -> argparse.ArgumentParser:
     vol.add_argument("valor")
     nueva = sub.add_parser("nueva", parents=[comun],
                            help="crea una emisora con una playlist de Spotify o una carpeta de música y la sintoniza")
-    nueva.add_argument("nombre", help="el nombre de la emisora (entre comillas si tiene espacios)")
-    nueva.add_argument("origen", help="el link o la URI de una playlist de Spotify, o la ruta de una carpeta con "
-                                      "música")
+    nueva.add_argument("nombre", nargs="?", help="el nombre de la emisora (entre comillas si tiene espacios)")
+    nueva.add_argument("origen", nargs="?", help="el link o la URI de una playlist de Spotify, o la ruta de una "
+                                                 "carpeta con música")
     nueva.add_argument("--voz", help="un alias de [voces] de cassette-dj (por defecto, uno libre al azar)")
     nueva.add_argument("--idioma", choices=["es", "en"], help="el idioma del DJ (por defecto, el de la voz)")
     nueva.add_argument("--icono", help="una imagen PNG, JPG o SVG para el logo (se copia a la carpeta de la config)")
+    nueva.add_argument("--ventana", action="store_true",
+                       help="abre la ventana para crearla (para un atajo o el clic del medio de Waybar; hace falta "
+                            "GTK3 en el Python del sistema); el nombre y el origen se piden ahí")
     borrar = sub.add_parser("borrar", parents=[comun], help="saca una emisora de estaciones.json (pregunta antes)")
     borrar.add_argument("nombre", help="el nombre de la emisora (sin importar mayúsculas)")
     borrar.add_argument("--si", action="store_true", help="no preguntar")
@@ -361,6 +364,38 @@ def _avisar_en_el_escritorio(mensaje: str) -> None:
             pass
 
 
+def _python_con_gtk() -> str | None:
+    """El primer Python del sistema que puede abrir una ventana GTK3 (PyGObject no va en el .venv), o None."""
+    from cassette_fm import ventana_dial
+    for python in ventana_dial.pythons_del_sistema(shutil.which, sys.prefix):
+        try:
+            con_gtk = subprocess.run([python, "-c", ventana_dial.PRUEBA_GTK], capture_output=True,
+                                     timeout=5).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            con_gtk = False
+        if con_gtk:
+            return python
+    return None
+
+
+def _nueva_en_ventana() -> int:
+    """`cassette nueva --ventana`: abre la ventana de emisora nueva (nueva_gtk.py, con el Python del sistema) sin
+    atarse; ella corre después `cassette nueva` con lo que se complete. Sin GTK3 avisa en el escritorio (lo lanza un
+    atajo o un clic: nadie ve la terminal) que se use `cassette nueva` desde una terminal."""
+    from cassette_fm import nueva_ventana
+    python = _python_con_gtk()
+    if python is None:
+        mensaje = "no hay GTK3 para abrir la ventana de emisora nueva: usá `cassette nueva` desde una terminal"
+        _avisar_en_el_escritorio(mensaje)
+        print(mensaje, file=sys.stderr)
+        return 1
+    script = Path(__file__).resolve().parent / "nueva_gtk.py"
+    cassette = shutil.which("cassette") or os.path.abspath(sys.argv[0])
+    subprocess.Popen(nueva_ventana.comando_nueva_gtk(python, str(script), cassette), start_new_session=True,
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return 0
+
+
 def _dial_en_ventana(args, puerto: int) -> None:
     """`cassette dial --ventana`: si el dial de la ventana ya está abierto lo cierra (como el atajo del dial de
     Cinnamon); si no, abre el dial de logos (dial_gtk.py, con el Python del sistema si tiene GTK3) o, si no se puede,
@@ -386,16 +421,11 @@ def _dial_en_ventana(args, puerto: int) -> None:
         raise
     # el dial de logos (GTK3) si el Python del sistema lo puede correr; si no, el de la terminal
     script = Path(__file__).resolve().parent / "dial_gtk.py"
-    for python in ventana_dial.pythons_del_sistema(shutil.which, sys.prefix):
-        try:
-            con_gtk = subprocess.run([python, "-c", ventana_dial.PRUEBA_GTK], capture_output=True,
-                                     timeout=5).returncode == 0
-        except (OSError, subprocess.SubprocessError):
-            con_gtk = False
-        if con_gtk:
-            subprocess.Popen(ventana_dial.comando_dial_gtk(python, str(script), puerto), start_new_session=True,
-                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            return
+    python = _python_con_gtk()
+    if python:
+        subprocess.Popen(ventana_dial.comando_dial_gtk(python, str(script), puerto), start_new_session=True,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return
     dial = [shutil.which("cassette") or os.path.abspath(sys.argv[0]), "dial", "--en-ventana"]
     if hasattr(args, "puerto"):
         dial += ["--puerto", str(args.puerto)]
@@ -1074,6 +1104,10 @@ def main(argv: list[str] | None = None) -> int:
         return _instalar_applet()
     if args.comando == "wayland":
         return _integrar_wayland()
+    if args.comando == "nueva" and args.ventana:        # la ventana pide el resto: no hace falta ni la config
+        return _nueva_en_ventana()
+    if args.comando == "nueva" and (args.nombre is None or args.origen is None):
+        parser.error("faltan el nombre y el origen de la emisora (o usá --ventana)")
     rutas = config.rutas()
     # los comandos de la cuenta andan aunque config.toml todavía tenga la sección [nube] vieja (que pide registrar la PC)
     if args.comando == "registrar":
