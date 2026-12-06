@@ -1926,6 +1926,17 @@ def test_despertar_para_red_sin_premium_no_levanta_ni_enciende():
     assert not radio.encendida and rep.sintonizadas() == []
 
 
+def test_despertar_para_red_con_una_ajena_de_spotify_sin_premium_no_levanta():
+    puede = [True]
+    radio, rep, estado, _ = crear_sin_premium(puede=puede)
+    radio.sintonizar_ajena("juan", est("Rock", "spotify"))
+    radio.dormir()
+    puede[0] = False
+    antes = len(rep.sintonizadas())
+    radio.despertar_para_red()                    # no tiene que escapar la excepción (el stream la loguearía con traza)
+    assert not radio.encendida and len(rep.sintonizadas()) == antes
+
+
 def test_perder_premium_con_una_de_spotify_sonando_apaga_con_aviso():
     from cassette_fm.reproductores import SOLO_PREMIUM
     puede = [True]

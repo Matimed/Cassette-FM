@@ -304,15 +304,14 @@ class Radio:
                 return
             if self._router is not None and self._router.local_monitor_enabled:
                 self._poner_monitor(False)     # tras un apagado por falla el monitor pudo quedar prendido: un teléfono no hace sonar esta PC
-            if self._ajena is not None:
-                self._retomar_ajena(oir_aca=False)
-                return
             try:
+                if self._ajena is not None:
+                    self._retomar_ajena(oir_aca=False)
+                    return
                 inicial = self._primera_a_tocar()
+                self._sintonizar(inicial, oir_aca=False)
             except SpotifyNoConfigurado:
-                _log.info("se conectó un oyente pero ninguna emisora puede sonar sin Spotify Premium")
-                return
-            self._sintonizar(inicial, oir_aca=False)
+                _log.info("se conectó un oyente pero la emisora a sonar necesita Spotify Premium")
 
     def alternar(self) -> None:
         """Play/pausa. Con el bus, "pausa" es silenciar el monitor: la transmisión sigue (ver `apagar`)."""

@@ -12,6 +12,7 @@ from cassette_fm.spotify.api import ErrorSpotify
 
 _log = logging.getLogger("cassette_fm")
 _CADA = 6 * 3600       # s: cada cuánto se vuelve a mirar la cuenta
+_REINTENTO = 300       # s: mientras no se sabe el producto (sin red al arrancar), se reintenta mucho antes
 
 
 class CapacidadSpotify:
@@ -49,14 +50,15 @@ class CapacidadSpotify:
             self.al_cambiar(ahora)
 
     def arrancar(self, parar: threading.Event) -> threading.Thread:
-        """Comprueba al arrancar y cada `_CADA` s hasta que se setee `parar`."""
+        """Comprueba al arrancar y cada `_CADA` s hasta que se setee `parar` (cada `_REINTENTO` s mientras no se sabe el
+        producto: una red que todavía no subió al arrancar no tiene que dejar a una cuenta gratuita 6 h como Premium)."""
         def bucle():
             while True:
                 try:
                     self.comprobar()
                 except Exception:
                     _log.exception("error al comprobar la cuenta de Spotify")
-                if parar.wait(_CADA):
+                if parar.wait(_CADA if self._premium is not None else _REINTENTO):
                     return
 
         hilo = threading.Thread(target=bucle, daemon=True, name="capacidad-spotify")

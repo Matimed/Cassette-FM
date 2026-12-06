@@ -103,3 +103,19 @@ def test_arrancar_comprueba_al_arrancar_y_para_con_el_evento():
     parar.set()
     hilo.join(5)
     assert not hilo.is_alive()
+
+
+def test_arrancar_sin_saber_el_producto_reintenta_pronto(monkeypatch):
+    from cassette_fm import capacidad_spotify
+    monkeypatch.setattr(capacidad_spotify, "_REINTENTO", 0.01)       # `_CADA` sigue siendo 6 h
+    cliente = ClienteFalso({"product": "free"}, error=ErrorSpotify("sin red al arrancar"))
+    cap, cambios = crear(cliente)
+    parar = threading.Event()
+    listo = threading.Event()
+    cap.al_cambiar = lambda puede: (cambios.append(puede), listo.set())
+    hilo = cap.arrancar(parar)
+    cliente.error = None                                              # vuelve la red
+    assert listo.wait(5) and cambios == [False]
+    parar.set()
+    hilo.join(5)
+    assert not hilo.is_alive()
