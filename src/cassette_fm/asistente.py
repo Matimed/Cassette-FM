@@ -264,8 +264,11 @@ def _emisora_hacer(e: Entorno) -> bool:
         nombre = ""
         while not nombre:
             nombre = e.preguntar("Nombre de la emisora: ").strip()
-        # a veces la emisora queda guardada aunque algo falle (y una de carpeta no cuenta como `_tiene_emisora`)
-        if e.nueva(nombre, link) == 0 or _tiene_emisora(e) or _existe_emisora(e, nombre):
+        # a veces la emisora queda guardada aunque algo falle (y una de carpeta no cuenta como `_tiene_emisora`); una que
+        # ya existía con ese nombre no cuenta: `cassette nueva` falló justamente por eso
+        habia_spotify, existia = _tiene_emisora(e), _existe_emisora(e, nombre)
+        if (e.nueva(nombre, link) == 0 or (not habia_spotify and _tiene_emisora(e))
+                or (not existia and _existe_emisora(e, nombre))):
             return True
         e.decir("No se pudo crear: probá de nuevo (otro link u otro nombre).")
 

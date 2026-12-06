@@ -47,7 +47,9 @@ def leer_crudo(archivo: Path) -> list[dict]:
 def origen_de(texto: str) -> tuple[str, str]:
     """De dónde sale la música de la emisora nueva: `("spotify", texto)` si es el link o la URI de una playlist, y si no
     `("carpeta", ruta_absoluta)` (con `~` expandido). Error si no es ninguna de las dos o si la carpeta no tiene
-    archivos de audio (en ella o en sus subcarpetas)."""
+    archivos de audio (en ella o en sus subcarpetas). Vacío es un error: no es la carpeta desde donde se corre."""
+    if not texto.strip():
+        raise ErrorConfig("falta la playlist o la carpeta")
     if playlist_de(texto) is not None:
         return "spotify", texto
     try:

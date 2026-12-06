@@ -212,6 +212,14 @@ def test_origen_de_algo_que_no_es_ni_playlist_ni_carpeta_es_error(texto):
         origen_de(texto)
 
 
+@pytest.mark.parametrize("texto", ["", "   ", "\n"])
+def test_origen_de_vacio_es_error_y_no_la_carpeta_actual(texto, tmp_path, monkeypatch):
+    _carpeta_con_musica(tmp_path, "Disco")
+    monkeypatch.chdir(tmp_path)                  # aunque donde se corre tenga música
+    with pytest.raises(ErrorConfig, match="falta la playlist o la carpeta"):
+        origen_de(texto)
+
+
 def test_origen_de_un_archivo_no_es_una_carpeta(tmp_path):
     archivo = tmp_path / "tema.mp3"
     archivo.write_bytes(b"x")

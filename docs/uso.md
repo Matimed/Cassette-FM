@@ -164,7 +164,9 @@ cassette nueva "Rock Nacional" ~/Música/Rock          # una carpeta: se guarda 
 cassette nueva "Jazz" /media/disco/música/jazz --voz daniela
 ```
 
-Si el argumento no es el link de una playlist, se toma como la ruta de una carpeta (con `~` o relativa a donde estás).
+Si el argumento no es el link de una playlist, se toma como la ruta de una carpeta (con `~` o relativa a donde estás; en
+el modal del applet, mejor *Carpeta…*, `~` o una ruta absoluta). Si esta PC publica tu cadena, la emisora de carpeta nueva
+entra en ella como las demás (ver [Emisoras de carpetas en la cadena](#emisoras-de-carpetas-en-la-cadena)).
 
 ### Logos
 

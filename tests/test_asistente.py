@@ -535,6 +535,17 @@ def test_emisora_de_carpeta_guardada_aunque_algo_fallo_no_se_vuelve_a_pedir(ent)
     assert ent.dobles.respuestas == []
 
 
+def test_emisora_con_un_nombre_que_ya_existia_y_falla_se_vuelve_a_pedir(ent):
+    # la radio migra sola las subcarpetas de ~/Música: «Rock» ya estaba; `cassette nueva` falla y no es un éxito
+    ent.rutas.config.parent.mkdir(parents=True, exist_ok=True)
+    ent.rutas.emisoras.write_text(json.dumps([{"nombre": "Rock", "fuente": {"carpeta": "/musica/Rock"}}]))
+    ent.dobles.respuestas[:] = ["/musica/otra", "Rock", ""]
+    ent.dobles.codigos_nueva[:] = [1]
+    assert paso_emisora.hacer(ent) is True
+    assert ent.dobles.respuestas == []                   # se volvió a preguntar (y ahí se dejó para después)
+    assert any("No se pudo crear" in l for l in ent.dobles.dicho)
+
+
 def test_emisora_fallida_no_culpa_al_link(ent):
     ent.dobles.respuestas[:] = [LINK, "Sing", ""]
     ent.dobles.codigos_nueva[:] = [1]
