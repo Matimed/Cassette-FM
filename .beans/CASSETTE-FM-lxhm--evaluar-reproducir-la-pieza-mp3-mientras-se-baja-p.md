@@ -5,7 +5,7 @@ status: in-progress
 type: task
 priority: normal
 created_at: 2026-12-06T15:55:51Z
-updated_at: 2026-12-06T18:08:43Z
+updated_at: 2026-12-06T18:16:42Z
 parent: CASSETTE-FM-k960
 ---
 
@@ -55,3 +55,24 @@ Los experimentos (`experimento_pipe.py`, `fifo.py`) quedaron en el scratchpad de
 
 - Un arranque fallido (la estimación del byte se pasó, o no se encontró el encabezado) cae a la bajada entera con el mismo link, que el sitio contó como dos GET: en ese caso raro son tres GET y se subcuenta una clase B.
 - Un corte que se corta sin que falle la bajada (se resintoniza la misma ajena, o `reacomodar`) deja la estática hasta el próximo arranque de esa pieza: como mucho 30 s, con retroceso creciente si se repite.
+
+
+## Implementación y prueba real (06/12/2026)
+
+**Implementación:** plan docs/superpowers/plans/2026-12-06-piezas-en-frio.md, commits ea744d6..e01ad0e. La revisaron un Sonnet y un Opus, y sus arreglos están incluidos.
+
+**Prueba real:** en la notebook, con caché vacía, sintonizando «Happy Eighties MP3» con la pieza ya en el bucket.
+- **Salida de la estática:** a los **14,9 s**; antes eran **87 s**. Sonó desde el FIFO y después pasó a la pieza siguiente, bajada entera.
+- **Restos:** ninguno en el runtime ni en la caché. Tampoco hubo errores.
+- **Dónde se van los ~15 s:** en la latencia de esa conexión, no en la bajada.
+  - Cada pedido a B2 tarda 1,4–2,8 s hasta el primer byte, con un ping de 40–520 ms.
+  - El viaje al sitio tarda 1–2 s.
+  - Antes de sonar hay tres viajes: el sitio y los dos GET.
+  - Se agregan ~10 s de audio de margen, unos 3 s a 39 KB/s.
+  - En una conexión normal tendrían que ser pocos segundos.
+
+**Mejoras posibles, si hace falta:**
+- hacer los dos GET en paralelo, o en la misma conexión;
+- achicar el margen cuando el tema es corto.
+
+**Sitio:** hasta que se despliegue la imagen `:dev` nueva, cada arranque cuenta una clase B de menos (el sitio viejo ignora `arranque`).
