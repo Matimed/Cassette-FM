@@ -14,7 +14,7 @@ Se respetan `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `XDG_CACHE_HOME` y `XDG_DATA_HO
 | Archivo | Qué es | Lo escribe |
 |---|---|---|
 | `~/.config/cassette-fm/config.toml` | ajustes de la radio (esta página) | vos |
-| `~/.config/cassette-fm/estaciones.json` | las emisoras | vos, o `cassette nueva/borrar/renombrar/icono` |
+| `~/.config/cassette-fm/estaciones.json` | las emisoras | vos, o `cassette nueva/borrar/renombrar/icono` y el applet |
 | `~/.config/cassette-fm/iconos/` | logos de las emisoras | `cassette icono` |
 | `~/.config/cassette-fm/soloist.key` | API key de Soloist (modo 600, **secreta**) | vos |
 | `~/.config/cassette-fm/piezas.secreto` | el secreto con el que se calculan los ids de los temas publicados (modo 600, **secreto**; se crea solo) | la radio |
@@ -134,6 +134,9 @@ Una lista en el orden en que se rotan:
 | `icono` | (opcional) imagen PNG, JPG o SVG; ruta absoluta o relativa a `~/.config/cassette-fm/`. Sin él, una emisora de Spotify usa la imagen de su playlist (ver [Logos](uso.md#logos)) |
 | `publicar` | (opcional, `true` por defecto) `false` deja una emisora de **carpeta** fuera de tu cadena en el sitio central: nadie más la ve ni la escucha. Las de Spotify se publican siempre. Ver [Emisoras de carpetas en la cadena](uso.md#emisoras-de-carpetas-en-la-cadena) |
 
+- **Para agregar una**, sin editar el archivo: `cassette nueva "Rock Nacional" ~/Música/Rock` (una carpeta, con su ruta
+  absoluta) o `cassette nueva "Sing" <link de la playlist>` (Spotify), o *Nueva emisora…* en el applet. Ver
+  [Emisoras en `uso.md`](uso.md#emisoras).
 - **La primera vez** el archivo se crea solo con las subcarpetas de `raiz_musica` y los `[dj.estaciones."X"]` que hubiera
   en el `config.toml`. Desde entonces `[dj.estaciones]` del `config.toml` se ignora (avisa una vez en el log).
 - `cassette rescan` lo relee. Si quedó mal escrito, la radio sigue con las emisoras que tenía y el comando muestra el error

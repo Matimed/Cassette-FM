@@ -15,7 +15,8 @@ divertido de usar.
 - **Radios que nunca paran.** Cada emisora tiene su propio reloj virtual: sintonizás y suena lo que *estaría sonando*
   ahora. Las que no escuchás no gastan nada, y si nadie escucha ninguna, la radio entera se duerme sola.
 - **Música local y Spotify.** Una emisora es una carpeta de tu disco o una playlist tuya de Spotify (Premium); las dos se
-  comportan igual. Lo que agregás a la cola de Spotify suena como una **petición especial**.
+  comportan igual, y las dos se crean con `cassette nueva` (o desde el applet) con un link o una carpeta. Lo que agregás
+  a la cola de Spotify suena como una **petición especial**.
 - **Un DJ por emisora.** Un locutor con voz propia que habla entre temas, con la música bajada: presenta lo que viene, dice
   la hora, el clima o un dato verificado del artista. Las frases salen de plantillas o de un LLM local, y nunca inventa
   datos. Es opcional.

@@ -103,6 +103,7 @@ apagado) y `cassette wayland`, que suma el módulo a Waybar y en Hyprland (Lua o
 misma rama): el dial de logos del applet en GTK3 (`dial_gtk.py`, con el Python del sistema; gtk-layer-shell si está) que abre
 `dial --ventana`; la lógica en `dial_logos.py` (logic.js y la clase `Dial` en Python); GTK3 y no GTK4 porque gtk4-layer-shell
 no está en Mint 22/Ubuntu 24.04. [`superpowers/specs/2026-11-30-wayland-fase-2-dial-de-logos-design.md`](superpowers/specs/2026-11-30-wayland-fase-2-dial-de-logos-design.md).
+Emisoras de carpeta desde `cassette nueva`, el asistente y el modal del applet (CASSETTE-FM-srr5, 06/12): el argumento es el link de una playlist o la ruta de una carpeta con música; ver [`uso.md`](uso.md#emisoras) y el plan [`superpowers/plans/2026-12-06-emisoras-de-carpeta.md`](superpowers/plans/2026-12-06-emisoras-de-carpeta.md).
 Prender desde volumen 0 sube a 50. Ojo al tocar el applet: `ReloadXlet` recarga `applet.js` pero no `logic.js` (queda en caché hasta reiniciar Cinnamon).
 
 ## Documentación del proyecto

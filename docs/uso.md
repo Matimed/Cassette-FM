@@ -60,8 +60,8 @@ una abre un submenú con sus emisoras:
 En modo remoto (la radio de otra PC por la LAN o Tailscale, ver [Escuchar en otro lado](#escuchar-en-otro-lado)) el menú y el
 dial muestran lo mismo: cadenas, oyentes y sintonizar de otras cadenas, a través del servidor de la LAN de esa PC.
 
-**Nueva emisora…** abre un modal para crear una emisora de Spotify: nombre, link, idioma, voz (con ▶ para escucharla) y
-logo (*Examinar…*).
+**Nueva emisora…** abre un modal para crear una emisora, de Spotify o de carpeta: nombre, origen (el link de una playlist
+o una carpeta con música, que se elige con *Carpeta…*), idioma, voz (con ▶ para escucharla) y logo (*Examinar…*).
 
 ### El dial
 
@@ -141,7 +141,7 @@ Las emisoras viven en `~/.config/cassette-fm/estaciones.json`, una lista en el o
 
 | Comando | Qué hace |
 |---|---|
-| `cassette nueva "Synthwave F.M." <link>` | crea una emisora de Spotify con un DJ de voz propia y la sintoniza (ver abajo) |
+| `cassette nueva "Synthwave F.M." <link o carpeta>` | crea una emisora de Spotify (con el link de una playlist tuya) o de carpeta (con su ruta), con un DJ de voz propia, y la sintoniza (ver abajo) |
 | `cassette borrar "sing"` | la saca de `estaciones.json`, preguntando antes (`--si` no pregunta); si sonaba, pasa a la primera. No toca la música ni la caché de Spotify |
 | `cassette renombrar "sing" "Cantemos"` | le cambia el nombre (si sonaba, sigue en ella). El orden de los temas sale del nombre: después de renombrarla queda en otro punto de su lista |
 | `cassette icono "Power F.M." ~/Descargas/power.png` | le pone un logo (`--quitar` se lo saca) |
@@ -154,8 +154,17 @@ comando muestra el error con la línea; si está mal escrito **al arrancar**, el
 
 **`cassette nueva`** agrega la emisora a `estaciones.json` con un alias de `[voces]` (de cassette-dj) que no use otra
 emisora, al azar; el idioma sale de la voz. `--voz sarah` elige una, `--idioma es` pide una en español, `--icono` le
-pone logo. Si la playlist no es tuya o está vacía, no se guarda nada. Dos emisoras pueden usar la misma playlist: cada una
-va por otro tema (el orden sale del nombre).
+pone logo. Si la playlist no es tuya o está vacía, o la carpeta no existe o no tiene música (mp3, flac, ogg o m4a, también
+en subcarpetas), no se guarda nada. Dos emisoras pueden usar la misma playlist o la misma carpeta: cada una va por otro
+tema (el orden sale del nombre); con una carpeta repetida avisa y la crea igual.
+
+```fish
+cassette nueva "Synthwave F.M." https://open.spotify.com/playlist/4iHcTVQbU4QvIJV5Xao0fs
+cassette nueva "Rock Nacional" ~/Música/Rock          # una carpeta: se guarda con su ruta absoluta
+cassette nueva "Jazz" /media/disco/música/jazz --voz daniela
+```
+
+Si el argumento no es el link de una playlist, se toma como la ruta de una carpeta (con `~` o relativa a donde estás).
 
 ### Logos
 

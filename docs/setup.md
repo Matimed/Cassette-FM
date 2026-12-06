@@ -47,7 +47,8 @@ Hacen dos cosas, una detrás de la otra:
      `http://127.0.0.1:8888/callback`, y lo escribe en `config.toml` sin tocar lo demás);
   3. la clave de Soloist (abre la página, la pide sin mostrarla y la guarda con permisos 600);
   4. Spotify (emparejar desde el celular y login, con `scripts/instalar-spotify.sh`);
-  5. la primera emisora (pide el link de una playlist propia y un nombre; vacío = se saltea);
+  5. la primera emisora (pide el link de una playlist propia o la ruta de una carpeta con música, y un nombre; vacío = se
+     saltea);
   6. publicar la cadena en el sitio (cuenta nueva, o sumar esta PC con un link si ya tenés cuenta; reintenta si falla,
      reinicia la radio y espera a que conecte).
 
@@ -107,8 +108,8 @@ programa crea las emisoras a partir de **las subcarpetas directas de `~/Música`
 └── Regueton 2000/ → emisora «Regueton 2000»
 ```
 
-Más adelante podés agregar, quitar o renombrar emisoras, y apuntarlas a carpetas de cualquier lugar del disco (ver
-[Emisoras en `uso.md`](uso.md#emisoras)).
+Más adelante podés agregar, quitar o renombrar emisoras, y apuntarlas a carpetas de cualquier lugar del disco, por
+ejemplo con `cassette nueva "Jazz" /media/disco/música/jazz` (ver [Emisoras en `uso.md`](uso.md#emisoras)).
 
 ### 1.2 Instalá
 
@@ -270,6 +271,7 @@ key del paso anterior. Hace, en orden:
 ```bash
 cassette spotify estado                                   # tu cuenta y los temas de cada emisora de Spotify
 cassette nueva "Synthwave F.M." <link de tu playlist>     # crea la emisora y la sintoniza
+cassette nueva "Rock Nacional" ~/Música/Rock              # lo mismo con una carpeta de música, sin Spotify
 ```
 
 El uso de las emisoras de Spotify (peticiones por la cola, qué hace si Spotify tarda) está en [`uso.md`](uso.md#spotify).
