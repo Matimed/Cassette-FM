@@ -5,7 +5,7 @@ status: in-progress
 type: task
 priority: normal
 created_at: 2026-12-06T15:55:51Z
-updated_at: 2026-12-06T18:16:42Z
+updated_at: 2026-12-06T21:39:13Z
 parent: CASSETTE-FM-k960
 ---
 
@@ -76,3 +76,14 @@ Los experimentos (`experimento_pipe.py`, `fifo.py`) quedaron en el scratchpad de
 - achicar el margen cuando el tema es corto.
 
 **Sitio:** hasta que se despliegue la imagen `:dev` nueva, cada arranque cuenta una clase B de menos (el sitio viejo ignora `arranque`).
+
+
+## Encabezado en paralelo y margen chico (06/12/2026)
+
+**Medición antes del cambio**, de `sintonizar` hasta que mpv suena (corrida de 9,0 s): local y sitio 0,6 s; GET del encabezado 1,75 s; primer byte del resto 1,86 s; bajar el margen 3,8 s (111 KB, unos 9 s de audio tirados); mpv 1,05 s. En otra corrida, el GET del encabezado tardó 7 s solo y el tema se terminó antes de arrancar.
+
+**Cambio:**
+- El encabezado se pide en un hilo, en paralelo con el resto.
+- El margen hacia atrás baja a ~4 s de audio. Si la estimación cae hasta 15 s después de la agenda, el corte espera con la estática a que la agenda llegue a su primera página, en vez de bajar la pieza entera.
+
+**Prueba real, tres corridas en la notebook:** 5,1 s, 6,4 s y 4,9 s. El corte queda listo a los 2,5–4,2 s. Ahora lo más lento es mpv, que tarda 1,2–2,6 s desde el `loadfile` del FIFO hasta sonar.
