@@ -429,7 +429,11 @@ sistema de claves).
   - **Sin shell:** ningún camino pasa el texto del sitio a un subproceso; las rutas salen de la PC y la notificación lleva el
     nombre ya validado. La web pinta nombres de carpetas y alias con `textContent` y `option.text`, nunca con `innerHTML`.
   - **Topes:** 10 creaciones por hora en la PC (en memoria) además de las 10 por hora y por cuenta del sitio; la creación
-    corre en un hilo, de a una. La PC rechaza `crear_emisora` si no es la que publica según la bienvenida.
+    corre en un hilo, de a una. Aparte, un tope de **30 pedidos por minuto que cuenta también los rechazados** y se mira antes
+    de tocar el disco (un sitio comprometido no puede ocupar el hilo de órdenes con rechazos que escanean carpetas); la lista
+    de carpetas libres se cachea 30 s (la ruta elegida se vuelve a comprobar entera cada vez), `tiene_musica` se rinde a las
+    5000 entradas, y el log cuenta cada rechazo a lo sumo una vez por minuto. La PC rechaza `crear_emisora` si no es la que
+    publica según la bienvenida.
 - **Lo publicado vive en Postgres** (Neon, que se despierta solo): cuentas, cadenas, logos, el contador de tráfico del
   mes y el índice de piezas con su uso. El sitio lo lee al arrancar y lo tiene en memoria, así casi no consulta la base. Si se reinicia, las cuentas y las
   cadenas siguen ahí y la PC se reconecta sin volver a subir lo que no cambió. En memoria queda lo que es del momento:

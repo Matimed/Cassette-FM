@@ -5,7 +5,7 @@ import os
 import pytest
 
 from cassette_fm.config import Config, Rutas
-from cassette_fm.origenes_web import (MAX_CARPETAS, carpetas_libres, id_de_carpeta, mensaje_origenes,
+from cassette_fm.origenes_web import (MAX_CARPETAS, carpetas_libres, id_de_carpeta, mensaje_origenes, tiene_musica,
                                       voces_publicables)
 
 ALIAS = {"puck": "am_puck", "dora": "ef_dora", "siwis": "ff_siwis"}      # siwis habla francés: no sirve
@@ -137,3 +137,23 @@ def test_con_estaciones_json_roto_no_ofrece_carpetas(tmp_path, monkeypatch):
     rutas = Rutas(tmp_path / "c.toml", tmp_path / "s" / "e.json", tmp_path / "ca" / "d.json", tmp_path)
     rutas.emisoras.write_text("{roto")
     assert mensaje_origenes(Config(raiz_musica=raiz), rutas)["carpetas"] == []
+
+
+def test_tiene_musica_corta_en_el_tope_de_entradas_recorridas(tmp_path):
+    carpeta = tmp_path / "Enorme"
+    carpeta.mkdir()
+    for i in range(60):
+        (carpeta / f"foto{i:02}.jpg").write_bytes(b"x")
+    (carpeta / "zzz.mp3").write_bytes(b"x")
+    assert tiene_musica(carpeta) is True                    # con el tope por defecto lo encuentra
+    assert tiene_musica(carpeta, limite_entradas=10) is False   # lo pasó sin ver audio: cuenta como «sin música»
+    assert tiene_musica(tmp_path / "no-existe") is False
+
+
+def test_tiene_musica_cuenta_tambien_las_subcarpetas(tmp_path):
+    carpeta = tmp_path / "Profunda"
+    for i in range(20):
+        (carpeta / f"d{i:02}").mkdir(parents=True)
+    (carpeta / "d19" / "tema.flac").write_bytes(b"x")
+    assert tiene_musica(carpeta, limite_entradas=5) is False
+    assert tiene_musica(carpeta) is True

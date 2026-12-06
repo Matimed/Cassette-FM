@@ -6,6 +6,7 @@ cada carpeta solo el nombre y un id (`sha256` de su ruta resuelta). Las carpetas
 se pueden mostrar. Con el id solo no se llega a ninguna ruta: `emisora_web` busca el id en la lista que recalcula al
 recibir el pedido."""
 import hashlib
+import os
 import time
 import unicodedata
 from collections.abc import Callable, Mapping
@@ -13,13 +14,14 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from cassette_fm import emisora_nueva
-from cassette_fm.biblioteca import _archivos_de_audio, clave_orden
+from cassette_fm.biblioteca import EXTENSIONES, _es_utf8, clave_orden
 from cassette_fm.config import ErrorConfig
 from cassette_fm.dj.config import cargar_config_dj, rutas_dj
 
 NOMBRE_CARPETA_MAX = 200      # caracteres de un nombre de carpeta que se le muestra al sitio
 NOMBRE_ALIAS_MAX = 60
 MAX_CARPETAS = 300
+MAX_ENTRADAS_MUSICA = 5000    # entradas (archivos y carpetas) que `tiene_musica` mira antes de rendirse
 
 
 @dataclass(frozen=True)
@@ -61,8 +63,24 @@ def _usadas(emisoras: list[dict]) -> set[Path]:
     return usadas
 
 
-def tiene_musica(ruta: Path) -> bool:
-    return next(_archivos_de_audio(ruta), None) is not None     # corta en el primer tema
+def tiene_musica(ruta: Path, limite_entradas: int = MAX_ENTRADAS_MUSICA) -> bool:
+    """¿Hay algún archivo de audio en la carpeta (o sus subcarpetas, sin ocultas)? Corta en el primer tema, y si recorrió
+    `limite_entradas` sin encontrar audio dice que no: una carpeta enorme sin música no puede frenar al hilo que la mira
+    (el del control, o el que atiende un pedido del sitio)."""
+    vistas = 0
+    for dirpath, dirnames, filenames in os.walk(ruta):
+        dirnames[:] = [d for d in dirnames if not d.startswith(".")]
+        for nombre in filenames:
+            vistas += 1
+            if vistas > limite_entradas:
+                return False
+            if (not nombre.startswith(".") and Path(nombre).suffix.lower() in EXTENSIONES
+                    and _es_utf8(Path(dirpath) / nombre)):
+                return True
+        vistas += len(dirnames)
+        if vistas > limite_entradas:
+            return False
+    return False
 
 
 def carpetas_libres(raiz: Path, emisoras: list[dict], limite_segundos: float | None = 2.0,

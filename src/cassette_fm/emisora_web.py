@@ -13,6 +13,7 @@ cosa): ninguna parte del pedido llega a un comando, a una ruta ni a un archivo. 
 `validar_pedido` es la función pura que decide; `CreadorWeb` la usa, cuenta el tope por hora, y hace lo lento (leer la
 playlist, escribir `estaciones.json`, el rescan de la radio) en un hilo aparte, de a uno, avisando el resultado en el
 escritorio y en el estado de la radio (`aviso`, que el sitio muestra en la web)."""
+import json
 import logging
 import queue
 import threading
@@ -31,6 +32,9 @@ _log = logging.getLogger("cassette_fm")
 
 NOMBRE_MAX = 60               # caracteres del nombre de una emisora creada desde la web
 CREACIONES_POR_HORA = 10
+INTENTOS_POR_MINUTO = 30      # pedidos que se atienden por minuto, también los rechazados: cada uno puede tocar el disco
+CACHE_CARPETAS_S = 30.0       # cuánto vale la lista de carpetas libres que arma `_carpetas`
+AVISO_CADA_S = 60.0           # el mismo aviso de rechazo en el log, a lo sumo una vez por este tiempo
 _PUNTUACION = frozenset(".,'’-_()!?+:¡¿")
 _HEX = frozenset("0123456789abcdef")
 _BASE62 = frozenset("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
@@ -49,7 +53,7 @@ E_CARPETA = "esa carpeta ya no está disponible"
 E_VOZ = "esa voz no existe"
 E_IDIOMA = "el idioma tiene que ser es o en"
 E_VOZ_IDIOMA = "esa voz no habla ese idioma"
-E_TOPE = "demasiadas emisoras creadas desde la web en la última hora"
+E_TOPE = "demasiados pedidos de emisoras desde la web: probá más tarde"
 E_NO_PUBLICA = "esta PC no publica las emisoras de la cuenta"
 E_SIN_CREADOR = "esta PC no puede crear emisoras desde la web"
 E_EMISORAS = "no se pueden leer las emisoras de esta PC"
@@ -167,13 +171,17 @@ class CreadorWeb:
 
     def __init__(self, cfg, rutas, radio, notificar: Callable[[str, str], None] | None = None,
                  crear: Callable = emisora_nueva.crear, reloj: Callable[[], float] = time.monotonic,
-                 por_hora: int = CREACIONES_POR_HORA):
+                 por_hora: int = CREACIONES_POR_HORA, intentos_por_minuto: int = INTENTOS_POR_MINUTO):
         self._cfg, self._rutas, self._radio = cfg, rutas, radio
         self._notificar = notificar
         self._crear = crear
         self._reloj = reloj
         self._por_hora = por_hora
+        self._por_minuto = intentos_por_minuto
         self._lock = threading.Lock()
+        self._intentos: deque[float] = deque()          # cuándo llegó cada pedido del último minuto, rechazado o no
+        self._cache: tuple[str, float, list[Carpeta]] | None = None    # (emisoras, cuándo, carpetas libres)
+        self._avisos: dict[str, float] = {}             # cuándo se logueó por última vez cada rechazo
         self._aceptadas: deque[float] = deque()         # cuándo (con `reloj`) se aceptó cada pedido de la última hora
         self._cola: queue.Queue[Pedido | None] = queue.Queue()
         self._hilo: threading.Thread | None = None
@@ -199,10 +207,11 @@ class CreadorWeb:
         "error": …}` un texto fijo. Nunca escribe nada ni llama a Spotify: eso lo hace el hilo, con el pedido ya
         validado."""
         try:
+            self._contar_intento()          # antes de cualquier cosa que toque el disco
             pedido = self._validar(mensaje)
             self._contar_tope()
         except PedidoInvalido as e:
-            _log.warning("pedido del sitio para crear una emisora, rechazado: %s", e.args[0])
+            self._avisar_poco("pedido del sitio para crear una emisora, rechazado: %s", e.args[0])
             return {"ok": False, "error": e.args[0]}
         except Exception:
             _log.exception("error al validar un pedido del sitio para crear una emisora")
@@ -216,10 +225,42 @@ class CreadorWeb:
             emisoras = emisoras_definidas(self._rutas)
         except ErrorConfig:
             raise PedidoInvalido(E_EMISORAS) from None
-        # la lista se recalcula ahora (no la que se le mandó al sitio) y solo si el pedido es de una carpeta
+        # la lista no es la que se le mandó al sitio: se arma acá (con caché de unos segundos) y solo si el pedido es de
+        # una carpeta; la ruta elegida se vuelve a comprobar entera, en el momento, en `validar_pedido`
         pide_carpeta = type(mensaje) is dict and "carpeta" in mensaje
-        carpetas = carpetas_libres(self._cfg.raiz_musica, emisoras) if pide_carpeta else []
+        carpetas = self._carpetas(emisoras) if pide_carpeta else []
         return validar_pedido(mensaje, emisoras, alias_del_dj(), carpetas, self._cfg.raiz_musica)
+
+    def _carpetas(self, emisoras: list[dict]) -> list[Carpeta]:
+        """`carpetas_libres`, cacheada `CACHE_CARPETAS_S` s mientras no cambien las emisoras (escanear cuesta hasta 2 s)."""
+        firma = json.dumps(emisoras, sort_keys=True, default=str)
+        ahora = self._reloj()
+        with self._lock:
+            if self._cache is not None and self._cache[0] == firma and 0 <= ahora - self._cache[1] < CACHE_CARPETAS_S:
+                return self._cache[2]
+        carpetas = carpetas_libres(self._cfg.raiz_musica, emisoras)
+        with self._lock:
+            self._cache = (firma, ahora, carpetas)
+        return carpetas
+
+    def _contar_intento(self) -> None:
+        ahora = self._reloj()
+        with self._lock:
+            while self._intentos and ahora - self._intentos[0] >= 60:
+                self._intentos.popleft()
+            if len(self._intentos) >= self._por_minuto:
+                raise PedidoInvalido(E_TOPE)
+            self._intentos.append(ahora)
+
+    def _avisar_poco(self, texto: str, *args) -> None:
+        """Un warning al log, el mismo texto a lo sumo una vez por `AVISO_CADA_S`: el sitio puede mandar rechazos sin parar."""
+        clave, ahora = texto % args, self._reloj()
+        with self._lock:
+            ultimo = self._avisos.get(clave)
+            if ultimo is not None and 0 <= ahora - ultimo < AVISO_CADA_S:
+                return
+            self._avisos[clave] = ahora
+        _log.warning("%s", clave)
 
     def _contar_tope(self) -> None:
         ahora = self._reloj()

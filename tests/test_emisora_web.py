@@ -8,7 +8,7 @@ import pytest
 
 from cassette_fm import emisora_web
 from cassette_fm.config import Config, Rutas
-from cassette_fm.emisora_web import (CREACIONES_POR_HORA, CreadorWeb, Pedido, PedidoInvalido, nombre_valido,
+from cassette_fm.emisora_web import (CREACIONES_POR_HORA, INTENTOS_POR_MINUTO, CreadorWeb, Pedido, PedidoInvalido, nombre_valido,
                                      validar_pedido)
 from cassette_fm.origenes_web import carpetas_libres, id_de_carpeta
 
@@ -334,9 +334,91 @@ def test_a_lo_sumo_diez_creaciones_por_hora_desde_el_sitio(mundo):
 
 def test_los_rechazados_no_gastan_del_tope(mundo):
     creador = CreadorWeb(mundo.cfg, mundo.rutas, radio=_RadioEspia([]), crear=lambda *a, **k: None)
-    for _ in range(50):
+    for _ in range(20):
         assert creador.aceptar(_pedido(nombre="../x", spotify=PLAYLIST))["ok"] is False
     assert creador.aceptar(_pedido(spotify=PLAYLIST)) == {"ok": True}
+
+
+def _contando_carpetas(monkeypatch):
+    llamadas = []
+    original = emisora_web.carpetas_libres
+
+    def contada(*a, **k):
+        llamadas.append(1)
+        return original(*a, **k)
+    monkeypatch.setattr(emisora_web, "carpetas_libres", contada)
+    return llamadas
+
+
+def test_los_rechazados_tambien_cuentan_para_el_tope_de_intentos_y_el_tope_no_toca_el_disco(mundo, monkeypatch):
+    llamadas = _contando_carpetas(monkeypatch)
+    ahora = [0.0]
+    creador = CreadorWeb(mundo.cfg, mundo.rutas, radio=_RadioEspia([]), crear=lambda *a, **k: None,
+                         reloj=lambda: ahora[0])
+    malo = _pedido(carpeta="a" * 16)                       # un id que no existe: rechazado, pero tocó el disco
+    for _ in range(INTENTOS_POR_MINUTO):
+        assert creador.aceptar(malo) == {"ok": False, "error": emisora_web.E_CARPETA}
+    pedidas = len(llamadas)
+    for _ in range(200):                                    # pasado el tope: sin leer estaciones.json ni escanear
+        assert creador.aceptar(malo) == {"ok": False, "error": emisora_web.E_TOPE}
+    assert len(llamadas) == pedidas
+    assert creador.aceptar(_pedido(spotify=PLAYLIST)) == {"ok": False, "error": emisora_web.E_TOPE}
+    ahora[0] = 61.0                                         # vencida la ventana de un minuto, vuelve a atender
+    assert creador.aceptar(_pedido(spotify=PLAYLIST)) == {"ok": True}
+
+
+def test_el_tope_de_intentos_se_mira_antes_de_leer_las_emisoras(mundo, monkeypatch):
+    creador = CreadorWeb(mundo.cfg, mundo.rutas, radio=_RadioEspia([]), crear=lambda *a, **k: None, reloj=lambda: 0.0,
+                         intentos_por_minuto=2)
+    creador.aceptar(_pedido(nombre="../x", spotify=PLAYLIST))
+    creador.aceptar(_pedido(nombre="../x", spotify=PLAYLIST))
+
+    def prohibido(*a, **k):
+        raise AssertionError("tocó el disco")
+    monkeypatch.setattr(emisora_web, "emisoras_definidas", prohibido)
+    monkeypatch.setattr(emisora_web, "carpetas_libres", prohibido)
+    assert creador.aceptar(_pedido(carpeta=mundo.id_rock)) == {"ok": False, "error": emisora_web.E_TOPE}
+
+
+def test_la_lista_de_carpetas_se_cachea_y_se_vuelve_a_armar_al_vencer_o_cambiar_las_emisoras(mundo, monkeypatch):
+    llamadas = _contando_carpetas(monkeypatch)
+    ahora = [0.0]
+    creador = CreadorWeb(mundo.cfg, mundo.rutas, radio=_RadioEspia([]), crear=lambda *a, **k: None,
+                         reloj=lambda: ahora[0], por_hora=1000)
+    for i in range(5):
+        assert creador.aceptar(_pedido(nombre=f"N{i}", carpeta=mundo.id_rock)) == {"ok": True}
+    assert len(llamadas) == 1                               # el rescan se evitó con la caché
+    ahora[0] = 31.0
+    creador.aceptar(_pedido(nombre="Otra", carpeta=mundo.id_rock))
+    assert len(llamadas) == 2                               # venció
+    mundo.rutas.emisoras.write_text(json.dumps([*mundo.existentes, {"nombre": "Usa", "fuente": {"carpeta": str(mundo.rock)}}]))
+    assert creador.aceptar(_pedido(nombre="Otra2", carpeta=mundo.id_rock)) == {"ok": False, "error": emisora_web.E_CARPETA}
+    assert len(llamadas) == 3                               # cambiaron las emisoras: la caché ya no vale
+
+
+def test_con_la_lista_en_cache_la_ruta_elegida_se_vuelve_a_comprobar_siempre(mundo, monkeypatch):
+    _contando_carpetas(monkeypatch)
+    creador = CreadorWeb(mundo.cfg, mundo.rutas, radio=_RadioEspia([]), crear=lambda *a, **k: None, reloj=lambda: 0.0)
+    assert creador.aceptar(_pedido(carpeta=mundo.id_rock)) == {"ok": True}
+    (mundo.rock / "uno.mp3").unlink()                       # la lista cacheada todavía la tiene
+    assert creador.aceptar(_pedido(nombre="Otra", carpeta=mundo.id_rock)) == {"ok": False, "error": emisora_web.E_CARPETA}
+    mundo.rock.rename(mundo.raiz / "Movida")
+    assert creador.aceptar(_pedido(nombre="Otra", carpeta=mundo.id_rock)) == {"ok": False, "error": emisora_web.E_CARPETA}
+
+
+def test_los_rechazos_se_loguean_a_lo_sumo_una_vez_por_minuto(mundo, caplog):
+    ahora = [0.0]
+    creador = CreadorWeb(mundo.cfg, mundo.rutas, radio=_RadioEspia([]), crear=lambda *a, **k: None,
+                         reloj=lambda: ahora[0])
+    caplog.set_level("DEBUG")
+    for _ in range(INTENTOS_POR_MINUTO + 20):               # los rechazos por nombre y los del tope
+        creador.aceptar(_pedido(nombre="../x", spotify=PLAYLIST))
+    avisos = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert len(avisos) <= 2                                 # uno por cada motivo (nombre, tope)
+    assert len({r.getMessage() for r in avisos}) == len(avisos)
+    ahora[0] = 61.0
+    creador.aceptar(_pedido(nombre="../x", spotify=PLAYLIST))
+    assert len([r for r in caplog.records if r.levelname == "WARNING"]) == len(avisos) + 1
 
 
 # --- ejecutar ---
