@@ -349,7 +349,7 @@ sistema de claves).
     | PC que publica → sitio | `consultar_piezas {id, ids}` (hasta 100) | `piezas_estado {id, estados}`: cada id `lista`, `reservada` o `falta` |
     | PC que publica → sitio | `reservar_pieza {id, pieza, tamano}` | `reserva {id, estado}`: `subila` (con `url` y `encabezados` del PUT; también sobre una reserva suya vigente del mismo tamaño, cuyo PUT falló), `ya_esta`, `sin_lugar` o `cortado` |
     | PC que publica → sitio | `pieza_subida {id, pieza}` | `pieza_verificada {id, ok}` tras un `HEAD` (existe y tiene el tamaño reservado) |
-    | oyente → sitio | `pedir_piezas {id, usuario, emisora, ids}` (hasta 5) | `piezas {id, piezas}`: cada una `lista` (con `url` y `tamano`), `pendiente`, `fuera_del_aire`, `limite` o `cortado` |
+    | oyente → sitio | `pedir_piezas {id, usuario, emisora, ids, arranque?}` (hasta 5; `arranque` es `[id]`: la pieza que se toca en frío, que cuenta un GET de más) | `piezas {id, piezas}`: cada una `lista` (con `url` y `tamano`), `pendiente`, `fuera_del_aire`, `limite` o `cortado` |
     | sitio → oyente | `piezas {usuario, emisora, piezas}` sin `id` | empuje: las que estaban `pendiente` y quedaron listas, o `fuera_del_aire` si se desconectó la PC que publica |
 
     El sitio rechaza (sin firmar nada y con un aviso por minuto al log) los ids que no sean del catálogo MP3 publicado de

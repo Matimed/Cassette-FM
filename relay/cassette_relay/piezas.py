@@ -355,8 +355,11 @@ class Piezas:
         self._cambiadas.add((cuenta_id, id))
         return True
 
-    def bajada(self, cuenta_oyente: int, cuenta_dueno: int, id: str) -> dict:
-        """El link para que `cuenta_oyente` baje una pieza de `cuenta_dueno`."""
+    def bajada(self, cuenta_oyente: int, cuenta_dueno: int, id: str, arranque: bool = False) -> dict:
+        """El link para que `cuenta_oyente` baje una pieza de `cuenta_dueno`. Con `arranque` el oyente la pide para tocarla
+        en frío (un GET con `Range` del encabezado y otro del resto, con el mismo link): son dos `GetObject` en vez de uno,
+        así que se cuenta una clase B más y un link más de la cuota por hora (que puede pasarse por uno: la cuota se
+        revisa antes de firmar, y el pedido siguiente ya la ve llena)."""
         if self.cortado():
             return {"estado": "cortado"}
         p = self._piezas.get((cuenta_dueno, id))
@@ -369,10 +372,11 @@ class Piezas:
         if len(links) >= self._ajustes.piezas_links_hora:
             return {"estado": "limite"}
         url = self._s3.url_bajada(clave_de(cuenta_dueno, id))
-        links.append(ahora)
+        extra = 1 if arranque else 0
+        links.extend([ahora] * (1 + extra))
         p.uso = ahora
         self._cambiadas.add((cuenta_dueno, id))
-        self._sumar("clase_b", 1)
+        self._sumar("clase_b", 1 + extra)
         self._sumar("salida", p.tamano)
         return {"estado": "lista", "url": url, "tamano": p.tamano}
 

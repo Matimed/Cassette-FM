@@ -521,3 +521,50 @@ def test_el_limite_de_links_por_hora_y_el_corte_llegan_al_oyente(mundo, s3):
     assert pedir(beto, [A], ident="2")["piezas"] == [{"id": A, "estado": "limite"}]
     relay.en_loop(lambda: relay.app[PIEZAS].cortar("a mano"))
     assert pedir(beto, [A], ident="3")["piezas"] == [{"id": A, "estado": "cortado"}]
+
+
+# --- el arranque en frío: el oyente baja la pieza con dos GET con `Range` (el sitio cuenta uno más) ---
+
+def pedir_con(beto, ids, arranque, ident="1"):
+    return beto.preguntar({"tipo": "pedir_piezas", "usuario": "ana", "emisora": "Rock", "ids": ids, "arranque": arranque},
+                          "piezas", ident)
+
+
+def clase_b(relay):
+    return relay.en_loop(lambda: relay.app[PIEZAS].uso_del_mes()["clase_b"])
+
+
+def test_pedir_piezas_con_arranque_cuenta_un_get_mas(mundo, s3):
+    relay, ana, beto = mundo
+    subir_pieza(relay, ana, s3, A)
+    antes = clase_b(relay)
+    assert pedir(beto, [A])["piezas"][0]["estado"] == "lista" and clase_b(relay) == antes + 1
+    assert pedir_con(beto, [A], [A], ident="2")["piezas"][0]["estado"] == "lista"
+    assert clase_b(relay) == antes + 1 + 2                              # el pedido con arranque suma dos
+
+
+def test_el_arranque_solo_cuenta_el_de_la_pieza_que_sale_con_link(mundo, s3):
+    relay, ana, beto = mundo
+    subir_pieza(relay, ana, s3, A)
+    antes = clase_b(relay)
+    r = pedir_con(beto, [B, A], [B])                                    # B todavía no está: no hay link, no hay GET
+    estados = [p["estado"] for p in r["piezas"]]
+    assert estados == ["pendiente", "lista"] and clase_b(relay) == antes + 1
+
+
+def test_el_arranque_entra_en_la_cuenta_de_links_por_hora(mundo, s3):
+    relay, ana, beto = mundo
+    subir_pieza(relay, ana, s3, A)
+    piezas = relay.app[PIEZAS]
+    relay.en_loop(lambda: setattr(piezas, "_ajustes", dataclasses.replace(piezas._ajustes, piezas_links_hora=2)))
+    assert pedir_con(beto, [A], [A])["piezas"][0]["estado"] == "lista"  # un link, pero dos de la cuota
+    assert pedir(beto, [A], ident="2")["piezas"] == [{"id": A, "estado": "limite"}]
+
+
+@pytest.mark.parametrize("arranque", ["A", A, [A, A], [B], [AJENO], [5], [[A]], {"id": A}, True, 1, [], None])
+def test_un_arranque_mal_formado_se_ignora_sin_romper_el_pedido(mundo, s3, arranque):
+    relay, ana, beto = mundo
+    subir_pieza(relay, ana, s3, A)
+    antes = clase_b(relay)
+    assert pedir_con(beto, [A], arranque)["piezas"][0]["estado"] == "lista"
+    assert clase_b(relay) == antes + 1

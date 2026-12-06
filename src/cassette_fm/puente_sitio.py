@@ -7,7 +7,11 @@ Un WebSocket de control permanente (`/casa/control`) y, mientras el sitio pida u
 (el lado del sitio está en relay/cassette_relay/receptores.py): `hola` → `bienvenida` (con las versiones que el sitio
 ya tiene y si tiene almacenamiento de piezas) → `cadena` y `agenda` de lo que cambió → `estado`. Las piezas de las
 emisoras MP3 viajan por consultas (`consultar`: se manda un mensaje con `id` y se espera la respuesta con ese `id`) y por
-dos avisos del sitio: `oyentes_mp3` (a quién se le tiene que subir) y `piezas` (una pieza pedida ya está lista)."""
+dos avisos del sitio: `oyentes_mp3` (a quién se le tiene que subir) y `piezas` (una pieza pedida ya está lista).
+
+`pedir_piezas {usuario, emisora, ids}` lleva además, cuando el oyente va a tocar en frío la pieza del tema actual mientras se
+baja (ver bajada_piezas.py), `arranque: [id]` (un id de `ids`): son dos GET con `Range` del mismo link y el sitio cuenta una
+clase B y un link de la cuota por hora de más. Es un campo opcional que un sitio viejo ignora: no cambia el protocolo."""
 import json
 import logging
 import math

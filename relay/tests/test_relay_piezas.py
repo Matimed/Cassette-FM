@@ -315,6 +315,33 @@ def test_sin_limite_de_salida_no_corta_por_salida():
     correr(escenario, piezas_max_bytes=100, piezas_links_hora=1000)
 
 
+def test_la_bajada_con_arranque_cuenta_una_clase_b_y_un_link_mas():
+    async def escenario(piezas, s3, reloj):
+        await subir(piezas, s3, 1, A, 5)
+        antes = piezas.uso_del_mes()["clase_b"]
+        assert piezas.bajada(2, 1, A)["estado"] == "lista"
+        assert piezas.uso_del_mes()["clase_b"] == antes + 1
+        assert piezas.uso_del_dia()["clase_b"] == antes + 1
+        assert piezas.bajada(2, 1, A, arranque=True)["estado"] == "lista"
+        assert piezas.uso_del_mes()["clase_b"] == antes + 3             # dos GetObject más
+        assert piezas.uso_del_dia()["clase_b"] == antes + 3
+        assert piezas.uso_del_mes()["salida"] == 10                      # la salida cuenta el tamaño una vez por link
+        assert len(piezas._links[2]) == 3                                # 1 + 2: el arranque entra de a dos en la cuota
+        assert len(s3.bajadas) == 2                                      # pero se firmó un solo link por pedido
+    correr(escenario, piezas_max_bytes=100, piezas_limite_b=10**6)
+
+
+def test_un_arranque_sin_link_no_cuenta_nada():
+    async def escenario(piezas, s3, reloj):
+        assert piezas.bajada(2, 1, A, arranque=True) == {"estado": "falta"}
+        await subir(piezas, s3, 1, A, 5)
+        antes = piezas.uso_del_mes()["clase_b"]
+        piezas.cortar("a mano")
+        assert piezas.bajada(2, 1, A, arranque=True) == {"estado": "cortado"}
+        assert piezas.uso_del_mes()["clase_b"] == antes
+    correr(escenario, piezas_max_bytes=100, piezas_limite_b=10**6)
+
+
 def test_limite_de_links_por_hora_por_cuenta():
     async def escenario(piezas, s3, reloj):
         await subir(piezas, s3, 1, A, 1)

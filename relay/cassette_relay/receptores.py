@@ -554,7 +554,12 @@ class Receptor:
     def _pedir_piezas(self, conexion: _Control, ident: str, mensaje: dict, piezas: Piezas) -> None:
         """Los links de bajada de hasta 5 piezas de una emisora MP3. Lo que todavía no está queda `pendiente` (la PC
         que publica está en línea: se empuja cuando esté) o `fuera_del_aire` (no lo está); lo pendiente de un pedido
-        anterior se olvida, porque el oyente ya sigue con otras."""
+        anterior se olvida, porque el oyente ya sigue con otras.
+
+        Campo opcional `arranque`: lista de a lo sumo un id de `ids`, la pieza que el oyente va a tocar en frío mientras se
+        baja (dos GET con `Range` del mismo link en vez de uno). El sitio cuenta de más, para esa pieza y solo si sale con
+        link, una clase B y un link de la cuota por hora (`Piezas.bajada`). Un sitio viejo lo ignora (cuenta uno menos); no
+        cambia `PROTOCOLO`. Mal formado, se ignora sin romper el pedido."""
         usuario, emisora, ids = mensaje.get("usuario"), mensaje.get("emisora"), mensaje.get("ids")
         dueno = self._cuentas.por_usuario(usuario) if _texto(usuario, _MAX_NOMBRE) and _texto(emisora, _MAX_NOMBRE) else None
         permitidos = self._cadenas.ids_de(dueno.id, emisora) if dueno is not None else frozenset()
@@ -562,10 +567,11 @@ class Receptor:
                 or not all(isinstance(i, str) and i in permitidos for i in ids)):
             self._avisar_poco("pedir_piezas inválido", "pedir_piezas inválido; se ignora")
             return
+        arranque = self._arranque_de(mensaje.get("arranque"), ids)
         en_linea = self._grupo.publicadora_en_linea(dueno.id)
         respuestas, pendientes = [], []
         for id in dict.fromkeys(ids):
-            bajada = piezas.bajada(self.pc.cuenta_id, dueno.id, id)
+            bajada = piezas.bajada(self.pc.cuenta_id, dueno.id, id, arranque=id in arranque)
             if bajada["estado"] == "falta":
                 bajada = {"estado": "pendiente" if en_linea else "fuera_del_aire"}
                 if en_linea:
@@ -573,6 +579,16 @@ class Receptor:
             respuestas.append({"id": id, **bajada})
         self.pendientes = {"usuario": usuario, "emisora": emisora, "ids": pendientes} if pendientes else None
         conexion.mandar({"tipo": "piezas", "id": ident, "piezas": respuestas})
+
+    @staticmethod
+    def _arranque_de(arranque, ids: list[str]) -> frozenset[str]:
+        """El campo opcional `arranque` de `pedir_piezas`: una lista de a lo sumo un id de los pedidos, el de la pieza que
+        el oyente va a tocar en frío (dos GET con `Range` en vez de uno: ver `Piezas.bajada`). Un sitio viejo lo ignora. Si
+        no tiene esa forma se descarta sin romper el pedido (no se cuenta el GET de más)."""
+        if (isinstance(arranque, list) and len(arranque) == 1 and isinstance(arranque[0], str)
+                and arranque[0] in ids):
+            return frozenset(arranque)
+        return frozenset()
 
     def empujar_piezas(self, piezas: list[dict]) -> None:
         """Le manda al oyente (sin `id`, es un empuje) las piezas pendientes que ya tienen respuesta."""
