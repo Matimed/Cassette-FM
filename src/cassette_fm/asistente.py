@@ -39,7 +39,7 @@ class Entorno:
     abrir: Callable[[str], None]
     correr: Callable[[list[str]], int]                      # un proceso con la terminal heredada; su código de salida
     estado: Callable[[], dict | None]                       # GET /estado de la radio, o None si no responde
-    nueva: Callable[[str, str], int]                        # (nombre, link): el código de `cassette nueva`
+    nueva: Callable[[str, str], int]                        # (nombre, origen): el código de `cassette nueva`
     registrar: Callable[[str | None, str | None], int]      # (sitio, link): el código de `cassette registrar`
     despertar: Callable[[str], bool]                        # un GET al sitio (hasta ~90 s): ¿respondió algo?
     decir: Callable[[str], None] = print
@@ -221,6 +221,16 @@ def _tiene_emisora(e: Entorno) -> bool:
     return cli._tiene_emisoras_de_spotify(e.rutas)
 
 
+def _existe_emisora(e: Entorno, nombre: str) -> bool:
+    """Si `estaciones.json` ya tiene una emisora con ese nombre (sea de Spotify o de carpeta)."""
+    from cassette_fm import emisora_nueva
+    try:
+        emisora_nueva.buscar(emisora_nueva.leer_crudo(e.rutas.emisoras), nombre)
+    except ErrorConfig:
+        return False
+    return True
+
+
 def _hay_cuenta(e: Entorno) -> bool:
     """Si la cuenta local existe y se lee; si está rota, lo dice y la da por no hecha."""
     from cassette_fm import cuenta
@@ -246,14 +256,16 @@ def _emisora_hacer(e: Entorno) -> bool:
     e.decir("La playlist tiene que estar creada por vos: Spotify no deja leer las que armó Spotify (las «Mix», "
             "«Descubrimiento semanal», etc.). Podés usar una tuya o armar una nueva con unos temas.")
     while True:
-        link = e.preguntar("Link de la playlist (Enter para hacerlo después): ").strip()
+        link = e.preguntar("Link de una playlist de Spotify o ruta de una carpeta con música "
+                           "(Enter para hacerlo después): ").strip()
         if not link:
             e.decir("Listo: la creás después con `cassette nueva`.")
             return True
         nombre = ""
         while not nombre:
             nombre = e.preguntar("Nombre de la emisora: ").strip()
-        if e.nueva(nombre, link) == 0 or _tiene_emisora(e):      # a veces la emisora queda guardada aunque algo falle
+        # a veces la emisora queda guardada aunque algo falle (y una de carpeta no cuenta como `_tiene_emisora`)
+        if e.nueva(nombre, link) == 0 or _tiene_emisora(e) or _existe_emisora(e, nombre):
             return True
         e.decir("No se pudo crear: probá de nuevo (otro link u otro nombre).")
 

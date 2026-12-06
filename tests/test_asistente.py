@@ -514,6 +514,27 @@ def test_emisora_fallida_pero_guardada_da_el_paso_por_hecho(ent):
     assert ent.dobles.respuestas == []
 
 
+def test_emisora_acepta_la_ruta_de_una_carpeta(ent):
+    ent.dobles.respuestas[:] = ["~/Música/Rock", "Rock"]
+    assert paso_emisora.hacer(ent) is True
+    assert ent.dobles.nuevas == [("Rock", "~/Música/Rock")]
+    assert any("playlist de Spotify o ruta de una carpeta con música" in p for p in ent.dobles.preguntas)
+    assert any("Mix" in l for l in ent.dobles.dicho)        # lo de las playlists que arma Spotify sigue valiendo
+
+
+def test_emisora_de_carpeta_guardada_aunque_algo_fallo_no_se_vuelve_a_pedir(ent):
+    ent.dobles.respuestas[:] = ["/musica/Rock", "Rock"]
+    ent.dobles.codigos_nueva[:] = [1]               # se guardó pero la radio no pudo sintonizarla
+
+    def nueva_que_guarda(nombre, origen):
+        ent.rutas.config.parent.mkdir(parents=True, exist_ok=True)
+        ent.rutas.emisoras.write_text(json.dumps([{"nombre": nombre, "fuente": {"carpeta": origen}}]))
+        return 1
+    ent.nueva = nueva_que_guarda
+    assert paso_emisora.hacer(ent) is True
+    assert ent.dobles.respuestas == []
+
+
 def test_emisora_fallida_no_culpa_al_link(ent):
     ent.dobles.respuestas[:] = [LINK, "Sing", ""]
     ent.dobles.codigos_nueva[:] = [1]
