@@ -1,11 +1,11 @@
 ---
 # CASSETTE-FM-lc3r
 title: 'Oyentes sin Spotify Premium: emisoras de Spotify visibles pero deshabilitadas'
-status: todo
+status: in-progress
 type: feature
 priority: normal
 created_at: 2026-12-06T16:10:22Z
-updated_at: 2026-12-06T22:23:50Z
+updated_at: 2026-12-06T23:28:37Z
 parent: CASSETTE-FM-k960
 ---
 
