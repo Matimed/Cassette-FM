@@ -11,13 +11,17 @@ const API = "https://api.cloudflare.com/client/v4";
 const NTFY = "https://ntfy.sh";
 // Cloudflare cuenta en GB decimales (1 GB = 10^9 bytes).
 const BYTES_POR_GB = 1e9;
+// Si TOPE_GB está mal escrito, el vigilante no se apaga: usa este valor y avisa.
+const TOPE_POR_DEFECTO_GB = 300;
+// Más que lo que Cloudflare regala por mes (1.000 GB) ya no protege nada.
+const TOPE_MAXIMO_GB = 1000;
 
 const CONSULTA = `
 query usoTurnDelMes($accountId: String!, $desde: Date!, $hasta: Date!) {
   viewer {
     accounts(filter: { accountTag: $accountId }) {
       callsTurnUsageAdaptiveGroups(
-        limit: 1
+        limit: 100
         filter: { date_geq: $desde, date_leq: $hasta }
       ) {
         sum {
@@ -89,7 +93,33 @@ async function consultarUso(env, ahora, fetch) {
   if (!Array.isArray(grupos)) {
     throw new Error("GraphQL no devolvió callsTurnUsageAdaptiveGroups");
   }
-  return grupos.reduce((total, g) => total + (Number(g?.sum?.egressBytes) || 0), 0);
+  // Un mes sin tráfico es [] (cero). Pero un grupo cuyo valor no es un número
+  // no es «cero»: es una respuesta rara, y nunca la leemos como si no hubiera uso.
+  let total = 0;
+  for (const grupo of grupos) {
+    const crudo = grupo?.sum?.egressBytes;
+    const bytes = typeof crudo === "string" && crudo.trim() !== "" ? Number(crudo) : crudo;
+    if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes < 0) {
+      throw new Error("GraphQL devolvió un uso que no es un número");
+    }
+    total += bytes;
+  }
+  return total;
+}
+
+// Para distinguir «ya la cortamos» de «el id está mal»: si la cuenta todavía tiene
+// claves TURN, un 404 no puede darse por «ya cortada».
+async function hayClavesTurn(env, fetch) {
+  const respuesta = await fetch(`${API}/accounts/${encodeURIComponent(env.CUENTA_ID)}/calls/turn_keys`, {
+    headers: cabecerasCloudflare(env),
+  });
+  const cuerpo = await leerJson(respuesta);
+  if (!respuesta.ok || cuerpo?.success === false || !Array.isArray(cuerpo?.result)) {
+    throw new Error(
+      `la clave no existe (404) y no se pudo listar las claves TURN (${respuesta.status}${codigosDeError(cuerpo)})`,
+    );
+  }
+  return cuerpo.result.length > 0;
 }
 
 async function borrarClave(env, fetch) {
@@ -97,7 +127,15 @@ async function borrarClave(env, fetch) {
     `${API}/accounts/${encodeURIComponent(env.CUENTA_ID)}/calls/turn_keys/${encodeURIComponent(env.CLAVE_TURN_ID)}`,
     { method: "DELETE", headers: cabecerasCloudflare(env) },
   );
-  if (respuesta.status === 404) return "ya_cortada";
+  if (respuesta.status === 404) {
+    if (await hayClavesTurn(env, fetch)) {
+      throw new Error(
+        "CLAVE_TURN_ID no existe pero la cuenta tiene otras claves TURN: ¿el id quedó desactualizado? " +
+          "Si es así, la clave en uso no se está vigilando",
+      );
+    }
+    return "ya_cortada";
+  }
   const cuerpo = await leerJson(respuesta);
   if (!respuesta.ok || cuerpo?.success === false) {
     throw new Error(`DELETE contestó ${respuesta.status}${codigosDeError(cuerpo)}`);
@@ -117,6 +155,8 @@ async function avisar(env, fetch, titulo, texto) {
       // Los encabezados van en ASCII; lo que lleva tildes va en el cuerpo.
       headers: { Title: titulo, Priority: "high", Tags: "warning" },
       body: texto,
+      // Un ntfy colgado no debe trabar la corrida.
+      signal: AbortSignal.timeout(10_000),
     });
     if (!respuesta.ok) console.warn(`vigilante-turn: ntfy contestó ${respuesta.status}`);
   } catch {
@@ -124,10 +164,22 @@ async function avisar(env, fetch, titulo, texto) {
   }
 }
 
+// Nunca devuelve «sin tope»: un TOPE_GB roto cae al valor por defecto y se avisa.
 function leerTope(env) {
-  const gbs = Number(env.TOPE_GB);
-  if (!Number.isFinite(gbs) || gbs <= 0) throw new Error("TOPE_GB inválido");
-  return gbs * BYTES_POR_GB;
+  const texto = String(env.TOPE_GB ?? "").trim();
+  const gbs = texto === "" ? NaN : Number(texto);
+  if (Number.isFinite(gbs) && gbs > 0 && gbs <= TOPE_MAXIMO_GB) {
+    return { tope: gbs * BYTES_POR_GB, problema: null };
+  }
+  return {
+    tope: TOPE_POR_DEFECTO_GB * BYTES_POR_GB,
+    problema: `TOPE_GB inválido (debe ser un número entre 0 y ${TOPE_MAXIMO_GB}): se usa ${TOPE_POR_DEFECTO_GB} GB`,
+  };
+}
+
+// Sin estado, para no avisar cada 5 minutos: solo en la primera corrida de la hora.
+async function avisarSiToca(env, fetch, ahora, titulo, texto) {
+  if (ahora.getUTCMinutes() < 5) await avisar(env, fetch, titulo, texto);
 }
 
 function exigirConfiguracion(env) {
@@ -137,14 +189,26 @@ function exigirConfiguracion(env) {
 }
 
 export async function revisar(env, ahora, fetch) {
+  const resultado = await revisarUso(env, ahora, fetch);
+  // El aviso de configuración va al final: nada puede demorar el corte.
+  if (resultado.problemaConfig) {
+    console.error(`vigilante-turn: ${resultado.problemaConfig}`);
+    await avisarSiToca(env, fetch, ahora, "Vigilante TURN: configuración mala", resultado.problemaConfig);
+  }
+  const { problemaConfig, ...publico } = resultado;
+  return publico;
+}
+
+async function revisarUso(env, ahora, fetch) {
   let tope = 0;
   let usado = 0;
+  let problemaConfig = null;
   try {
     exigirConfiguracion(env);
-    tope = leerTope(env);
+    ({ tope, problema: problemaConfig } = leerTope(env));
     usado = await consultarUso(env, ahora, fetch);
 
-    if (usado < tope) return { usado, tope, accion: "nada" };
+    if (usado < tope) return { usado, tope, accion: "nada", problemaConfig };
 
     const accion = await borrarClave(env, fetch);
     if (accion === "cortada") {
@@ -158,21 +222,19 @@ export async function revisar(env, ahora, fetch) {
           "(ver relay/vigilante-turn/README.md).",
       );
     }
-    return { usado, tope, accion };
+    return { usado, tope, accion, problemaConfig };
   } catch (error) {
     // error.message solo trae códigos y estados armados arriba, sin secretos.
     console.error(`vigilante-turn: ${error.message}`);
-    // Sin estado, para no avisar cada 5 minutos: solo en la primera corrida de la hora.
-    if (ahora.getUTCMinutes() < 5) {
-      await avisar(
-        env,
-        fetch,
-        "Vigilante TURN con problemas",
-        `El vigilante del TURN no pudo revisar o cortar el consumo: ${error.message}. ` +
-          "Mientras no ande, el tope de Cloudflare no está protegido por esta capa.",
-      );
-    }
-    return { usado, tope, accion: "error" };
+    await avisarSiToca(
+      env,
+      fetch,
+      ahora,
+      "Vigilante TURN con problemas",
+      `El vigilante del TURN no pudo revisar o cortar el consumo: ${error.message}. ` +
+        "Mientras no ande, el tope de Cloudflare no está protegido por esta capa.",
+    );
+    return { usado, tope, accion: "error", problemaConfig };
   }
 }
 

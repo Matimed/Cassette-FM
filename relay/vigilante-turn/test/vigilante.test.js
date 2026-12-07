@@ -38,7 +38,7 @@ function respuestaGraphql(bytes) {
 }
 
 // Fetch falso: registra los pedidos y contesta según la URL y el método.
-function falso({ graphql, borrado, aviso } = {}) {
+function falso({ graphql, borrado, aviso, lista } = {}) {
   const pedidos = [];
   async function fetch(url, opciones = {}) {
     const pedido = {
@@ -51,6 +51,10 @@ function falso({ graphql, borrado, aviso } = {}) {
     if (pedido.url.endsWith("/client/v4/graphql")) {
       return graphql instanceof Function ? graphql(pedido) : graphql;
     }
+    if (pedido.url.endsWith("/calls/turn_keys")) {
+      const respuesta = lista ?? json({ success: true, errors: [], messages: [], result: [] });
+      return respuesta instanceof Function ? respuesta(pedido) : respuesta;
+    }
     if (pedido.url.includes("/calls/turn_keys/")) {
       return borrado instanceof Function ? borrado(pedido) : borrado;
     }
@@ -61,6 +65,7 @@ function falso({ graphql, borrado, aviso } = {}) {
   }
   fetch.pedidos = pedidos;
   fetch.de = (fragmento) => pedidos.filter((p) => p.url.includes(fragmento));
+  fetch.borrados = () => pedidos.filter((p) => p.metodo === "DELETE");
   return fetch;
 }
 
@@ -70,7 +75,7 @@ test("debajo del tope no hace nada", async () => {
   const f = falso({ graphql: respuestaGraphql(299 * GB) });
   const r = await revisar(entorno(), ahora("2026-12-07T10:02:00Z"), f);
   assert.deepEqual(r, { usado: 299 * GB, tope: 300 * GB, accion: "nada" });
-  assert.equal(f.de("turn_keys").length, 0);
+  assert.equal(f.borrados().length, 0);
   assert.equal(f.de("ntfy.sh").length, 0);
 });
 
@@ -152,7 +157,7 @@ test("status no 2xx de GraphQL es error", async () => {
   const f = falso({ graphql: new Response("boom", { status: 502 }) });
   const r = await revisar(entorno(), ahora("2026-12-07T10:01:00Z"), f);
   assert.equal(r.accion, "error");
-  assert.equal(f.de("turn_keys").length, 0);
+  assert.equal(f.borrados().length, 0);
   assert.equal(f.de("ntfy.sh").length, 1);
 });
 
@@ -170,7 +175,7 @@ test("respuesta de GraphQL sin datos de cuenta es error, no cero", async () => {
   const f = falso({ graphql: json({ data: { viewer: { accounts: [] } }, errors: null }) });
   const r = await revisar(entorno(), ahora("2026-12-07T10:01:00Z"), f);
   assert.equal(r.accion, "error");
-  assert.equal(f.de("turn_keys").length, 0);
+  assert.equal(f.borrados().length, 0);
 });
 
 test("sin grupos de uso (mes sin tráfico) cuenta cero", async () => {
@@ -247,12 +252,116 @@ test("el mes se calcula en UTC aunque la hora local sea del mes anterior", async
   assert.equal(v.hasta, "2026-12-31");
 });
 
-test("TOPE_GB inválido o configuración faltante es error sin tocar la clave", async () => {
-  for (const extra of [{ TOPE_GB: "abc" }, { TOPE_GB: "0" }, { CLAVE_TURN_ID: "" }, { CF_API_TOKEN: "" }]) {
+test("configuración faltante es error sin tocar la clave", async () => {
+  for (const extra of [{ CLAVE_TURN_ID: "" }, { CF_API_TOKEN: "" }, { CUENTA_ID: "" }]) {
     const f = falso({ graphql: respuestaGraphql(999 * GB) });
     const r = await revisar(entorno(extra), ahora("2026-12-07T10:01:00Z"), f);
     assert.equal(r.accion, "error", JSON.stringify(extra));
-    assert.equal(f.de("turn_keys").length, 0);
+    assert.equal(f.borrados().length, 0);
+  }
+});
+
+test("TOPE_GB inválido no desactiva el corte: usa 300 y avisa", async () => {
+  const invalidos = ["abc", "0", "-5", "", "  ", "Infinity", "NaN", "1001", "300GB", undefined];
+  for (const TOPE_GB of invalidos) {
+    const f = falso({
+      graphql: respuestaGraphql(350 * GB),
+      borrado: json({ success: true, errors: [], messages: [], result: {} }),
+    });
+    const r = await revisar(entorno({ TOPE_GB }), ahora("2026-12-07T10:01:00Z"), f);
+    assert.deepEqual(r, { usado: 350 * GB, tope: 300 * GB, accion: "cortada" }, String(TOPE_GB));
+    assert.equal(f.borrados().length, 1);
+    const avisos = f.de("ntfy.sh").map((p) => p.cuerpo).join("\n");
+    assert.match(avisos, /TOPE_GB/, String(TOPE_GB));
+  }
+});
+
+test("TOPE_GB inválido, bajo el tope por defecto: avisa solo en la primera corrida de la hora", async () => {
+  const f1 = falso({ graphql: respuestaGraphql(10 * GB) });
+  const r1 = await revisar(entorno({ TOPE_GB: "abc" }), ahora("2026-12-07T10:00:00Z"), f1);
+  assert.equal(r1.accion, "nada");
+  assert.equal(f1.de("ntfy.sh").length, 1);
+  assert.match(f1.de("ntfy.sh")[0].cuerpo, /TOPE_GB/);
+
+  const f2 = falso({ graphql: respuestaGraphql(10 * GB) });
+  await revisar(entorno({ TOPE_GB: "abc" }), ahora("2026-12-07T10:05:00Z"), f2);
+  assert.equal(f2.de("ntfy.sh").length, 0);
+});
+
+test("TOPE_GB bajo (0.001) es válido, para la prueba de punta a punta", async () => {
+  const f = falso({
+    graphql: respuestaGraphql(0.002 * GB),
+    borrado: json({ success: true, errors: [], messages: [], result: {} }),
+  });
+  const r = await revisar(entorno({ TOPE_GB: "0.001" }), ahora("2026-12-07T10:01:00Z"), f);
+  assert.equal(r.tope, 0.001 * GB);
+  assert.equal(r.accion, "cortada");
+});
+
+test("un egressBytes null o que no es número es error, no cero", async () => {
+  for (const sum of [{ egressBytes: null }, { egressBytes: "mucho" }, {}, null, { egressBytes: -1 }]) {
+    const f = falso({
+      graphql: json({
+        data: { viewer: { accounts: [{ callsTurnUsageAdaptiveGroups: [{ sum }] }] } },
+        errors: null,
+      }),
+    });
+    const r = await revisar(entorno(), ahora("2026-12-07T10:03:00Z"), f);
+    assert.equal(r.accion, "error", JSON.stringify(sum));
+    assert.equal(f.de("ntfy.sh").length, 1);
+  }
+});
+
+test("suma todos los grupos que devuelva Cloudflare, no solo el primero", async () => {
+  const f = falso({
+    graphql: json({
+      data: {
+        viewer: {
+          accounts: [
+            {
+              callsTurnUsageAdaptiveGroups: [
+                { sum: { egressBytes: 200 * GB } },
+                { sum: { egressBytes: "150000000000" } },
+              ],
+            },
+          ],
+        },
+      },
+      errors: null,
+    }),
+    borrado: json({ success: true, errors: [], messages: [], result: {} }),
+  });
+  const r = await revisar(entorno(), ahora("2026-12-07T10:02:00Z"), f);
+  assert.equal(r.usado, 350 * GB);
+  assert.equal(r.accion, "cortada");
+  const { query } = JSON.parse(f.de("/graphql")[0].cuerpo);
+  assert.ok(Number(/limit:\s*(\d+)/.exec(query)[1]) >= 31);
+});
+
+test("un 404 con otras claves TURN en la cuenta es error: el id está desactualizado", async () => {
+  const f = falso({
+    graphql: respuestaGraphql(350 * GB),
+    borrado: json({ success: false, errors: [{ code: 10404, message: "no existe" }] }, 404),
+    lista: json({ success: true, errors: [], messages: [], result: [{ uid: "b".repeat(32) }] }),
+  });
+  const r = await revisar(entorno(), ahora("2026-12-07T10:03:00Z"), f);
+  assert.equal(r.accion, "error");
+  assert.equal(f.de("ntfy.sh").length, 1);
+  assert.match(f.de("ntfy.sh")[0].cuerpo, /CLAVE_TURN_ID/);
+});
+
+test("un 404 y no poder listar las claves es error, no ya_cortada", async () => {
+  for (const lista of [
+    json({ success: false, errors: [{ code: 10000, message: "x" }] }, 403),
+    json({ success: true, result: "raro" }),
+  ]) {
+    const f = falso({
+      graphql: respuestaGraphql(350 * GB),
+      borrado: json({ success: false, errors: [{ code: 10404, message: "no existe" }] }, 404),
+      lista,
+    });
+    const r = await revisar(entorno(), ahora("2026-12-07T10:03:00Z"), f);
+    assert.equal(r.accion, "error");
   }
 });
 

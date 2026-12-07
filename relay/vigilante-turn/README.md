@@ -27,8 +27,10 @@ En el panel de Cloudflare: **Mi perfil > Tokens de API > Crear token > Crear tok
 
 - Permisos, en **Cuenta**:
   - **Account Analytics: Read** (para leer el consumo).
-  - **Realtime: Edit** (para borrar la clave TURN; en la API se llama `Realtime Write`. Si en tu panel aparece como
-    «Calls», es lo mismo).
+  - **Realtime: Edit** (para borrar la clave TURN y para listar las claves; el panel lo muestra como «Realtime»
+    o «Cloudflare Realtime» con la opción **Edit**). En la referencia de la API de Cloudflare, el borrado de claves
+    TURN pide `Realtime Admin`, `Realtime` o `Calls Write`: son nombres de la misma familia, y «Calls» es el nombre
+    viejo de Realtime. Si tu panel no ofrece «Realtime: Edit», elegí el permiso de cuenta que diga **Calls: Edit**.
 - Recursos de la cuenta: **solo tu cuenta** (Incluir > Cuenta específica).
 - Sin IP restringida (los Workers salen de IPs variables) y sin fecha de vencimiento, o una lejana.
 
@@ -84,8 +86,10 @@ Esto borra la clave **de verdad**, así que usá una clave de prueba o estate li
 4. Verificá que el sitio da solo STUN y que la web cae al stream.
 5. Volvé `TOPE_GB = "300"`, desplegá y rehabilitá TURN como sigue.
 
-Aclaración: si la consulta o el borrado fallan, el vigilante avisa como mucho una vez por hora (en la corrida cuyo
-minuto UTC es menor que 5), para no llenarte de avisos.
+Aclaración: si la consulta o el borrado fallan, o si `TOPE_GB` está mal escrito, el vigilante avisa como mucho una vez
+por hora (en la corrida cuyo minuto UTC es menor que 5), para no llenarte de avisos. Un `TOPE_GB` inválido no apaga el
+vigilante: usa 300 GB y avisa. Para que la prueba sirva, comprobá que realmente llega el aviso de «TURN cortado» y no
+uno de «Vigilante TURN con problemas».
 
 ### 7. Rehabilitar TURN después de un corte (o de la prueba)
 
@@ -98,8 +102,9 @@ minuto UTC es menor que 5), para no llenarte de avisos.
    npx wrangler secret put CLAVE_TURN_ID   # pegá el Key ID nuevo
    ```
 
-   No hace falta volver a desplegar. Si te olvidás, el vigilante recibe un 404 al borrar la
-   clave vieja, lo toma como «ya cortada» y no corta la nueva: por eso no te olvides.
+   No hace falta volver a desplegar. Si te olvidás, al pasar el tope el vigilante recibe un 404 al borrar la clave
+   vieja y ve que la cuenta tiene otra clave: lo trata como error y te avisa («CLAVE_TURN_ID no existe pero la cuenta
+   tiene otras claves TURN»), una vez por hora, sin cortar la nueva. Si recibís ese aviso, actualizá el secreto.
 4. Si el corte fue real (no una prueba), mirá primero por qué se pasó el consumo antes de rehabilitar.
 
 Ojo: el contador del mes se reinicia solo el día 1 (UTC). Si rehabilitás en el mismo mes con el consumo todavía arriba
@@ -109,6 +114,9 @@ del tope, el vigilante vuelve a borrar la clave nueva en la próxima corrida.
 
 - Consulta GraphQL a `https://api.cloudflare.com/client/v4/graphql`, dataset `callsTurnUsageAdaptiveGroups`, suma de
   `egressBytes` (lo que cobra Cloudflare) del día 1 del mes a hoy, de toda la cuenta.
-- Corte: `DELETE /accounts/{CUENTA_ID}/calls/turn_keys/{CLAVE_TURN_ID}`. Con éxito avisa; con 404 la clave ya no
-  estaba y no avisa.
+- Corte: `DELETE /accounts/{CUENTA_ID}/calls/turn_keys/{CLAVE_TURN_ID}`. Con éxito avisa. Con 404 lista las claves
+  TURN de la cuenta: si no queda ninguna, la clave ya estaba cortada y no avisa; si queda alguna, el id está
+  desactualizado y avisa como error.
+- Una respuesta rara (sin datos de la cuenta, `egressBytes` nulo o no numérico, errores de GraphQL aunque el status sea
+  200) es un error que avisa, nunca «0 GB». Solo un mes sin tráfico (lista vacía) cuenta como cero.
 - El token solo viaja en el encabezado `Authorization` hacia Cloudflare. Nunca en un cuerpo, un aviso ni un log.
