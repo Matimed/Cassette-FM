@@ -326,8 +326,9 @@ cassette tune juan/Rock      # la emisora «Rock» de la cadena de juan
 («AC/DC») sigue andando con `cassette tune AC/DC`. La API local lo ofrece también como `GET /api/cadenas`,
 `GET /api/presencia` y `POST /api/sintonizar {"usuario", "estacion"}`.
 
-- Suena **la agenda de su dueño** en tu receptor, sin las voces del DJ: con el audio de tu Spotify si es una emisora de
-  Spotify, o con las piezas que baja tu PC si es una de carpetas (ver abajo). Si el dueño pide un tema o corre la agenda,
+- Suena **la agenda de su dueño** en tu receptor, con las voces del DJ si el dueño tiene DJ en esa emisora (ver «Las voces del
+  DJ en las emisoras compartidas»): con el audio de tu Spotify si es una emisora de Spotify, o con las piezas que baja tu PC si
+  es una de carpetas (ver abajo). Si el dueño pide un tema o corre la agenda,
   te llega solo. Tu volumen y tu escucha son tuyos.
 - Si Soloist no puede cargar un tema, lo saltea solo en tu receptor y en el próximo corte te reenganchás con la agenda.
 - Un pedido que hagas en una ajena de Spotify **suena para todos** los que la escuchan (y para su dueño) si la emisora acepta
@@ -343,6 +344,29 @@ cassette tune juan/Rock      # la emisora «Rock» de la cadena de juan
   se pone al día sola. Para escuchar una ajena **de Spotify** hace falta Spotify con una cuenta Premium; para una de carpetas, no
   (ver «Sin Spotify Premium»).
 - Nadie puede cambiarte la emisora, ni vos a nadie: cada cuenta maneja solo sus propios receptores.
+
+#### Las voces del DJ en las emisoras compartidas
+
+En una emisora publicada, cada **corte** entre dos temas tiene **una sola voz**, y la oyen todos los que la escuchan, el dueño
+incluido. La fabrica quien la reserva primero en el sitio: su PC le pide el clip a *su* servicio DJ (`[dj] url`) con la
+configuración que el dueño publicó para esa emisora (voz, idioma, personalidad, frecuencia…), lo sube al almacenamiento del
+sitio y el sitio avisa a los demás, que lo bajan y lo tocan con el *ducking* de siempre. Un oyente que no tiene DJ (o no tiene
+esa voz) igual oye las voces que fabrican otros.
+
+- **Quién fabrica.** El dueño con su PC conectada, y cualquier oyente con el DJ activo (`[dj] activo = true` y `url`) que tenga
+  la voz de la emisora. Con `[dj] fabricar_para_otros = false` tu PC no reserva nunca cortes de emisoras ajenas (ni de las tuyas
+  cuando las oye otro): solo toca lo que fabrican los demás. Por defecto está en `true`.
+- **Dónde hablan.** Solo en los cortes del plan de esa emisora, que es el mismo en todas las PCs (sale de la agenda del sitio y
+  de la configuración publicada). Una voz que llega tarde, o de un corte que tu agenda no tiene, no se toca. Si tu copia de la
+  agenda difiere de la del sitio (un pedido que solo conoce tu PC, o un salto en una ajena) tu PC ni reserva ni toca voces de
+  esa emisora hasta que vuelva a coincidir.
+- **Sin conexión con el sitio** (o con el dueño desconectado) vale lo de siempre: en tus emisoras habla el planificador local
+  como antes, y en las ajenas suena lo que ya tenías bajado.
+- **`cassette dj pedir`** en una emisora tuya publicada crea un **corte extra** que se reserva en el sitio y suena para todos.
+  En una emisora ajena contesta «En una emisora ajena el DJ habla solo en sus cortes».
+- **Cuánto cuesta.** Las voces pesan hasta 512 KB y se borran del sitio a los pocos minutos; cuentan en la cuota del
+  almacenamiento de las piezas (si el sitio la corta, no hay voces nuevas). El sitio tiene topes por cuenta (una reserva a la vez
+  por emisora, 60 por hora): si te los frena tu PC espera y vuelve a probar, sin avisos.
 
 ### Peticiones del público en tus emisoras
 

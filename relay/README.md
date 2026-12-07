@@ -82,6 +82,24 @@ en Postgres cada 10 minutos si cambió), reserva lugar, borra lo menos usado y f
 curl -s -X POST -H @$h https://<servicio>.onrender.com/admin/piezas/reanudar     # con el archivo de encabezados de «Administración»
 ```
 
+### Las voces compartidas
+
+Cada **corte** de una emisora publicada tiene una voz del DJ que fabrica una PC (la primera que lo reserva) y oyen todas. El
+audio tampoco pasa por el sitio: el clip (Ogg Opus, hasta 512 KB) va al mismo bucket, en
+`voces/<cuenta del dueño>/<hash de la emisora>/<corte>.opus`, con un link de subida y otro de bajada. El árbitro es
+`cassette_relay/voces.py`; los mensajes del control (`reservar_corte`, `subir_voz`, `voz_lista`, `soltar_corte` y el empuje
+`voz`) están en [`docs/arquitectura.md`](../docs/arquitectura.md#el-dj).
+
+- **Reserva.** Una por receptor y emisora, 60 por hora y cuenta; vale 180 s o hasta 20 s antes del corte. Repetir el pedido
+  con la reserva viva devuelve la misma sin extenderla. Solo el dueño puede reservar un corte `extra`.
+- **Links.** Subida: 60 s de vida, `Content-Length` y `Content-Type` firmados, hasta 3 por reserva. Bajada: hasta 600 s.
+- **Entrega.** `voz_lista` verifica con `HEAD` (3 veces como mucho por reserva); la PC tiene que entregar antes del `inicio_voz`.
+- **Memoria y limpieza.** Las reservas, las voces y lo dicho hace poco viven en memoria: al reiniciar el sitio se pierden y
+  se borra todo `voces/`. Una voz se borra 10 minutos después de su corte y cada 5 minutos se barren los huérfanos. Los
+  objetos no necesitan regla de vencimiento en el bucket.
+- **Cuotas.** Cuentan en las de las piezas: con el corte de las piezas (`cortado`) no se firma ni se verifica nada. Sin
+  almacenamiento el sitio contesta `sin_voces`; el tope por minuto de cada PC (compartido con el de la agenda) contesta `muchas`.
+
 ## Probarlo en esta PC
 
 Los comandos son de fish (la shell de esta PC). Las claves van por el entorno, así no quedan en la línea de comandos de

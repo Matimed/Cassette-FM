@@ -189,8 +189,39 @@ frente a Kokoro y Piper, no compensan. Todo corre en CPU.
 Relevamiento: [`relevamiento/radio-dj.md`](relevamiento/radio-dj.md) y
 [`relevamiento/texto-para-voz.md`](relevamiento/texto-para-voz.md) (cómo preparar el texto para que la voz lo diga bien).
 
-Diseño: [`2026-11-13-etapa-3-dj-design.md`](superpowers/specs/2026-11-13-etapa-3-dj-design.md) y
-[la voz entre temas](superpowers/specs/2026-11-20-voz-entre-temas-design.md).
+**El DJ compartido (emisoras publicadas).** En una emisora publicada el DJ no planifica solo: cada **corte** entre dos temas
+tiene una voz que fabrica **una** PC y oyen todas. Qué DJ habla en cada emisora lo decide la radio y nunca son dos a la vez:
+el `Planificador` (como siempre) en las propias sin publicar o con el puente caído, y el `DJCompartido`
+(`dj_compartido.py`) en las publicadas con el sitio conectado y en las de otras cadenas.
+
+- **El plan de cortes es determinista** (`plan_de_cortes.py`): sale de la agenda cruda del sitio, en hora del sitio, y de la
+  configuración que el dueño publicó (el `dj` de su emisora, ver `dj_publicado.py`); los ids de los cortes se calculan con la
+  clave de la emisora (`clave_publica` en las de carpetas), así que todas las PCs obtienen los mismos cortes y el sitio puede
+  validarlos. Si la agenda local difiere de la del sitio (un pedido sin id, un salto en una ajena), `agenda_local_distinta`
+  frena todo: ni se reserva ni se toca.
+- **Reserva, fabricación y entrega** (el sitio, `relay/cassette_relay/voces.py`, es el árbitro): la PC elige el próximo corte con
+  anticipo suficiente y manda `reservar_corte {id, usuario, emisora, corte:{id, inicio_tema, extra?}}`; el sitio contesta
+  `corte_reservado {ok, recientes, vence}` o un rechazo (`ocupado` con `hasta`, `lista`, `cortado`, `tarde`, `limite`,
+  `invalido`, `no_existe`, `no_sintonizado`, `solo_dueno`, `sin_dj`, `muchas`, `sin_voces`). Con la reserva, la PC arma el pedido
+  con `armar_pedido` y la config publicada, se lo manda a su servicio DJ y recodifica el clip a **Opus mono de 48 kbps**
+  (`subida_piezas.recodificar`). Pide el link con `subir_voz {…, tamano}` (60 s de vida, `Content-Length` y `Content-Type`
+  firmados, hasta 512 KB y 3 links por reserva), lo sube con un PUT y avisa `voz_lista {…, inicio_voz, duracion, usados}`; el
+  sitio verifica con un `HEAD` y contesta `voz_registrada {ok, estado}` (`no_llego` se repite a los 2 s, hasta 3 veces). Si la
+  PC no va a entregar (el servicio DJ falló, el PUT falló, cambió la agenda, dejó la emisora) manda `soltar_corte` y otra toma el
+  corte. La entrega tiene que ser **antes de `inicio_voz`**, no antes del `vence`.
+- **Oír:** el sitio empuja `voz {usuario, emisora, corte, inicio_tema, inicio_voz, duracion, url}` a quien escucha la emisora (y
+  las vigentes vienen en `voces` de la respuesta `emisora`); la PC baja el clip enseguida (el link vale hasta 600 s) y el
+  `Locutor` lo toca en `inicio_voz − inicio_tema` sobre **su propio** corte, así que el desfase entre relojes no importa. Los
+  clips viejos (más de 15 minutos) se borran en cada paso.
+- **El hilo:** `DJCompartido` es una máquina de estados con un `paso` cada 5 s en su propio hilo; la red va fuera de los locks y
+  nunca bloquea la radio ni el websocket. Los mensajes viven en `PuenteSitio` (una sola capa) y los empujes entran por `Ajenas`.
+- **`/salud` de `cassette-dj`** dice las voces que tiene la PC: se cachea, y un timeout no significa «no tengo la voz».
+- **Una sola voz por corte y por emisora** vale para los extras de `cassette dj pedir` (solo el dueño, `extra: true`).
+
+Diseño: [`2026-11-13-etapa-3-dj-design.md`](superpowers/specs/2026-11-13-etapa-3-dj-design.md),
+[la voz entre temas](superpowers/specs/2026-11-20-voz-entre-temas-design.md) y
+[el DJ compartido](superpowers/specs/2026-12-06-dj-compartido-design.md) (plan en
+[`superpowers/plans/2026-12-06-dj-compartido.md`](superpowers/plans/2026-12-06-dj-compartido.md)).
 
 ### El bus de audio
 
@@ -297,7 +328,8 @@ sistema de claves).
     receptores suenen dentro de 1–2 s, la ajena corre con el **reloj del dueño**: el ajuste es `desfase_reloj` propio −
     `desfase_dueno` (los dos medidos contra la hora del sitio, así no hace falta que los relojes de las PCs coincidan).
     Cuando el dueño pide un tema o corre la agenda, `agenda_ajena` llega en menos de un segundo y la radio se reacomoda sin
-    cortar el tema. **Sin DJ ni planificador**: el DJ solo trabaja las emisoras propias. Si Soloist no logra cargar un
+    cortar el tema. **Sin planificador**: las voces de una ajena las fabrican las PCs que la escuchan y las oyen todas (ver «El DJ
+    compartido» en «El DJ»), pero el DJ local no le agenda nada. Si Soloist no logra cargar un
     tema, el **salteo es local y transitorio** (no corre la agenda compartida) y en el próximo corte de la agenda el
     receptor se reengancha con ella. Un pedido en una ajena sin peticiones del público (o rechazado por el sitio) corre solo
     en tu receptor: no se publica, no se guarda en `Estado`, y la agenda que llega del sitio no lo borra mientras suena.
@@ -507,6 +539,7 @@ src/cassette_fm/        la radio (paquete `cassette-fm`, comando `cassette`)
 ├─ reproductores.py                          los dos reproductores detrás de una sola interfaz
 ├─ recuperacion.py                           qué hacer si una emisora de Spotify no suena
 ├─ locutor.py, planificador.py, cliente_dj.py  el DJ del lado de la radio (reservar huecos, pedir y reproducir clips)
+├─ dj_compartido.py, plan_de_cortes.py, dj_publicado.py  el DJ de las emisoras publicadas: plan de cortes, reserva y entrega de voces
 ├─ audio_router.py, vigilante.py             el bus de audio y el sueño por falta de oyentes
 ├─ lan_*.py, puente_sitio.py, cuenta.py      escuchar por la red: LAN, el sitio central y la cuenta
 ├─ ajenas.py, vista_cadenas.py               emisoras de otras cadenas, directorio y presencia

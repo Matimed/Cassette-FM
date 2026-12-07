@@ -75,6 +75,7 @@ Todos son opcionales y también se pueden pisar por emisora en su `"dj"` de `est
 |---|---|---|
 | `activo` | `false` | enciende el DJ |
 | `url` | `""` | dirección del servicio DJ; vacía = sin planificador |
+| `fabricar_para_otros` | `true` | en las emisoras compartidas, reservar cortes y fabricar su voz para que la oigan todos (ver [uso](uso.md#las-voces-del-dj-en-las-emisoras-compartidas)); en `false` solo se tocan las voces que fabrican otros |
 | `frecuencia.modo` / `min` / `max` | `temas` / 2 / 3 | cada cuánto habla (en `temas`, enteros ≥ 1) |
 | `margen_minutos` | 6 | antes de esto no se agenda nada |
 | `peticion_margen_segundos` | 30 | lo mínimo que tiene que quedar del tema actual para anunciar una petición antes |
