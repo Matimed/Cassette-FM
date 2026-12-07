@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import threading
 import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -9,6 +10,10 @@ from pathlib import Path
 import mutagen
 
 _log = logging.getLogger("cassette_fm")
+
+# Quien lee-modifica-escribe la caché (el escaneo, que la reescribe entera, y el normalizador, que le va sumando la
+# ganancia de cada tema) lo hace con este lock tomado: así ninguno pisa lo del otro.
+_LOCK_CACHE = threading.RLock()
 
 EXTENSIONES = frozenset({".mp3", ".flac", ".ogg", ".m4a"})
 
@@ -110,6 +115,29 @@ def _guardar_cache(cache: Path | None, datos: dict) -> None:
     os.replace(tmp, cache)
 
 
+def leer_cache(cache: Path | None) -> dict:
+    """La caché como está en disco (`{}` si no existe o no se entiende): `{ruta: {mtime_ns, tamano, duracion, ...}}`."""
+    with _LOCK_CACHE:
+        return _cargar_cache(cache)
+
+
+def anotar_ganancia(cache: Path | None, ruta: Path, mtime_ns: int, tamano: int, campos: dict) -> bool:
+    """Suma `campos` (la sonoridad medida de un tema, o la marca de que no se pudo medir) a su entrada de la caché y la
+    guarda. Solo si la entrada sigue siendo la del archivo que se midió (`mtime_ns` y `tamano`): si cambió, o ya no está,
+    el resultado no vale y devuelve False."""
+    if cache is None:
+        return False
+    with _LOCK_CACHE:
+        datos = _cargar_cache(cache)
+        entrada = datos.get(str(ruta))
+        if (not isinstance(entrada, dict) or entrada.get("mtime_ns") != mtime_ns
+                or entrada.get("tamano") != tamano):
+            return False
+        entrada.update(campos)
+        _guardar_cache(cache, datos)
+        return True
+
+
 def _es_utf8(ruta: Path) -> bool:
     """mpv por IPC JSON y el caché solo manejan UTF-8; los demás nombres se saltean."""
     try:
@@ -141,7 +169,7 @@ def _pista_con_cache(ruta: Path, previa: dict, nueva: dict) -> Pista | None:
             and entrada.get("tamano") == st.st_size
             and isinstance(entrada.get("duracion"), (int, float))
             and isinstance(entrada.get("titulo"), str) and "artista" in entrada):
-        nueva[clave] = entrada
+        nueva[clave] = entrada      # con lo que el normalizador le haya sumado (ganancia): vale mientras el archivo no cambie
         return Pista(ruta=ruta, duracion=entrada["duracion"], titulo=entrada["titulo"],
                      artista=entrada["artista"], cancion=entrada.get("cancion"),
                      album=entrada.get("album"), isrc=entrada.get("isrc"))
@@ -170,6 +198,11 @@ def carpetas_de_estaciones(raiz: Path) -> list[Path]:
 
 def escanear_carpetas(pares: Sequence[tuple[str, Path]], cache: Path | None = None) -> list[Estacion]:
     """Una estación por (nombre, carpeta), en el orden recibido; una carpeta ilegible o sin música se omite."""
+    with _LOCK_CACHE:       # el normalizador no puede escribir entre que se lee la caché y se vuelve a guardar
+        return _escanear_carpetas(pares, cache)
+
+
+def _escanear_carpetas(pares: Sequence[tuple[str, Path]], cache: Path | None) -> list[Estacion]:
     previa = _cargar_cache(cache)
     nueva: dict = {}
     estaciones = []

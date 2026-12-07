@@ -252,3 +252,74 @@ def test_la_clave_de_una_pista_de_spotify_es_su_uri():
     p = Pista(ruta=None, duracion=185.877, titulo="Elvis Presley - Can't Help Falling in Love", fuente="spotify",
               artista="Elvis Presley", cancion="Can't Help Falling in Love", uri="spotify:track:44AyOl4qVkzS48vBsbNXaC")
     assert p.clave == "spotify:track:44AyOl4qVkzS48vBsbNXaC"
+
+
+def _entrada(cache, ruta):
+    import json
+    return json.loads(cache.read_text())[str(ruta)]
+
+
+def test_anotar_ganancia_suma_los_campos_a_la_entrada_del_archivo(tmp_path, crear_mp3):
+    raiz = tmp_path / "m"
+    a = crear_mp3(raiz / "E" / "a.mp3", 2, titulo="Tema", artista="Artista")
+    cache = tmp_path / "cache.json"
+    escanear(raiz, cache)
+    st = a.stat()
+    assert biblioteca.anotar_ganancia(cache, a, st.st_mtime_ns, st.st_size, {"lufs": -9.5, "pico": -0.3})
+    entrada = _entrada(cache, a)
+    assert (entrada["lufs"], entrada["pico"], entrada["titulo"]) == (-9.5, -0.3, "Artista - Tema")
+
+
+def test_anotar_ganancia_no_toca_un_archivo_que_cambio(tmp_path, crear_mp3):
+    raiz = tmp_path / "m"
+    a = crear_mp3(raiz / "E" / "a.mp3", 2)
+    cache = tmp_path / "cache.json"
+    escanear(raiz, cache)
+    st = a.stat()
+    assert not biblioteca.anotar_ganancia(cache, a, st.st_mtime_ns - 5, st.st_size, {"lufs": -9.5, "pico": -0.3})
+    assert not biblioteca.anotar_ganancia(cache, tmp_path / "otro.mp3", 1, 1, {"lufs": -9.5})
+    assert "lufs" not in _entrada(cache, a)
+
+
+def test_el_escaneo_conserva_la_ganancia_si_el_archivo_no_cambio(tmp_path, crear_mp3):
+    raiz = tmp_path / "m"
+    a = crear_mp3(raiz / "E" / "a.mp3", 2)
+    cache = tmp_path / "cache.json"
+    escanear(raiz, cache)
+    st = a.stat()
+    biblioteca.anotar_ganancia(cache, a, st.st_mtime_ns, st.st_size, {"lufs": -9.5, "pico": -0.3})
+    escanear(raiz, cache)
+    assert _entrada(cache, a)["lufs"] == -9.5
+
+
+def test_el_escaneo_descarta_la_ganancia_si_el_archivo_cambio(tmp_path, crear_mp3):
+    raiz = tmp_path / "m"
+    a = crear_mp3(raiz / "E" / "a.mp3", 2)
+    cache = tmp_path / "cache.json"
+    escanear(raiz, cache)
+    st = a.stat()
+    biblioteca.anotar_ganancia(cache, a, st.st_mtime_ns, st.st_size, {"lufs": -9.5, "pico": -0.3})
+    crear_mp3(a, 4)     # otro archivo en la misma ruta
+    escanear(raiz, cache)
+    assert "lufs" not in _entrada(cache, a)
+
+
+def test_un_escaneo_y_una_anotacion_a_la_vez_no_se_pisan(tmp_path, crear_mp3):
+    import threading
+    raiz = tmp_path / "m"
+    rutas = [crear_mp3(raiz / "E" / f"{i}.mp3", 1) for i in range(30)]
+    cache = tmp_path / "cache.json"
+    escanear(raiz, cache)
+    sellos = {r: (r.stat().st_mtime_ns, r.stat().st_size) for r in rutas}
+
+    def anotar():
+        for r in rutas:
+            biblioteca.anotar_ganancia(cache, r, *sellos[r], {"lufs": -10.0, "pico": -1.0})
+
+    hilo = threading.Thread(target=anotar)
+    hilo.start()
+    for _ in range(15):
+        escanear(raiz, cache)
+    hilo.join()
+    escanear(raiz, cache)
+    assert all("lufs" in _entrada(cache, r) for r in rutas)
