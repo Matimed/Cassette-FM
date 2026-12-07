@@ -455,6 +455,10 @@ def test_inicios_por_corregir_ignora_diferencias_de_un_segundo_o_menos_y_lo_que_
     local = _replace(E, pedidos=(Pedido(PEDIDO, T0 - 5.0),))
     parecido = _replace(E, pedidos=(Pedido(PEDIDO, T0 - 5.8, "abc", "juan"),))
     assert inicios_por_corregir(parecido, local, T0) == []
+    menos_de_2 = _replace(E, pedidos=(Pedido(PEDIDO, T0 - 6.9, "abc", "juan"),))
+    assert inicios_por_corregir(menos_de_2, local, T0) == []
+    dos = _replace(E, pedidos=(Pedido(PEDIDO, T0 - 7.0, "abc", "juan"),))
+    assert inicios_por_corregir(dos, local, T0) == [Pedido(PEDIDO, T0 - 5.0, "abc", "juan")]
     con_id = _replace(E, pedidos=(Pedido(PEDIDO, T0 - 5.0, "abc", "juan"),))
     del_sitio = _replace(E, pedidos=(Pedido(PEDIDO, T0 - 9.0, "abc", "juan"),))
     assert inicios_por_corregir(del_sitio, con_id, T0) == []          # el sitio ya sabía de él: nada que decirle

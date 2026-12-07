@@ -9,6 +9,7 @@ import pytest
 
 from cassette_relay.almacen import AlmacenMemoria
 from cassette_relay.cadenas import Cadenas, validar_agenda, validar_cadena
+from cassette_relay.presencia import version as version_de
 from cassette_relay.config import Ajustes
 from ayudas_relay import ID_MP3, URI, agenda, cadena, emisora, emisora_mp3, tema, tema_mp3  # noqa: F401  (los usan los tests)
 from test_relay_receptores import AJUSTES, PNG, Mundo, correr, esperar, recibir, se_cierra
@@ -274,7 +275,7 @@ def test_publicar_guarda_y_sobrevive_a_un_cargar_nuevo():
         assert await cadenas.publicar(1, cadena("v1", emisora("Rock"), emisora("Jazz")))
         assert await cadenas.agenda(1, agenda("Jazz", "a7"))
         assert await cadenas.poner_icono(1, "Rock", "i1", "image/png", PNG)
-        assert cadenas.versiones(1) == {"cadena": "v1", "agendas": {"Jazz": "a7"}}
+        assert cadenas.versiones(1) == {"cadena": "v1", "agendas": {"Jazz": cadenas.agenda_de(1, "Jazz")["version"]}}
         assert cadenas.nombres_de(1) == ["Rock", "Jazz"]
         assert cadenas.icono(1, "Rock") == ("i1", "image/png", PNG)
         assert cadenas.icono_version(1, "Rock") == "i1" and cadenas.icono_version(1, "Jazz") is None
@@ -299,10 +300,11 @@ def test_una_emisora_que_cambia_de_tipo_no_hereda_la_agenda_vieja():
         assert await cadenas.publicar(1, cadena("v1", emisora("Rock"), emisora("Jazz")))
         assert await cadenas.agenda(1, agenda("Rock", "a1"))
         assert await cadenas.agenda(1, agenda("Jazz", "a2"))
+        version_jazz = cadenas.agenda_de(1, "Jazz")["version"]
         assert await cadenas.publicar(1, cadena("v2", mp3, emisora("Jazz")))
         assert cadenas.agenda_de(1, "Rock") is None                    # spotify -> mp3: sin agenda
-        assert cadenas.agenda_de(1, "Jazz")["version"] == "a2"         # la que no cambió de tipo la conserva
-        assert cadenas.versiones(1)["agendas"] == {"Jazz": "a2"}
+        assert cadenas.agenda_de(1, "Jazz")["version"] == version_jazz   # la que no cambió de tipo la conserva
+        assert cadenas.versiones(1)["agendas"] == {"Jazz": version_jazz}
         assert {e.nombre: e.agenda for e in await almacen.emisoras()}["Rock"] is None
         assert await cadenas.agenda(1, agenda("Rock", "a3", pedidos=[]))
         assert await cadenas.publicar(1, cadena("v3", emisora("Rock"), emisora("Jazz")))      # mp3 -> spotify
@@ -329,11 +331,12 @@ def test_publicar_de_nuevo_conserva_agenda_e_icono_de_las_que_siguen():
         await cadenas.publicar(1, cadena("v1", emisora("Rock"), emisora("Jazz")))
         await cadenas.agenda(1, agenda("Rock", "a1"))
         await cadenas.agenda(1, agenda("Jazz", "a2"))
+        version_rock = cadenas.agenda_de(1, "Rock")["version"]
         await cadenas.poner_icono(1, "Rock", "i1", "image/png", PNG)
         await cadenas.poner_icono(1, "Jazz", "i2", "image/png", PNG)
         await cadenas.publicar(1, cadena("v2", emisora("Pop"), emisora("Rock", temas=[tema(duracion=99)])))
         assert cadenas.nombres_de(1) == ["Pop", "Rock"]                      # el orden es el de la cadena nueva
-        assert cadenas.versiones(1) == {"cadena": "v2", "agendas": {"Rock": "a1"}}
+        assert cadenas.versiones(1) == {"cadena": "v2", "agendas": {"Rock": version_rock}}
         assert cadenas.icono_version(1, "Rock") == "i1" and cadenas.icono_version(1, "Jazz") is None
         assert cadenas.emisoras_de(1)[1].catalogo["temas"][0]["duracion"] == 99
         # y lo mismo después de recargar
@@ -355,9 +358,10 @@ def test_cadena_invalida_no_toca_lo_guardado(mala):
         await almacen.crear_cuenta("ana", "Ana")
         assert await cadenas.publicar(1, cadena("v1", emisora("Rock")))
         await cadenas.agenda(1, agenda("Rock", "a1"))
+        version_rock = cadenas.agenda_de(1, "Rock")["version"]
         antes = cadenas.emisoras_de(1)
         assert not await cadenas.publicar(1, mala)
-        assert cadenas.versiones(1) == {"cadena": "v1", "agendas": {"Rock": "a1"}}
+        assert cadenas.versiones(1) == {"cadena": "v1", "agendas": {"Rock": version_rock}}
         assert cadenas.emisoras_de(1) == antes
         assert await almacen.version_cadena(1) == "v1"
         assert [e.nombre for e in await almacen.emisoras()] == ["Rock"]
@@ -374,7 +378,7 @@ def test_agenda_de_emisora_que_no_esta():
         assert cadenas.versiones(1)["agendas"] == {}
         assert all(e.agenda is None for e in await almacen.emisoras())
         assert await cadenas.agenda(1, agenda("Rock", "a9"))
-        assert cadenas.versiones(1)["agendas"] == {"Rock": "a9"}
+        assert cadenas.versiones(1)["agendas"] == {"Rock": cadenas.agenda_de(1, "Rock")["version"]}
     correr_cadenas(escenario)
 
 
@@ -547,7 +551,7 @@ def test_catalogo_y_agenda_de():
                                                   "peticiones": True, "temas": [tema()]}
         assert cadenas.agenda_de(1, "Rock") is None                       # sin agenda todavía
         assert await cadenas.agenda(1, agenda("Rock", "a1"))
-        assert cadenas.agenda_de(1, "Rock") == {"version": "a1", "corrimiento": 12.5,
+        assert cadenas.agenda_de(1, "Rock") == {"version": ANY, "corrimiento": 12.5,
                                                 "pedidos": [{"id": ANY, "inicio": 30, "tema": tema(), "de": None}]}
         assert cadenas.catalogo_de(2, "Rock") is None and cadenas.catalogo_de(1, "Otra") is None
         assert cadenas.agenda_de(1, "Jazz") is None
@@ -567,7 +571,7 @@ def test_pc_publica_su_cadena_y_la_agenda_por_el_control():
         await ws.send_json(cadena("v1", emisora("Rock"), emisora("Jazz")))
         assert await esperar(lambda: m.cadenas.versiones(cuenta.id)["cadena"] == "v1")
         await ws.send_json(agenda("Jazz", "a3"))
-        assert await esperar(lambda: m.cadenas.versiones(cuenta.id)["agendas"] == {"Jazz": "a3"})
+        assert await esperar(lambda: set(m.cadenas.versiones(cuenta.id)["agendas"]) == {"Jazz"})
         assert not ws.closed
     correr(escenario, con_cadenas)
 
@@ -704,7 +708,7 @@ def test_la_bienvenida_trae_las_agendas_propias_completas():
         await ws.send_json(cadena("v1", emisora("Rock"), emisora_mp3("Carpeta")))
         await ws.send_json(agenda("Rock", "a1"))
         await ws.send_json(agenda("Carpeta", "a2", pedidos=[]))
-        assert await esperar(lambda: m.cadenas.versiones(cuenta.id)["agendas"] == {"Rock": "a1", "Carpeta": "a2"})
+        assert await esperar(lambda: set(m.cadenas.versiones(cuenta.id)["agendas"]) == {"Rock", "Carpeta"})
         await ws.close()
 
         ws = await m.conectar("/casa/control", token)
@@ -712,8 +716,10 @@ def test_la_bienvenida_trae_las_agendas_propias_completas():
         bienvenida = await recibir(ws, "bienvenida")
         propias = bienvenida["agendas_propias"]
         assert set(propias) == {"Rock", "Carpeta"}
-        assert propias["Rock"] == {"version": "a1", "corrimiento": 12.5, "pedidos": m.cadenas.agenda_de(cuenta.id, "Rock")["pedidos"]}
-        assert propias["Carpeta"]["version"] == "a2" and propias["Carpeta"]["pedidos"] == []
+        assert propias["Rock"] == {"version": m.cadenas.agenda_de(cuenta.id, "Rock")["version"], "corrimiento": 12.5,
+                                   "pedidos": m.cadenas.agenda_de(cuenta.id, "Rock")["pedidos"]}
+        assert propias["Carpeta"]["version"] == m.cadenas.agenda_de(cuenta.id, "Carpeta")["version"]
+        assert propias["Carpeta"]["pedidos"] == []
         ws2 = await m.conectar("/casa/control", token_otra)
         await ws2.send_json({"tipo": "hola", "protocolo": 4, "calidades": [96]})
         assert (await recibir(ws2, "bienvenida"))["agendas_propias"] == {}      # no publica: no las necesita
@@ -727,19 +733,20 @@ def test_reconexion_no_resube_lo_que_no_cambio():
         await ws.send_json(cadena("v1", emisora("Rock"), emisora("Jazz")))
         await ws.send_json(agenda("Rock", "a1"))
         await ws.send_json(agenda("Jazz", "a2"))
-        assert await esperar(lambda: m.cadenas.versiones(cuenta.id)["agendas"] == {"Rock": "a1", "Jazz": "a2"})
+        assert await esperar(lambda: set(m.cadenas.versiones(cuenta.id)["agendas"]) == {"Rock", "Jazz"})
+        guardadas = m.cadenas.versiones(cuenta.id)["agendas"]
         await ws.close()
 
         ws = await m.conectar("/casa/control", token)         # la PC vuelve (o el sitio se reinició)
         await ws.send_json({"tipo": "hola", "protocolo": 4, "calidades": [96]})
         bienvenida = await recibir(ws, "bienvenida")
         assert bienvenida["cadena"] == "v1"
-        assert bienvenida["agendas"] == {"Rock": "a1", "Jazz": "a2"}
+        assert bienvenida["agendas"] == guardadas
 
         # y tras un reinicio del sitio (otro Cadenas cargado de la misma base) pasa lo mismo
         reiniciadas = Cadenas(m.almacen)
         await reiniciadas.cargar()
-        assert reiniciadas.versiones(cuenta.id) == {"cadena": "v1", "agendas": {"Rock": "a1", "Jazz": "a2"}}
+        assert reiniciadas.versiones(cuenta.id) == {"cadena": "v1", "agendas": guardadas}
     correr(escenario, con_cadenas)
 
 
@@ -799,7 +806,8 @@ def test_la_agenda_de_una_emisora_mp3_no_lleva_pedidos():
         assert not await cadenas.agenda(1, agenda("Carpeta", "a1"))                 # con un pedido
         assert cadenas.agenda_de(1, "Carpeta") is None
         assert await cadenas.agenda(1, agenda("Carpeta", "a2", pedidos=[]))
-        assert cadenas.agenda_de(1, "Carpeta") == {"version": "a2", "corrimiento": 12.5, "pedidos": []}
+        assert cadenas.agenda_de(1, "Carpeta") == {"version": version_de({"corrimiento": 12.5, "pedidos": []}),
+                                                   "corrimiento": 12.5, "pedidos": []}
         assert await cadenas.agenda(1, agenda("Spot", "a1"))                        # las de Spotify, como siempre
     correr_cadenas(escenario)
 
@@ -924,9 +932,11 @@ def test_agenda_entera_solo_si_el_sitio_no_tiene(caplog):
     async def escenario(almacen, cadenas):
         assert await cadenas.publicar(1, cadena("v1", emisora("Rock")))
         assert await cadenas.agenda(1, agenda("Rock", "a1"))                 # el sitio no tenía: migración
+        assert cadenas.agenda_de(1, "Rock")["version"] != "a1"
         assert not await cadenas.agenda(1, agenda("Rock", "a2", corrimiento=99.0))
-        assert cadenas.agenda_de(1, "Rock")["version"] == "a1" and cadenas.agenda_de(1, "Rock")["corrimiento"] == 12.5
-        assert [e.agenda_version for e in await almacen.emisoras()] == ["a1"]
+        primera = cadenas.agenda_de(1, "Rock")
+        assert primera["version"] != "a2" and primera["corrimiento"] == 12.5
+        assert [e.agenda_version for e in await almacen.emisoras()] == [primera["version"]]
         await operar_ana(cadenas, "saltar", de="ana", es_dueno=True, en=AHORA)
         assert not await cadenas.agenda(1, agenda("Rock", "a3"))             # tampoco después de una operación
     caplog.set_level(logging.WARNING, logger="cassette_relay")
@@ -965,6 +975,18 @@ def test_la_agenda_entera_de_la_pc_pierde_el_de_y_estrena_ids():
         otra = Cadenas(almacen)                                              # y es lo que quedó en la base
         await otra.cargar()
         assert otra.agenda_de(1, "Rock")["pedidos"] == guardados
+    correr_con_reloj(escenario, lambda: AHORA)
+
+
+def test_la_agenda_entera_de_la_pc_se_guarda_con_la_version_de_lo_que_se_guarda():
+    async def escenario(almacen, cadenas):
+        assert await cadenas.publicar(1, cadena("v1", emisora("Rock")))
+        assert await cadenas.agenda(1, agenda("Rock", "la-de-la-pc"))
+        guardada = cadenas.agenda_de(1, "Rock")
+        contenido = {"corrimiento": guardada["corrimiento"], "pedidos": guardada["pedidos"]}
+        assert guardada["version"] == version_de(contenido) != "la-de-la-pc"      # con los ids nuevos: otro contenido
+        assert [e.agenda_version for e in await almacen.emisoras()] == [guardada["version"]]
+        assert cadenas.versiones(1)["agendas"] == {"Rock": guardada["version"]}
     correr_con_reloj(escenario, lambda: AHORA)
 
 

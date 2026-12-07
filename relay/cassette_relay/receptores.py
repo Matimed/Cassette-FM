@@ -37,7 +37,8 @@ aparte del de las operaciones de la agenda, con el mismo límite (`max_operacion
   `cortado`, `tarde`, `limite` (60 reservas por hora por cuenta, de cualquier emisora) y, por no valer, `invalido`,
   `no_existe`, `no_sintonizado`, `solo_dueno`, `sin_dj` (la emisora no tiene DJ), `muchas` y `sin_voces`. Si la misma PC
   vuelve a pedir el mismo corte con la reserva viva, se le contesta lo mismo (mismo `vence`; la reserva no se extiende).
-  Una reserva vale hasta `vence`, pero la PC tiene que entregar la voz antes de su `inicio_voz`, no esperar a `vence`.
+  Una reserva vale hasta `vence`: la PC tiene que entregar la voz antes de `vence` **y** antes de su `inicio_voz` (pasado
+  `vence` el sitio ya no la acepta, aunque falte para la voz).
 - `subir_voz {id, usuario, emisora, corte, tamano}`, de la PC que tiene la reserva: contesta `voz_subida {id, ok: true,
   subida: {url, encabezados}}` (un PUT con esos encabezados, `Content-Length` y `Content-Type` firmados; el link vale
   60 s, como mucho 3 por reserva) o `{id, ok: false, estado}` con `vencida` (no tiene una reserva viva de ese corte),
@@ -533,6 +534,13 @@ class Receptor:
             _log.warning("PC %d: %s inválida (o de algo que ya no está); se ignora", self.pc.id, tipo)
         elif tipo == "cadena":
             self._ultima_cadena = self._reloj()
+        else:
+            # la agenda entera de la PC se guardó con ids nuevos y otra versión: la PC de origen toma la del sitio (a las otras
+            # ya se las mandó `_cambio_de_cadenas`)
+            nombre = mensaje.get("emisora")
+            agenda = self._cadenas.agenda_de(self.pc.cuenta_id, nombre) if isinstance(nombre, str) else None
+            if agenda is not None:
+                self.avisar({"tipo": "agenda_propia", "emisora": nombre, "agenda": agenda})
 
     async def _operacion(self, conexion: _Control, mensaje: dict) -> None:
         """`operacion` de la PC: un cambio en la agenda de una emisora (de la cuenta de esta PC o de otra en la que está
@@ -1085,14 +1093,6 @@ class Receptores:
     def de_cuenta(self, cuenta_id: int) -> list[Receptor]:
         return [r for r in self._por_pc.values() if r.pc.cuenta_id == cuenta_id]
 
-    def desfase_de(self, cuenta_id: int) -> float | None:
-        """El `desfase_reloj` (hora del sitio − hora de la PC) del último estado de algún receptor de la cuenta: el
-        de la que publica primero, y entre iguales el último que se conectó; None si ninguno lo dijo."""
-        con_desfase = [r for r in self.de_cuenta(cuenta_id) if (r.estado or {}).get("desfase_reloj") is not None]
-        if not con_desfase:
-            return None
-        return max(con_desfase, key=lambda r: (r.pc.publica, r.conectado_desde)).estado["desfase_reloj"]
-
     def mensaje_emisora(self, dueno, nombre: str) -> dict | None:
         """`{"tipo": "emisora", "ok": True, …}` sin `id`, con lo que el sitio sabe de la emisora de esa cuenta; None si
         no está en su cadena."""
@@ -1100,7 +1100,7 @@ class Receptores:
         if catalogo is None:
             return None
         return {"tipo": "emisora", "ok": True, "usuario": dueno.usuario, "emisora": nombre, "catalogo": catalogo,
-                "agenda": self._cadenas.agenda_de(dueno.id, nombre), "desfase_dueno": self.desfase_de(dueno.id)}
+                "agenda": self._cadenas.agenda_de(dueno.id, nombre)}
 
     def en_orden(self, cuenta_id: int) -> list[Receptor]:
         """Los receptores de la cuenta con el control en línea, del más al menos indicado para hablarle: primero uno

@@ -12,7 +12,7 @@ from cassette_fm.bajada_piezas import BajadaPiezas
 from cassette_fm.capacidad_spotify import CapacidadSpotify
 from cassette_fm.cliente_dj import ClienteDJ
 from cassette_fm.dj_compartido import DJCompartido
-from cassette_fm.dj_publicado import UbicacionDelDJ, publicar_dj, zona_local
+from cassette_fm.dj_publicado import UbicacionDelDJ, zona_local
 from cassette_fm.config import Config, ConfigDJ, Rutas, cargar_estado, guardar_estado
 from cassette_fm.emisora_web import CreadorWeb
 from cassette_fm.emisoras import Catalogo
@@ -202,9 +202,9 @@ def iniciar_sitio(config: Config, rutas: Rutas, radio, router, difusores, dj_de:
     radio.rotar_ajena = ajenas.rotar
     # quién habla: el DJ compartido en lo publicado (con el puente conectado) y el planificador en el resto
     radio.sitio_conectado = puente.conectado
+    # el dueño habla con el `dj` de la última cadena que el sitio aceptó (el que tienen los oyentes), no con su config local
     radio.dj_publicado = lambda usuario, nombre: (
-        publicar_dj(dj_de(nombre), puente.ubicacion() if puente.ubicacion else None, puente.zona() if puente.zona else None)
-        if usuario is None else ajenas.dj_publicado(usuario, nombre))
+        puente.dj_enviado(nombre) if usuario is None else ajenas.dj_publicado(usuario, nombre))
     def _al_conexion(conectado: bool) -> None:
         radio.reelegir_dj()
         if conectado and compartido is not None:

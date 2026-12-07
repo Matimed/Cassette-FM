@@ -2248,6 +2248,7 @@ def test_el_pedido_que_empieza_sin_id_queda_solo_local(tmp_path):
 def test_el_pedido_que_empieza_en_una_ajena_con_id_manda_pedido_empezo(tmp_path):
     ajena = est("Rock", "spotify")
     radio, rep, *_ = compartida(tmp_path, ajena=ajena)
+    radio.usuario = lambda: "ana"
     pedido = Pedido(PEDIDO, EPOCA + 9.0, "mio", "ana")
     rep.al_cambiar_agenda(replace(ajena, pedidos=(pedido,)), pedido)
     assert radio.operaciones == [{"op": "pedido_empezo", "usuario": "juan", "emisora": "Rock", "id": "mio",
@@ -2260,7 +2261,9 @@ def test_saltar_una_propia_compartida_manda_saltar(tmp_path):
     radio.operar_agenda = radio.operaciones.append
     radio.sintonizar("Rock")
     radio.saltar()
-    assert radio.operaciones == [{"op": "saltar", "usuario": None, "emisora": "Rock", "en": EPOCA + 1000}]
+    suena = _suena(radio, "Rock", EPOCA + 1000)[0]
+    assert radio.operaciones == [{"op": "saltar", "usuario": None, "emisora": "Rock", "en": EPOCA + 1000,
+                                  "destino": suena.clave}]                       # el tema que sigue: el sitio lo busca
 
 
 def test_saltar_una_propia_no_compartida_o_una_ajena_no_manda_nada(tmp_path):
@@ -2274,10 +2277,14 @@ def test_saltar_una_propia_no_compartida_o_una_ajena_no_manda_nada(tmp_path):
     assert radio.operaciones == []
 
 
-def test_el_salteo_por_falla_de_soloist_de_una_propia_compartida_manda_saltar(tmp_path):
+def test_el_salteo_por_falla_de_soloist_de_una_propia_compartida_manda_saltar_con_el_tema_que_suena(tmp_path):
     radio, rep, *_ = compartida(tmp_path)
-    rep.al_salto(_estacion(radio, "Rock"), EPOCA + 9.5)
-    assert radio.operaciones == [{"op": "saltar", "usuario": None, "emisora": "Rock", "en": EPOCA + 9.5}]
+    rep.al_salto(_estacion(radio, "Rock"), EPOCA + 9.5, PEDIDO.uri)
+    assert radio.operaciones == [{"op": "saltar", "usuario": None, "emisora": "Rock", "en": EPOCA + 9.5,
+                                  "destino": PEDIDO.uri}]
+    sin_tema = compartida(tmp_path)
+    sin_tema[1].al_salto(_estacion(sin_tema[0], "Rock"), EPOCA + 9.5)
+    assert sin_tema[0].operaciones == [{"op": "saltar", "usuario": None, "emisora": "Rock", "en": EPOCA + 9.5}]
 
 
 def test_el_salteo_por_falla_en_una_ajena_o_sin_publicar_no_manda_nada(tmp_path):
@@ -2481,7 +2488,7 @@ def test_saltar_una_propia_compartida_manda_el_en_en_el_reloj_del_sitio(tmp_path
     radio.desfase_sitio = lambda: 40.0
     radio.sintonizar("Rock")
     radio.saltar()
-    assert radio.operaciones == [{"op": "saltar", "usuario": None, "emisora": "Rock", "en": EPOCA + 1040}]
+    assert [(o["op"], o["en"]) for o in radio.operaciones] == [("saltar", EPOCA + 1040)]
 
 
 def test_las_operaciones_de_una_ajena_no_se_convierten_porque_ya_suenan_en_el_reloj_del_sitio(tmp_path):
@@ -2511,11 +2518,12 @@ def test_la_agenda_del_sitio_con_el_desfase_ya_aplicado_no_cambia_nada_el_eco(tm
 
 # cortar un pedido desde la app
 
-def test_cortar_un_pedido_propio_en_una_ajena_manda_saltar(tmp_path):
+def test_cortar_un_pedido_propio_en_una_ajena_manda_saltar_con_el_tema_que_suena_ahora(tmp_path):
     radio, rep, *_ = compartida(tmp_path, ajena=est("Rock", "spotify"))
     radio.usuario = lambda: "ana"
-    rep.al_corte_de_pedido(est("Rock", "spotify"), Pedido(PEDIDO, EPOCA + 1.0, "mio", "ana"), EPOCA + 40.0)
-    assert radio.operaciones == [{"op": "saltar", "usuario": "juan", "emisora": "Rock", "en": EPOCA + 40.0}]
+    rep.al_corte_de_pedido(est("Rock", "spotify"), Pedido(PEDIDO, EPOCA + 1.0, "mio", "ana"), EPOCA + 40.0, "/m/Rock.mp3")
+    assert radio.operaciones == [{"op": "saltar", "usuario": "juan", "emisora": "Rock", "en": EPOCA + 40.0,
+                                  "destino": "/m/Rock.mp3"}]
 
 
 def test_cortar_el_pedido_de_otro_o_uno_sin_id_en_una_ajena_no_manda_nada(tmp_path):
@@ -2604,11 +2612,40 @@ def test_pedido_empezo_tardio_no_sale_si_la_diferencia_es_chica(tmp_path):
 def test_pedido_empezo_tardio_en_una_ajena(tmp_path):
     ajena = est("Rock", "spotify")
     radio, rep, *_ = compartida(tmp_path, ajena=ajena)
+    radio.usuario = lambda: "ana"
     local = Pedido(PEDIDO, EPOCA + 5.0)
     rep.al_cambiar_agenda(replace(ajena, pedidos=(local,)), local)
     radio.actualizar_ajena("juan", replace(ajena, pedidos=(Pedido(PEDIDO, EPOCA - 1.0, "mio", "ana"),)))
     assert radio.operaciones == [{"op": "pedido_empezo", "usuario": "juan", "emisora": "Rock", "id": "mio",
                                   "inicio": EPOCA + 5.0}]
+
+
+def test_pedido_empezo_no_sale_si_el_inicio_real_difiere_en_menos_de_2_s_del_agendado(tmp_path):
+    radio, rep, *_ = compartida(tmp_path)
+    radio.actualizar_propia("Rock", _agenda_del_sitio([("mio", EPOCA + 9.0, "ana")]))
+    rep.al_cambiar_agenda(replace(_estacion(radio, "Rock"), pedidos=(Pedido(PEDIDO, EPOCA + 10.5, "mio", "ana"),)),
+                          Pedido(PEDIDO, EPOCA + 10.5, "mio", "ana"))
+    assert radio.operaciones == []
+    radio.actualizar_propia("Rock", _agenda_del_sitio([("mio", EPOCA + 9.0, "ana")]))
+    rep.al_cambiar_agenda(replace(_estacion(radio, "Rock"), pedidos=(Pedido(PEDIDO, EPOCA + 11.0, "mio", "ana"),)),
+                          Pedido(PEDIDO, EPOCA + 11.0, "mio", "ana"))
+    assert [o["op"] for o in radio.operaciones] == ["pedido_empezo"]
+
+
+def test_en_una_ajena_pedido_empezo_solo_del_pedido_propio(tmp_path):
+    ajena = est("Rock", "spotify")
+    radio, rep, *_ = compartida(tmp_path, ajena=ajena)
+    radio.usuario = lambda: "ana"
+    ajeno = Pedido(PEDIDO, EPOCA + 9.0, "de-pepe", "pepe")
+    rep.al_cambiar_agenda(replace(ajena, pedidos=(ajeno,)), ajeno)
+    assert radio.operaciones == []
+    # y lo tardío: dos oyentes encolaron el mismo tema, cada uno corrige solo el suyo
+    radio2, rep2, *_ = compartida(tmp_path, ajena=ajena)
+    radio2.usuario = lambda: "ana"
+    mio = Pedido(PEDIDO, EPOCA + 5.0)
+    rep2.al_cambiar_agenda(replace(ajena, pedidos=(mio,)), mio)
+    radio2.actualizar_ajena("juan", replace(ajena, pedidos=(Pedido(PEDIDO, EPOCA - 5.0, "de-pepe", "pepe"),)))
+    assert radio2.operaciones == []
 
 
 # emisoras de carpetas publicadas
@@ -2746,10 +2783,55 @@ def test_el_dueno_desconectado_usa_el_planificador_y_vuelve_al_compartido(tmp_pa
     radio.sitio_conectado = lambda: True
     radio.reelegir_dj()
     assert comp.tipos().count("al_sintonizar") == 1 and plan.apagados == [True]
+    radio._despues = lambda segundos, funcion: None
     radio.sitio_conectado = lambda: False
+    radio.reelegir_dj()
+    assert comp.tipos()[-1] != "al_apagar"                                      # 20 s de gracia: todavía habla el compartido
+    radio._reloj = lambda: EPOCA + 40
     radio.reelegir_dj()
     assert plan.sintonizados == ["Rock", "Rock"] and comp.tipos()[-1] == "al_apagar"
     del estado
+
+
+def test_al_cortarse_el_control_espera_20_segundos_antes_de_pasar_al_planificador(tmp_path):
+    radio, rep, loc, plan, comp = con_compartido(tmp_path)
+    reloj = {"t": EPOCA + 10}
+    radio._reloj = lambda: reloj["t"]
+    pendientes = []
+    radio._despues = lambda segundos, funcion: pendientes.append((segundos, funcion))
+    radio.sitio_conectado = lambda: False
+    radio.reelegir_dj()                                                      # se corta el control
+    assert plan.sintonizados == [] and "al_apagar" not in comp.tipos()
+    assert [s for s, _ in pendientes] == [20.0]                              # se vuelve a evaluar al vencer la gracia
+    reloj["t"] += 19.0
+    radio.reelegir_dj()
+    assert plan.sintonizados == [] and "al_apagar" not in comp.tipos()
+    reloj["t"] += 1.5
+    pendientes[0][1]()                                                       # vence la gracia
+    assert plan.sintonizados == ["Rock"] and comp.tipos()[-1] == "al_apagar"
+
+
+def test_si_el_control_vuelve_antes_de_los_20_segundos_no_cambia_nada(tmp_path):
+    radio, rep, loc, plan, comp = con_compartido(tmp_path)
+    reloj = {"t": EPOCA + 10}
+    radio._reloj = lambda: reloj["t"]
+    pendientes = []
+    radio._despues = lambda segundos, funcion: pendientes.append((segundos, funcion))
+    antes = list(comp.llamadas)
+    radio.sitio_conectado = lambda: False
+    radio.reelegir_dj()
+    reloj["t"] += 10.0
+    radio.sitio_conectado = lambda: True
+    radio.reelegir_dj()
+    reloj["t"] += 30.0
+    pendientes[0][1]()                                                       # el temporizador viejo ya no encuentra nada que cambiar
+    assert plan.sintonizados == [] and "al_apagar" not in comp.tipos()
+    assert comp.llamadas[:len(antes)] == antes
+    radio.sitio_conectado = lambda: False                                    # y un corte nuevo vuelve a tener sus 20 s
+    radio.reelegir_dj()
+    reloj["t"] += 5.0
+    radio.reelegir_dj()
+    assert plan.sintonizados == []
 
 
 def test_reelegir_no_resintoniza_al_locutor(tmp_path):
@@ -2819,6 +2901,46 @@ def test_un_pedido_local_sin_id_marca_la_agenda_como_distinta_y_al_terminar_vuel
     assert comp.distinta is True
     tiempo[0] = EPOCA + 20.0 + PEDIDO.duracion + 100
     radio.actualizar_ajena("juan", est("Rock", "spotify"))
+    assert comp.distinta is False
+
+
+def test_la_copia_de_una_ajena_corrida_por_un_pedido_local_que_ya_termino_sigue_siendo_distinta(tmp_path):
+    """Se pliega el pedido local en el corrimiento de la copia: ya no hay pedidos sin id en ella, pero tampoco coincide con la
+    agenda del sitio. Deja de ser distinta cuando llega una `agenda_ajena` que reemplaza la copia."""
+    tiempo = [EPOCA + 10.0]
+    radio, rep, loc, plan, comp = con_compartido(tmp_path, ajena=est("Rock", "spotify"))
+    radio._reloj = lambda: tiempo[0]
+    base = radio.ajena_sonando()[1]
+    rep.al_cambiar_agenda(replace(base, corrimiento=base.corrimiento + PEDIDO.duracion, pedidos=()), None)
+    assert comp.distinta is True
+    radio.actualizar_ajena("juan", est("Rock", "spotify"))
+    assert comp.distinta is False
+    assert radio.ajena_sonando()[1].corrimiento == 0.0                     # la copia es la del sitio otra vez
+
+
+def test_la_copia_que_coincide_con_la_del_sitio_no_es_distinta(tmp_path):
+    tiempo = [EPOCA + 10.0]
+    sitio = replace(est("Rock", "spotify"), corrimiento=20.0, pedidos=(Pedido(PEDIDO, EPOCA + 500.0, "p1", "beto"),))
+    radio, rep, loc, plan, comp = con_compartido(tmp_path, ajena=sitio)
+    radio._reloj = lambda: tiempo[0]
+    base = radio.ajena_sonando()[1]
+    # el corrimiento se aparta menos de 1 s y el pedido empezó unos segundos antes de lo estimado: la misma agenda
+    rep.al_cambiar_agenda(replace(base, corrimiento=20.9, pedidos=(Pedido(PEDIDO, EPOCA + 497.0, "p1", "beto"),)), None)
+    assert comp.distinta is False
+    rep.al_cambiar_agenda(replace(base, corrimiento=21.5), None)                      # más de 1 s
+    assert comp.distinta is True
+    rep.al_cambiar_agenda(replace(base, corrimiento=20.0, pedidos=()), None)          # le falta el pedido del sitio
+    assert comp.distinta is True
+
+
+def test_un_pedido_del_sitio_ya_vencido_se_pliega_igual_en_las_dos_agendas(tmp_path):
+    tiempo = [EPOCA + 10.0]
+    sitio = replace(est("Rock", "spotify"), pedidos=(Pedido(PEDIDO, EPOCA + 20.0, "p1", "beto"),))
+    radio, rep, loc, plan, comp = con_compartido(tmp_path, ajena=sitio)
+    radio._reloj = lambda: tiempo[0]
+    base = radio.ajena_sonando()[1]
+    tiempo[0] = EPOCA + 20.0 + PEDIDO.duracion + 1
+    rep.al_cambiar_agenda(replace(base, corrimiento=PEDIDO.duracion, pedidos=()), None)   # la copia ya lo plegó (nominal)
     assert comp.distinta is False
 
 

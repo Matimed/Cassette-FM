@@ -244,6 +244,8 @@ def test_punta_a_punta_el_oyente_encola_y_el_dueno_recibe_la_agenda(relay):
     assert esperar(lambda: relay.en_loop(lambda: relay.app[CADENAS].nombres_de(cuenta_ana)) == ["Rock"])
     ws_ana.send(json.dumps(agenda("Rock", "a0", corrimiento=0.0, pedidos=[])))        # la PC dueña la publica al conectar
     assert esperar(lambda: relay.en_loop(lambda: relay.app[CADENAS].agenda_de(cuenta_ana, "Rock")) is not None)
+    migrada = recibir_tipo(ws_ana, "agenda_propia")           # la PC que la mandó recibe lo que el sitio guardó
+    assert migrada["agenda"]["pedidos"] == [] and migrada["agenda"]["version"] != "a0"
     ws_beto = pc_en_linea(relay, tok_beto, sintonia={"usuario": "ana", "emisora": "Rock"})
     try:
         inicio = time.time() + 300

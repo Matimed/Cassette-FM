@@ -760,15 +760,14 @@ def test_pedir_emisora_devuelve_catalogo_y_agenda():
         assert await m.cadenas.agenda(ana.id, agenda("Rock", "a1"))
         ws_ana = await m.pc_en_linea(tok_ana, desfase_reloj=2.5)
         ws = await m.pc_en_linea(tok_beto)
-        assert await esperar(lambda: m.receptores.desfase_de(ana.id) == 2.5)
         respuesta = await pedir(ws, "ana", "Rock")
         assert respuesta == {
             "tipo": "emisora", "id": "p1", "ok": True, "usuario": "ana", "emisora": "Rock",
             "catalogo": {"tipo": "spotify", "dj": {"voz": "es-AR-TomasNeural", "idioma": "es"}, "peticiones": True,
                          "temas": [tema()]},
-            "agenda": {"version": "a1", "corrimiento": 12.5,
+            "agenda": {"version": m.cadenas.agenda_de(ana.id, "Rock")["version"], "corrimiento": 12.5,
                        "pedidos": [{"id": ANY, "inicio": 30, "tema": tema(), "de": None}]},
-            "desfase_dueno": 2.5, "voces": []}
+            "voces": []}
         sin_agenda = await pedir(ws, "ana", "Jazz", "p2")
         assert sin_agenda["id"] == "p2" and sin_agenda["ok"] is True and sin_agenda["agenda"] is None
         assert not ws_ana.closed
@@ -783,12 +782,11 @@ def test_pedir_emisora_con_el_dueno_desconectado():
         assert await m.cadenas.agenda(ana.id, agenda("Rock", "a1"))
         ws_ana = await m.pc_en_linea(tok_ana, desfase_reloj=1.5)
         ws = await m.pc_en_linea(tok_beto)
-        assert await esperar(lambda: m.receptores.desfase_de(ana.id) == 1.5)
         await ws_ana.close()
         assert await esperar(lambda: not receptor_de(m, tok_ana).en_linea)
         respuesta = await pedir(ws, "ana", "Rock")
-        assert respuesta["ok"] is True and respuesta["agenda"]["version"] == "a1"
-        assert respuesta["desfase_dueno"] == 1.5
+        assert respuesta["ok"] is True and respuesta["agenda"]["version"] == m.cadenas.agenda_de(ana.id, "Rock")["version"]
+        assert "desfase_dueno" not in respuesta
     correr(escenario, con_cadenas)
 
 
@@ -865,7 +863,7 @@ def test_agenda_nueva_a_los_sintonizados():
         await ws_ana.send_json(agenda("Rock", "a2"))
         recibido = await recibir(ws_beto, "agenda_ajena")
         assert recibido == {"tipo": "agenda_ajena", "usuario": "ana", "emisora": "Rock",
-                            "agenda": {"version": "a2", "corrimiento": 12.5,
+                            "agenda": {"version": m.cadenas.agenda_de(ana.id, "Rock")["version"], "corrimiento": 12.5,
                                        "pedidos": [{"id": ANY, "inicio": 30, "tema": tema(), "de": None}]}}
         await no_llega(ws_carla, "agenda_ajena")
         await no_llega(ws_ana, "agenda_ajena")
@@ -882,7 +880,7 @@ def test_agenda_que_cambia_entre_el_pedido_y_el_estado_se_manda_al_sintonizar():
         ws_ana = await m.pc_en_linea(tok_ana)
         await ws_ana.send_json(agenda("Rock", "a1"))
         ws_beto = await m.pc_en_linea(tok_beto)
-        assert (await pedir(ws_beto, "ana", "Rock"))["agenda"]["version"] == "a1"
+        assert (await pedir(ws_beto, "ana", "Rock"))["agenda"]["version"] == m.cadenas.agenda_de(ana.id, "Rock")["version"]
         a2 = await saltar_del_dueno(m, ana)                          # beto todavía no figura sintonizado: no se le manda
         await no_llega(ws_beto, "agenda_ajena")
         await ws_beto.send_json(estado_pc(sintonia=sintonia("ana", "Rock")))
@@ -923,7 +921,7 @@ def test_cadena_nueva_cambia_el_catalogo():
         nueva = await recibir(ws_carla, "emisora")
         assert nueva["ok"] is True and nueva["usuario"] == "ana" and nueva["emisora"] == "Jazz"
         assert nueva["catalogo"]["temas"] == [tema(), otro] and nueva["agenda"] is None
-        assert nueva["desfase_dueno"] == 0.5 and "id" not in nueva
+        assert "desfase_dueno" not in nueva and "id" not in nueva
         await no_llega(ws_beto, "emisora", "emisora_quitada")           # el catálogo de Rock no cambió
         await no_llega(ws_ana, "emisora", "emisora_quitada")
     correr(escenario, con_cadenas)
@@ -1132,22 +1130,9 @@ def test_estado_desfase_invalido_se_ignora(malo):
         r = receptor_de(m, token)
         await ws.send_json(estado_pc(seq=2, desfase_reloj=malo, estacion="B"))
         assert await esperar(lambda: (r.estado or {}).get("estacion") == "B")        # el resto del estado sí vale
-        assert r.estado.get("desfase_reloj") is None and m.receptores.desfase_de(ana.id) is None
+        assert r.estado.get("desfase_reloj") is None
         await ws.send_json(estado_pc(seq=3, desfase_reloj=-86399.5))
-        assert await esperar(lambda: m.receptores.desfase_de(ana.id) == -86399.5)
-    correr(escenario, con_cadenas)
-
-
-def test_desfase_del_dueno_prefiere_la_pc_que_publica():
-    async def escenario(m):
-        ana, _, tok1 = await m.cuenta("ana")
-        _, tok2 = await m.otra_pc(ana)
-        assert m.receptores.desfase_de(ana.id) is None
-        ws2 = await m.pc_en_linea(tok2, desfase_reloj=9.0)
-        assert await esperar(lambda: m.receptores.desfase_de(ana.id) == 9.0)
-        ws1 = await m.pc_en_linea(tok1, desfase_reloj=1.0)
-        assert await esperar(lambda: m.receptores.desfase_de(ana.id) == 1.0)       # la que publica va primero
-        assert not ws1.closed and not ws2.closed
+        assert await esperar(lambda: r.estado.get("desfase_reloj") == -86399.5)
     correr(escenario, con_cadenas)
 
 
@@ -1221,7 +1206,7 @@ def test_no_avisa_agenda_a_la_radio_apagada():
         await ws_ana.send_json(agenda("Rock", "a1"))
         ws_beto = await sintonizada(m, tok_beto, "ana", "Rock", encendida=False)
         ws_carla = await sintonizada(m, tok_carla, "ana", "Jazz", encendida=False)
-        assert (await pedir(ws_beto, "ana", "Rock"))["agenda"]["version"] == "a1"
+        assert (await pedir(ws_beto, "ana", "Rock"))["agenda"]["version"] == m.cadenas.agenda_de(ana.id, "Rock")["version"]
         a2 = await saltar_del_dueno(m, ana)
         otro = tema("spotify:track:" + "b" * 22)
         await ws_ana.send_json(cadena("v2", emisora("Rock", temas=[tema(), otro])))
@@ -1261,7 +1246,7 @@ def test_otra_pc_de_la_cuenta_con_su_copia_no_recibe_avisos():
         await ws_ana.send_json(agenda("Rock", "a1"))
         ws_copia = await sintonizada(m, tok_copia, "ana", "Rock")            # la toca de su copia local: sin pedirla
         ws_pidio = await sintonizada(m, tok_pidio, "ana", "Rock")
-        assert (await pedir(ws_pidio, "ana", "Rock"))["agenda"]["version"] == "a1"
+        assert (await pedir(ws_pidio, "ana", "Rock"))["agenda"]["version"] == m.cadenas.agenda_de(ana.id, "Rock")["version"]
         a2 = await saltar_del_dueno(m, ana)
         assert (await recibir(ws_pidio, "agenda_ajena"))["agenda"]["version"] == a2
         otro = tema("spotify:track:" + "b" * 22)
@@ -1356,8 +1341,9 @@ def test_el_dueno_recibe_agenda_propia():
     correr(escenario, con_cadenas)
 
 
-def test_agenda_entera_de_la_pc_no_se_le_devuelve_al_dueno():
-    """La migración (el sitio no tenía agenda): se reparte a los oyentes, no a quien la mandó."""
+def test_agenda_entera_de_la_pc_vuelve_al_dueno_con_los_ids_y_la_version_del_sitio():
+    """La migración (el sitio no tenía agenda): se reparte a los oyentes y la PC que la mandó recibe `agenda_propia` con lo que
+    el sitio guardó (ids nuevos, la versión de ese contenido), no la suya."""
     async def escenario(m):
         ana, _, tok_ana = await m.cuenta("ana")
         _, _, tok_beto = await m.cuenta("beto")
@@ -1365,8 +1351,12 @@ def test_agenda_entera_de_la_pc_no_se_le_devuelve_al_dueno():
         ws_ana = await m.pc_en_linea(tok_ana)
         ws_beto = await sintonizada(m, tok_beto, "ana", "Rock")
         await ws_ana.send_json(agenda("Rock", "a1"))
-        assert (await recibir(ws_beto, "agenda_ajena"))["agenda"]["version"] == "a1"
-        await no_llega(ws_ana, "agenda_propia")
+        assert await esperar(lambda: m.cadenas.agenda_de(ana.id, "Rock") is not None)
+        guardada = m.cadenas.agenda_de(ana.id, "Rock")
+        assert (await recibir(ws_beto, "agenda_ajena"))["agenda"]["version"] == guardada["version"]
+        propia = await recibir(ws_ana, "agenda_propia")
+        assert propia["emisora"] == "Rock" and propia["agenda"] == guardada and guardada["version"] != "a1"
+        assert all(p["id"] for p in propia["agenda"]["pedidos"])
     correr(escenario, con_cadenas)
 
 
@@ -1557,7 +1547,7 @@ def test_operar_antes_de_que_la_pc_duena_publique_la_agenda_da_sin_agenda():
             assert hecha == {"tipo": "operacion_hecha", "id": ident, "ok": False, "error": "sin_agenda"}
         assert m.cadenas.agenda_de(ana.id, "Rock") is None
         await ws_ana.send_json(agenda("Rock", "a1", pedidos=[]))               # la PC dueña la publica al conectar
-        assert (await recibir(ws_beto, "agenda_ajena"))["agenda"]["version"] == "a1"
+        assert (await recibir(ws_beto, "agenda_ajena"))["agenda"]["version"] == m.cadenas.agenda_de(ana.id, "Rock")["version"]
         assert (await operar(ws_beto, "o3", "pedido_encolado", **encolado()))["ok"] is True
     correr(escenario, con_cadenas)
 

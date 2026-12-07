@@ -29,7 +29,9 @@ MAX_ATRASO = 30.0                    # s: cuánto en el pasado
 MAX_CORRECCION = 120.0               # s: cuánto puede corregir `pedido_empezo` el inicio de un pedido
 MAX_INMINENTE = 30.0                 # s: desde cuánto antes de su hora se puede decir que un pedido empezó
 MAX_SALTO = 30.0                     # s: cuánto se puede apartar el `en` de un `saltar` del reloj del sitio
+MAX_SALTOS_EXTRA = 3                 # cuántos temas más se saltean buscando el `destino` de un `saltar`
 _MAX_ID = 40
+_MAX_DESTINO = 100               # la URI de un tema de Spotify o el id de una pieza MP3
 
 
 @dataclass(frozen=True)
@@ -232,7 +234,7 @@ def aplicar(agenda: dict, op: dict, de: str, ahora: float, catalogo: dict, es_du
         return _op_encolar(estacion, op, de, ahora, es_dueno)
     if tipo == "pedido_sacado":
         return _op_sacar(estacion, op, de, ahora, es_dueno)
-    return _op_empezo(estacion, op, ahora)
+    return _op_empezo(estacion, op, de, ahora, es_dueno)
 
 
 def _op_encolar(estacion: _Estacion, op: dict, de: str, ahora: float, es_dueno: bool) -> dict | str:
@@ -258,10 +260,12 @@ def _op_sacar(estacion: _Estacion, op: dict, de: str, ahora: float, es_dueno: bo
     return _agenda(replace(estacion, pedidos=tuple(p for p in estacion.pedidos if p.id != pedido.id)))
 
 
-def _op_empezo(estacion: _Estacion, op: dict, ahora: float) -> dict | str:
+def _op_empezo(estacion: _Estacion, op: dict, de: str, ahora: float, es_dueno: bool) -> dict | str:
     pedido = next((p for p in estacion.pedidos if p.id == op.get("id")), None)
     if pedido is None:
         return "no_existe"
+    if not es_dueno and pedido.de != de:         # el inicio de un pedido lo corrige quien lo pidió (o el dueño), no otro oyente
+        return "invalida"
     inicio = op.get("inicio")
     # un pedido "empieza" ahora: ni corre lejos de lo agendado ni lejos del reloj del sitio (así nadie lo va empujando),
     # y solo si ya es inminente o ya empezó (un pedido lejano no se puede mover al pasado)
@@ -279,14 +283,28 @@ def _op_saltar(estacion: _Estacion, op: dict, de: str, ahora: float, es_dueno: b
     # un oyente que no es el dueño solo corta lo suyo: el pedido propio que suena en `en` (como cortarlo desde la app)
     if not es_dueno and not any(p.de == de and p.inicio <= en < p.inicio + p.pista.duracion for p in estacion.pedidos):
         return "invalida"
-    return _agenda(_saltar(estacion, en))          # el instante que vio quien salta, no el de llegada
+    # el instante que vio quien salta, no el de llegada
+    salto = _saltar(estacion, en)
+    destino = op.get("destino")
+    if destino is None:
+        return _agenda(salto)
+    # quien salta dice qué tema espera que siga (Soloist puede haber salteado uno que no carga, o el sitio la agenda de otro
+    # modo): si no es el que suena después del salto, se saltean hasta `MAX_SALTOS_EXTRA` temas más buscándolo, y si no
+    # está se queda con el primer salto
+    actual = salto
+    for _ in range(MAX_SALTOS_EXTRA + 1):
+        if next(_secuencia(actual, en))[0].clave == destino:
+            return _agenda(actual)
+        actual = _saltar(actual, en)
+    return _agenda(salto)
 
 
 # --- lo que llega de la PC ---
 
 def validar_operacion(mensaje: object) -> dict | None:
     """`{"op", "usuario", "emisora", ...}` con solo los campos de esa operación (`tema` e `inicio`; `id`; `id` e
-    `inicio`; `en`), o None si algo no cumple (tipos, largos, números finitos). El `de` no se lee: lo pone el sitio."""
+    `inicio`; `en` y, si lo hay, `destino`), o None si algo no cumple (tipos, largos, números finitos). El `de` no se lee: lo
+    pone el sitio."""
     if not isinstance(mensaje, dict) or mensaje.get("op") not in OPERACIONES:
         return None
     tipo, usuario, emisora = mensaje["op"], mensaje.get("usuario"), mensaje.get("emisora")
@@ -299,7 +317,11 @@ def validar_operacion(mensaje: object) -> dict | None:
             return None
         return {**base, "tema": tema, "inicio": mensaje["inicio"]}
     if tipo == "saltar":
-        return {**base, "en": mensaje["en"]} if _numero(mensaje.get("en")) else None
+        if not _numero(mensaje.get("en")):
+            return None
+        destino = mensaje.get("destino")           # opcional: sin él (o si no es un texto razonable) se salta sin buscar
+        return {**base, "en": mensaje["en"],
+                **({"destino": destino} if isinstance(destino, str) and 0 < len(destino) <= _MAX_DESTINO else {})}
     if not _texto(mensaje.get("id"), _MAX_ID, vacio=False):
         return None
     if tipo == "pedido_sacado":

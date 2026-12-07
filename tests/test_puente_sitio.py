@@ -1016,9 +1016,9 @@ def test_pedir_emisora_ida_y_vuelta(relay, armar):
     assert pedido["usuario"] == "juan" and pedido["emisora"] == "Rock" and isinstance(pedido["id"], str)
     relay.mandar(c, {"tipo": "emisora", "id": "otro-id", "ok": True})          # un id que nadie espera se ignora
     relay.mandar(c, {"tipo": "emisora", "id": pedido["id"], "ok": True, "usuario": "juan", "emisora": "Rock",
-                     "catalogo": {"dj": {}, "temas": []}, "agenda": None, "desfase_dueno": 1.5})
+                     "catalogo": {"dj": {}, "temas": []}, "agenda": None})
     hilo.join(3)
-    assert resultado["r"]["ok"] is True and resultado["r"]["desfase_dueno"] == 1.5
+    assert resultado["r"]["ok"] is True and resultado["r"]["emisora"] == "Rock"
     assert resultado["r"]["id"] == pedido["id"]
 
 
@@ -1352,7 +1352,7 @@ def test_empuje_mas_viejo_que_la_respuesta_no_se_aplica(relay, armar):
     relay.mandar(c, vieja)
     relay.mandar(c, otra)
     relay.mandar(c, {"tipo": "emisora", "id": pedido["id"], "ok": True, "usuario": "juan", "emisora": "Rock",
-                     "catalogo": {}, "agenda": {"version": "v2"}, "desfase_dueno": None})
+                     "catalogo": {}, "agenda": {"version": "v2"}})
     relay.mandar(c, nueva)
     assert esperar(lambda: p._ultima_respuesta is not None)
     abierta.set()
@@ -1421,7 +1421,7 @@ def test_al_reconectar_con_una_ajena_sonando_se_vuelve_a_pedir_y_se_aplica_la_ag
         assert (pedido["usuario"], pedido["emisora"]) == ("juan", "Rock")
         relay.mandar(c, {"tipo": "emisora", "id": pedido["id"], "ok": True, "usuario": "juan", "emisora": "Rock",
                          "catalogo": {"dj": {}, "temas": [_tema()]},
-                         "agenda": {"version": "v9", "corrimiento": 42.0, "pedidos": []}, "desfase_dueno": 1.0})
+                         "agenda": {"version": "v9", "corrimiento": 42.0, "pedidos": []}})
         assert esperar(lambda: radio.llamadas)
         (nombre, usuario, estacion, ajuste), = radio.llamadas
         assert (nombre, usuario, estacion.corrimiento) == ("actualizar_ajena", "juan", 42.0)
@@ -2199,7 +2199,9 @@ def test_las_agendas_propias_de_emisoras_mp3_tambien_se_toman(relay, armar):
     assert esperar(lambda: radio.tomadas) and radio.tomadas[0][0] == "Rock" and radio.tomadas[0][1]["corrimiento"] == 12.0
 
 
-def test_no_vuelve_a_aplicar_la_version_que_ya_tiene(relay, armar):
+def test_cada_bienvenida_vuelve_a_tomar_la_agenda_aunque_la_version_sea_la_misma(relay, armar):
+    """Mientras el control estuvo caído la agenda local pudo cambiar (un salto solo local): el sitio manda, así que la PC toma
+    la de la bienvenida aunque no haya cambiado de versión (`actualizar_propia` no hace nada si coincide con lo que tiene)."""
     relay.bienvenida.update(publica=True, agendas={"Rock": "v7"}, agendas_propias={"Rock": _agenda_propia()})
     radio = RadioCompartida()
     armar(radio, publica=True)
@@ -2208,11 +2210,10 @@ def test_no_vuelve_a_aplicar_la_version_que_ya_tiene(relay, armar):
     c.ws.close()                                              # reconecta y el sitio sigue en v7
     assert esperar(lambda: len([x for x in relay.conexiones if x.ruta == "/casa/control"]) >= 2)
     relay.recibir_tipo(relay.control(), "estado")
-    time.sleep(0.3)
-    assert len(radio.tomadas) == 1
-    relay.bienvenida["agendas_propias"] = {"Rock": _agenda_propia("v8", 4.0)}      # y una versión nueva sí
+    assert esperar(lambda: len(radio.tomadas) == 2) and radio.tomadas[-1][1]["version"] == "v7"
+    relay.bienvenida["agendas_propias"] = {"Rock": _agenda_propia("v8", 4.0)}      # y una versión nueva también
     relay.control().ws.close()
-    assert esperar(lambda: len(radio.tomadas) == 2) and radio.tomadas[-1][1]["version"] == "v8"
+    assert esperar(lambda: len(radio.tomadas) == 3) and radio.tomadas[-1][1]["version"] == "v8"
 
 
 def test_agenda_propia_de_la_version_ya_aplicada_no_llega_de_nuevo_y_una_nueva_si(relay, armar):
@@ -2314,6 +2315,26 @@ def test_la_cadena_del_puente_lleva_el_dj_y_la_ubicacion_y_se_rearma_si_cambian(
     dj["personalidad"] = "serio"
     assert p._cadena([rock])["emisoras"][0]["dj"]["personalidad"] == "serio"
     assert p._cadena([rock]) is p._cadena([rock])
+
+
+def test_el_dj_de_la_propia_es_el_de_la_ultima_cadena_que_el_sitio_acepto(relay, armar):
+    """El dueño arma su plan con el `dj` que tiene el sitio (el de los oyentes), no con su config local: si cambió y todavía no
+    se republicó, su plan sigue igual al de los demás."""
+    from cassette_fm.biblioteca import Pista
+    relay.bienvenida["publica"] = True
+    dj = {"personalidad": "cálido"}
+    radio = RadioFalsa()
+    tema = Pista(ruta=None, duracion=100.0, titulo="T", fuente="spotify", uri="spotify:track:" + "a" * 22)
+    radio.estaciones = lambda: [Estacion("Rock", (tema,), fuente="spotify")]
+    p = armar(radio, publica=True, dj_de=lambda n: ConfigDJ(**dj))
+    assert p.dj_enviado("Rock") is None                      # todavía no se publicó nada
+    relay.recibir_tipo(relay.control(), "cadena")
+    assert esperar(lambda: p.dj_enviado("Rock") is not None)
+    enviado = p.dj_enviado("Rock")
+    assert enviado["personalidad"] == "cálido"
+    dj["personalidad"] = "serio"                             # cambia la config local sin republicar
+    assert p.dj_enviado("Rock") == enviado
+    assert p.dj_enviado("Otra") is None
 
 
 # --- voces compartidas (reservar_corte, subir_voz, voz_lista, soltar_corte y el empuje voz) ---

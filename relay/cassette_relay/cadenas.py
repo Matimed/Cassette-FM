@@ -365,15 +365,18 @@ class Cadenas:
         """Guarda la agenda entera de una emisora de la cadena, **solo si el sitio todavía no tiene una**: es la migración
         de una PC con agendas locales y la de una emisora nueva. Desde ahí el sitio es el árbitro y la agenda cambia con
         `operar`: una agenda entera de más se ignora con un aviso al log. Los pedidos que trae pierden el `de` (la PC no
-        dice quién pidió: queda None) y reciben ids nuevos, no los suyos. False si no vale, si la emisora no está o si
-        no se guardó por eso."""
-        from .agenda_compartida import _id_nuevo          # ese módulo importa este: se trae al usarlo
+        dice quién pidió: queda None) y reciben ids nuevos, no los suyos, y la versión se recalcula con lo que se guarda (no se
+        toma la de la PC: su contenido ya es otro). False si no vale, si la emisora no está o si no se guardó por eso."""
+        # esos módulos importan este: se traen al usarlos
+        from .agenda_compartida import _id_nuevo
+        from .presencia import version
         limpia = validar_agenda(mensaje)
         if limpia is None:
             return False
         nombre = limpia["emisora"]
         pedidos = [{"id": _id_nuevo(), "inicio": p["inicio"], "tema": p["tema"], "de": None} for p in limpia["pedidos"]]
         agenda = {"corrimiento": limpia["corrimiento"], "pedidos": pedidos}
+        agenda_version = version(agenda)
         async with self._lock(cuenta_id):
             if not self._existe(cuenta_id) or nombre not in self._emisoras.get(cuenta_id, {}):
                 return False
@@ -384,9 +387,9 @@ class Cadenas:
                              "con operaciones)", cuenta_id, nombre)
                 return False
             if not await self._escribir(
-                    cuenta_id, self._almacen.guardar_agenda(cuenta_id, nombre, agenda, limpia["version"])):
+                    cuenta_id, self._almacen.guardar_agenda(cuenta_id, nombre, agenda, agenda_version)):
                 return False
-            self._reemplazar(cuenta_id, nombre, agenda=agenda, agenda_version=limpia["version"])
+            self._reemplazar(cuenta_id, nombre, agenda=agenda, agenda_version=agenda_version)
             self._avisar(cuenta_id, "agenda", nombre)
         return True
 

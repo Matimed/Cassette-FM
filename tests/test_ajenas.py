@@ -18,9 +18,9 @@ CATALOGO = {"dj": {"voz": "x", "idioma": "es"}, "temas": [tema(URI_1), tema(URI_
 AGENDA = {"version": "v1", "corrimiento": 12.5, "pedidos": [{"inicio": 1000.0, "tema": tema(URI_3, 50.0, "C - Tres")}]}
 
 
-def respuesta(nombre="Rock", catalogo=CATALOGO, agenda=AGENDA, desfase_dueno=None, **extra):
+def respuesta(nombre="Rock", catalogo=CATALOGO, agenda=AGENDA, **extra):
     return {"tipo": "emisora", "id": "x", "ok": True, "usuario": "juan", "emisora": nombre, "catalogo": catalogo,
-            "agenda": agenda, "desfase_dueno": desfase_dueno, **extra}
+            "agenda": agenda, **extra}
 
 
 class RadioFalsa:
@@ -120,7 +120,7 @@ def test_estacion_de_sin_temas(catalogo):
 # --- sintonizar ---
 
 def test_sintonizar_ajena_con_ajuste_de_reloj():
-    ajenas, radio, sitio = armar(sitio=Sitio(respuesta(desfase_dueno=-1.0)), desfase=2.0)
+    ajenas, radio, sitio = armar(sitio=Sitio(respuesta()), desfase=2.0)
     ajenas.sintonizar("juan", "Rock", oir_aca=False)
     assert sitio.pedidos == [("juan", "Rock")]
     (_, usuario, estacion, ajuste, oir_aca), = radio.llamadas
@@ -129,7 +129,7 @@ def test_sintonizar_ajena_con_ajuste_de_reloj():
 
 
 def test_sintonizar_ajena_sin_desfases_conocidos():
-    ajenas, radio, _ = armar(sitio=Sitio(respuesta(desfase_dueno=None)))
+    ajenas, radio, _ = armar(sitio=Sitio(respuesta()))
     ajenas._desfase = lambda: None
     ajenas.sintonizar("juan", "Rock")
     assert radio.llamadas[0][3] == 0.0
@@ -202,7 +202,7 @@ def test_emisora_sin_id_actualiza_catalogo_y_agenda():
     catalogo = {"dj": {}, "temas": [tema(URI_3, 70.0)]}
     ajenas.al_mensaje({**respuesta(catalogo=catalogo), "id": None})
     ajenas.al_mensaje({"tipo": "emisora", "ok": True, "usuario": "juan", "emisora": "Rock", "catalogo": catalogo,
-                       "agenda": AGENDA, "desfase_dueno": 0.0})
+                       "agenda": AGENDA})
     assert [c[2].pistas[0].uri for c in radio.llamadas] == [URI_3, URI_3]
     # lo siguiente de la agenda usa el catálogo nuevo
     ajenas.al_mensaje({"tipo": "agenda_ajena", "usuario": "juan", "emisora": "Rock", "agenda": AGENDA})
@@ -539,7 +539,7 @@ def test_rotar_sin_premium_y_sin_ninguna_disponible_da_solo_premium():
 def test_resincronizar_aplica_la_agenda_y_el_ajuste_nuevos():
     nueva = {"version": "v9", "corrimiento": 99.0, "pedidos": []}
     ajenas, radio = sintonizada(desfase=2.0)
-    ajenas._pedir.respuestas.append(respuesta(agenda=nueva, desfase_dueno=0.5))
+    ajenas._pedir.respuestas.append(respuesta(agenda=nueva))
     ajenas.resincronizar()
     (_, usuario, estacion, ajuste), = radio.llamadas
     assert usuario == "juan" and estacion.corrimiento == 99.0 and ajuste == 2.0
@@ -611,7 +611,7 @@ def test_estacion_de_mp3_sin_carpeta_no_se_puede():
 
 
 def test_sintonizar_mp3_sin_spotify_anda(tmp_path):
-    sitio = Sitio(respuesta(catalogo=CATALOGO_MP3, agenda={"corrimiento": 0.0}, desfase_dueno=2.0))
+    sitio = Sitio(respuesta(catalogo=CATALOGO_MP3, agenda={"corrimiento": 0.0}))
     ajenas = Ajenas(RadioFalsa(), sitio, lambda: "ana", lambda: 5.0, carpeta_piezas=tmp_path)
     ajenas.sintonizar("juan", "Rock")
     llamada = ajenas._radio.llamadas[0]
@@ -656,7 +656,7 @@ class BajadaFalsa:
 
 def test_la_bajada_sigue_la_ajena_mp3_y_la_deja_al_cambiar_de_emisora(tmp_path):
     radio, bajada = RadioConCambios(), BajadaFalsa()
-    sitio = Sitio(respuesta(catalogo=CATALOGO_MP3, agenda=None, desfase_dueno=None))
+    sitio = Sitio(respuesta(catalogo=CATALOGO_MP3, agenda=None))
     ajenas = Ajenas(radio, sitio, lambda: "ana", lambda: 4.0, carpeta_piezas=tmp_path, bajada=bajada)
     ajenas.sintonizar("juan", "Rock")
     assert bajada.llamadas[-1] == ("seguir", "juan", "Rock", 4.0)

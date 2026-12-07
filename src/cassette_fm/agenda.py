@@ -14,6 +14,9 @@ HOLGURA_PEDIDO_SEGUNDOS: float = 15.0
 # cuánto puede apartarse el inicio de un pedido que dice el sitio del que vio empezar esta PC (lo mismo que acepta el sitio
 # en `pedido_empezo`)
 CORRECCION_PEDIDO_SEGUNDOS: float = 120.0
+# desde cuánto de diferencia entre el inicio real de un pedido y el agendado vale la pena avisarle al sitio (`pedido_empezo`):
+# menos que esto es ruido de Spotify y no cambia nada que alguien note
+CORRECCION_MINIMA_SEGUNDOS: float = 2.0
 
 
 def _mezcla(base: list[Pista], nombre: str, k: int) -> list[Pista]:
@@ -140,12 +143,12 @@ def conservar_inicios(nueva: Estacion, local: Estacion, ahora: float) -> Estacio
 
 def inicios_por_corregir(nueva: Estacion, local: Estacion, ahora: float) -> list[Pedido]:
     """Los pedidos que `conservar_inicios` va a reconocer por su tema (el de `local` empezó sin `id`: el sitio todavía no lo
-    tenía) y cuyo inicio real se aparta más de 1 s del que estimó el sitio: el sitio tiene que enterarse (`pedido_empezo`).
+    tenía) y cuyo inicio real se aparta `CORRECCION_MINIMA_SEGUNDOS` o más del que estimó el sitio: el sitio tiene que enterarse (`pedido_empezo`).
     Vuelven con el `id` del sitio y el inicio real."""
     if not nueva.pedidos or not local.pedidos:
         return []
     return [replace(p, inicio=q.inicio, de=p.de or q.de) for p, q in _emparejar(nueva, local, ahora)
-            if q is not None and q.id is None and p.id is not None and abs(q.inicio - p.inicio) > 1.0]
+            if q is not None and q.id is None and p.id is not None and abs(q.inicio - p.inicio) >= CORRECCION_MINIMA_SEGUNDOS]
 
 
 def plegar(estacion: Estacion, hasta: float) -> Estacion:

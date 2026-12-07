@@ -172,6 +172,10 @@ class _Audio:
         self.hilo: threading.Thread | None = None
 
 
+
+def _djs(cadena: dict) -> dict[str, dict]:
+    return {e["nombre"]: e["dj"] for e in cadena["emisoras"] if isinstance(e.get("dj"), dict)}
+
 class PuenteSitio:
     """`sitio`: `https://host[:puerto]` (el de la cuenta). `publica`: lo que dice la cuenta hasta la `bienvenida`, que
     manda (el sitio pudo pasarle la publicación a esta PC o a otra). `dj_de`: los ajustes del DJ de cada emisora."""
@@ -233,6 +237,9 @@ class PuenteSitio:
         self._sitio_agendas: dict[str, str] = {}
         self._cadena_cache: tuple | None = None  # (lo que la define, la cadena): no rearmarla si no cambió
         self._cadena_pesada: str | None = None   # la versión que no se pudo mandar por pesada (no se reintenta)
+        # el `dj` de cada emisora de la última cadena que el sitio tiene de esta PC: con él (y no con la config local, que puede
+        # haber cambiado sin republicarse) arma su plan el dueño, igual que los oyentes
+        self._dj_enviado: dict[str, dict] = {}
         self._publicados: frozenset[str] = frozenset()   # las emisoras de la última cadena que el sitio tiene de esta PC
         # emisoras ajenas: lo conecta el servicio
         self.al_mensaje: Callable[[dict], None] | None = None   # recibe lo que el sitio empuja (`_EMPUJES` y `emisora`)
@@ -573,6 +580,10 @@ class PuenteSitio:
         usuario, publica = bienvenida.get("usuario"), bienvenida.get("publica")
         self.hay_piezas = bienvenida.get("piezas") is True
         with self._lock:
+            # lo que se aplicó antes de este corte ya no vale como «lo que se tiene»: mientras el control estuvo caído la agenda
+            # local pudo cambiar (un salto solo local, una operación que se descartó) y el sitio es el árbitro; la PC vuelve a
+            # tomar la que trae la bienvenida aunque su versión no haya cambiado (`actualizar_propia` no hace nada si coincide)
+            self._agenda_vista.clear()
             if isinstance(usuario, str):
                 self._usuario = usuario
             cambio_publica = isinstance(publica, bool) and publica != self._publica
@@ -598,6 +609,7 @@ class PuenteSitio:
         cadena = self._cadena(estaciones)
         nueva = False
         if cadena["version"] == self._sitio_cadena:
+            self._dj_enviado = _djs(cadena)
             self._fijar_publicados(frozenset(e["nombre"] for e in cadena["emisoras"]))   # el sitio ya la tiene
         else:
             if self._ultima_cadena is not None and self._reloj() - self._ultima_cadena < self._entre_cadenas:
@@ -616,6 +628,7 @@ class PuenteSitio:
             self._ultima_cadena = self._reloj()
             self._sitio_cadena = cadena["version"]
             nombres = {e["nombre"] for e in cadena["emisoras"]}
+            self._dj_enviado = _djs(cadena)
             self._fijar_publicados(frozenset(nombres))
             self._sitio_agendas = {n: v for n, v in self._sitio_agendas.items() if n in nombres}
             nueva = True
@@ -743,6 +756,11 @@ class PuenteSitio:
         """Esta PC publica y `nombre` está en la última cadena que se publicó (sus salteos son locales, no de la
         agenda compartida). Sin tomar locks: la radio la llama con el suyo tomado."""
         return self._publica and nombre in self._publicados
+
+    def dj_enviado(self, nombre: str) -> dict | None:
+        """El `dj` que el sitio tiene de la emisora propia `nombre` (el de la última cadena que aceptó); None si no la tiene.
+        Sin tomar locks."""
+        return self._dj_enviado.get(nombre)
 
     def pedir_emisora(self, usuario: str, nombre: str, timeout: float = 10.0) -> dict:
         """Le pide al sitio el catálogo y la agenda de una emisora de la cadena de `usuario` y espera su `emisora`.

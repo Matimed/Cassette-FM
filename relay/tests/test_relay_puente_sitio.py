@@ -348,3 +348,20 @@ def test_token_rechazado_avisa(relay, puente, caplog):
     assert esperar(lambda: p.info()["error"] is not None)
     assert p.info()["error"] == "el sitio no reconoce esta PC: registrala con `cassette registrar`"
     assert not p.info()["conectado"] and "no reconoce esta PC" in caplog.text
+
+
+def test_reconexion_sin_cambios_vuelve_a_tomar_la_agenda_del_sitio(relay, puente):
+    """El dueño pierde el control; mientras tanto puede haber saltado solo localmente (la operación se descarta). Al volver, la
+    bienvenida trae la misma versión de la agenda: la PC la toma igual (no es «lo que ya tiene»), y el desfase del reloj es el
+    nuevo."""
+    token = registrar(relay, "ana")
+    cuenta_id = _cuenta_id(relay, token)
+    radio = RadioQueTomaAgendas()
+    p = puente(token, radio)
+    assert _publicadas(relay, cuenta_id, 2)
+    radio.tomadas.clear()
+    r = _receptor(relay, token)
+    relay.en_loop(lambda: r.cortar_control())
+    assert esperar(lambda: not p.conectado())
+    assert esperar(lambda: p.conectado())
+    assert esperar(lambda: "Rock" in radio.tomadas), "la bienvenida trae la agenda del sitio pero la PC no la vuelve a aplicar"

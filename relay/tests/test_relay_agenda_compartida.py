@@ -175,10 +175,20 @@ def test_empezo_tiene_que_ser_cerca_del_reloj_del_sitio():
 def test_empezo_de_un_pedido_lejano_es_invalido():
     """Un pedido que no es inminente ni empezó no se puede mover (ni al pasado): a lo sumo 30 s antes de su hora."""
     lejano = con_pedido(inicio=AHORA + 100)
-    assert aplicar(lejano, op("pedido_empezo", id="p1", inicio=AHORA), "carla", AHORA, catalogo(), False) == "invalida"
+    assert aplicar(lejano, op("pedido_empezo", id="p1", inicio=AHORA), "beto", AHORA, catalogo(), False) == "invalida"
     inminente = con_pedido(inicio=AHORA + 30)
-    assert isinstance(aplicar(inminente, op("pedido_empezo", id="p1", inicio=AHORA), "carla", AHORA, catalogo(), False),
+    assert isinstance(aplicar(inminente, op("pedido_empezo", id="p1", inicio=AHORA), "beto", AHORA, catalogo(), False),
                       dict)
+
+
+def test_empezo_solo_vale_de_quien_pidio_o_del_dueno():
+    agenda = con_pedido(de="beto", inicio=AHORA + 5)
+    de_otro = aplicar(agenda, op("pedido_empezo", id="p1", inicio=AHORA + 9.5), "carla", AHORA, catalogo(), False)
+    assert de_otro == "invalida"
+    de_quien_pidio = aplicar(agenda, op("pedido_empezo", id="p1", inicio=AHORA + 9.5), "beto", AHORA, catalogo(), False)
+    assert isinstance(de_quien_pidio, dict) and de_quien_pidio["pedidos"][0]["inicio"] == AHORA + 9.5
+    del_dueno = aplicar(agenda, op("pedido_empezo", id="p1", inicio=AHORA + 9.5), "ana", AHORA, catalogo(), True)
+    assert isinstance(del_dueno, dict) and del_dueno["pedidos"][0]["inicio"] == AHORA + 9.5
 
 
 def test_empezo_de_uno_que_no_existe():
@@ -224,6 +234,48 @@ def test_saltar_cambia_el_tema_que_suena():
     despues = next(agenda_pc.secuencia(_estacion_pc(nueva), AHORA))
     siguiente_antes = list(zip(range(2), agenda_pc.secuencia(_estacion_pc(vacia()), AHORA)))[1][1]
     assert despues[0] == siguiente_antes[0] and despues[1] == 0.0 and despues[0] != antes[0]
+
+
+def _suena(agenda, instante=AHORA):
+    return next(agenda_pc.secuencia(_estacion_pc(agenda), instante))[0].uri
+
+
+def test_saltar_con_destino_que_ya_es_el_que_sigue_hace_un_solo_salto():
+    sin_destino = aplicar(vacia(), op("saltar", en=AHORA), "ana", AHORA, catalogo(), True)
+    siguiente = _suena(sin_destino)
+    con_destino = aplicar(vacia(), op("saltar", en=AHORA, destino=siguiente), "ana", AHORA, catalogo(), True)
+    assert con_destino == sin_destino
+
+
+DURACIONES_6 = (200.0, 180.0, 240.0, 210.0, 190.0, 220.0)
+
+
+def _saltos_seguidos(cuantos=6):
+    cat = catalogo(DURACIONES_6)
+    saltos = [aplicar(vacia(), op("saltar", en=AHORA), "ana", AHORA, cat, True)]
+    for _ in range(cuantos - 1):
+        saltos.append(aplicar(saltos[-1], op("saltar", en=AHORA), "ana", AHORA, cat, True))
+    return cat, saltos
+
+
+@pytest.mark.parametrize("k", range(6))
+def test_saltar_con_destino_saltea_hasta_tres_temas_mas_buscandolo(k):
+    cat, saltos = _saltos_seguidos()
+    destino = next(agenda_pc.secuencia(_estacion_pc(saltos[k], DURACIONES_6), AHORA))[0].uri
+    suenan = [next(agenda_pc.secuencia(_estacion_pc(s, DURACIONES_6), AHORA))[0].uri for s in saltos]
+    esperado = next((i for i in range(4) if suenan[i] == destino), 0)       # el primer salto + 3 extra; si no, el primero
+    resultado = aplicar(vacia(), op("saltar", en=AHORA, destino=destino), "ana", AHORA, cat, True)
+    assert resultado == saltos[esperado]
+    if k <= 3:
+        assert esperado <= k
+    else:
+        assert esperado == 0 or suenan[esperado] == destino              # más allá de lo que alcanza: el primer salto
+
+
+def test_saltar_con_destino_que_no_aparece_se_queda_con_el_primer_salto():
+    sin_destino = aplicar(vacia(), op("saltar", en=AHORA), "ana", AHORA, catalogo(), True)
+    nada = aplicar(vacia(), op("saltar", en=AHORA, destino=uri(99)), "ana", AHORA, catalogo(), True)
+    assert nada == sin_destino
 
 
 def test_saltar_con_en_lejos_del_reloj_es_invalido():
@@ -339,6 +391,11 @@ def test_validar_operacion_limpia_cada_tipo():
         "op": "pedido_empezo", "usuario": "ana", "emisora": "Rock", "id": "x", "inicio": 7.5}
     assert validar_operacion({"op": "saltar", "usuario": "ana", "emisora": "Rock", "en": 3}) == {
         "op": "saltar", "usuario": "ana", "emisora": "Rock", "en": 3}
+    assert validar_operacion({"op": "saltar", "usuario": "ana", "emisora": "Rock", "en": 3, "destino": uri(2)}) == {
+        "op": "saltar", "usuario": "ana", "emisora": "Rock", "en": 3, "destino": uri(2)}
+    for destino in ("", "x" * 101, 5, None, ["a"]):               # un destino que no sirve se ignora: se salta sin buscar
+        assert validar_operacion({"op": "saltar", "usuario": "ana", "emisora": "Rock", "en": 3, "destino": destino}) == {
+            "op": "saltar", "usuario": "ana", "emisora": "Rock", "en": 3}
 
 
 def test_las_operaciones_son_cuatro():

@@ -75,9 +75,10 @@ class ReproductorSpotify:
     al_cambiar_agenda: Callable[[Estacion, Pedido | None], None] | None = None   # empezó un pedido o terminaron
     al_encolado: Callable[[Pista, Estacion, float], None] | None = None          # (pista, emisora, fin del actual)
     al_desencolado: Callable[[str], None] | None = None   # sacaron de la cola el encolado avisado (su clave)
-    al_salto: Callable[[Estacion, float], None] | None = None   # Soloist saltó un tema que no cargó, en una compartida (emisora, instante)
-    # cortaron desde la app un pedido que sonaba, en una compartida: (emisora, el pedido, instante)
-    al_corte_de_pedido: Callable[[Estacion, Pedido, float], None] | None = None
+    # Soloist saltó un tema que no cargó, en una compartida: (emisora, instante, clave del tema que suena ahora)
+    al_salto: Callable[[Estacion, float, str], None] | None = None
+    # cortaron desde la app un pedido que sonaba, en una compartida: (emisora, el pedido, instante, clave del tema que suena ahora)
+    al_corte_de_pedido: Callable[[Estacion, Pedido, float, str], None] | None = None
 
     def __init__(self, control, soloist, reloj: Callable[[], float] = time.time, uris_por_pedido: int = 100,
                  espera_sonido_segundos: float = 10.0, temporizador=_temporizar,
@@ -382,7 +383,7 @@ class ReproductorSpotify:
                     ahora = self._ahora()
                     cortado = None if rapido else self._pedido_cortado(estacion, ahora)
                     if cortado is not None and self._compartida is not None:
-                        corte = (self._compartida, cortado, ahora)
+                        corte = (self._compartida, cortado, ahora, pista.clave)
                     estacion = plegar(estacion, ahora)    # antes de medir el desfase
                     agenda = (self._compartir(lambda e: plegar(e, ahora), estacion), None)
                 elif (rapido and not retomado and not self._primero_pendiente and pista.clave in self._por_clave
@@ -396,7 +397,7 @@ class ReproductorSpotify:
                         estacion = saltada
                         if self._compartida is not None:
                             self._programar_reenganche()    # local y transitorio: la agenda compartida no cambia...
-                            salto = (self._compartida, self._ahora())    # ...salvo que el sitio se entere (`al_salto`)
+                            salto = (self._compartida, self._ahora(), pista.clave)   # ...salvo que el sitio se entere (`al_salto`)
                         else:
                             agenda = (estacion, None)
                 self._estacion = estacion

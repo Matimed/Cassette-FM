@@ -13,8 +13,8 @@ from pathlib import Path
 import mutagen
 
 from cassette_fm.audio_router import AudioRouterError
-from cassette_fm.agenda import (conservar_inicios, desfase, inicios_por_corregir, plegar_vencidos,
-                                saltar as saltar_agenda, transiciones)
+from cassette_fm.agenda import (CORRECCION_MINIMA_SEGUNDOS, conservar_inicios, desfase, inicios_por_corregir,
+                                plegar_vencidos, saltar as saltar_agenda, secuencia, transiciones)
 from cassette_fm.ajenas import agenda_del_sitio
 from cassette_fm.biblioteca import Estacion, Pedido, Pista
 from cassette_fm.clips import generar_clip_de_prueba
@@ -56,6 +56,18 @@ def _tema_de(pista: Pista) -> dict:
             "cancion": pista.cancion, "album": pista.album, "isrc": pista.isrc}
 
 
+def _difiere_del_sitio(copia: Estacion, sitio: Estacion, ahora: float) -> bool:
+    """¿La copia local de una ajena (`copia`) y la última agenda del sitio (`sitio`), en el mismo reloj, no son la misma agenda?
+    Después de plegar los vencidos de las dos con la misma regla (la duración nominal): difieren si los pedidos no son los
+    mismos (por `id` y tema: el inicio real que vio esta PC puede apartarse unos segundos; uno sin `id` es solo de esta PC) o si
+    el corrimiento se aparta más de `TOLERANCIA_CORRIMIENTO` s."""
+    copia, sitio = plegar_vencidos(copia, ahora), plegar_vencidos(sitio, ahora)
+    if abs(copia.corrimiento - sitio.corrimiento) > TOLERANCIA_CORRIMIENTO:
+        return True
+    return (sorted((p.id or "", p.pista.clave) for p in copia.pedidos) != sorted((p.id or "", p.pista.clave) for p in sitio.pedidos)
+            or any(p.id is None for p in copia.pedidos))
+
+
 def _firma(estacion: Estacion) -> tuple:
     """Lo que hace distinta a una agenda de otra (para no tocar nada si el sitio repite lo que ya se tiene)."""
     return (round(estacion.corrimiento, 3),
@@ -69,6 +81,8 @@ _MOTIVOS_DE_RECHAZO = {
     "cerrada": "la emisora no acepta peticiones del público"}
 _MAX_RECHAZADOS = 50
 _VIDA_SACADO = 60.0            # s: cuánto se espera a que el sitio agende un pedido que se sacó de la cola sin que tuviera id
+TOLERANCIA_CORRIMIENTO = 1.0
+GRACIA_SIN_SITIO = 20.0       # segundos sin control con el sitio antes de que una propia pase del DJ compartido al planificador   # s: cuánto puede apartarse el corrimiento de la copia de una ajena del de la agenda del sitio
 _MAX_PENDIENTES = 100          # agendas del sitio de emisoras que la radio todavía no tiene (por nombre)
 
 
@@ -176,7 +190,14 @@ class Radio:
         self.dj_publicado: Callable[[str | None, str], dict | None] = lambda usuario, nombre: None
         # con qué nombre conoce el locutor a la emisora que habla el DJ compartido (None: habla el planificador o nadie)
         self._clave_compartida: str | None = None
+        # desde cuándo no hay control con el sitio mientras habla el DJ compartido en una propia (None: hay control, o no hablaba):
+        # un corte corto no pasa la emisora al planificador, se esperan `GRACIA_SIN_SITIO` segundos (`_sitio_vigente`)
+        self._sin_sitio_desde: float | None = None
+        self._despues: Callable[[float, Callable[[], None]], None] = self._temporizar
         self._salto_local = False         # saltó solo la copia de una ajena: su agenda ya no es la del sitio hasta la próxima
+        # la última agenda que mandó el sitio para la ajena sintonizada (en el reloj del sitio), ((dueño, emisora), emisora): con ella
+        # se compara la copia local para saber si difieren (`_revisar_distinta`)
+        self._agenda_del_sitio: tuple[tuple[str, str], Estacion] | None = None
         # la agenda de una emisora propia que llegó antes que la emisora (por nombre): se aplica en el próximo rescan
         self._agendas_pendientes: dict[str, dict] = {}
         # lo conecta el servicio: (+1/-1, oir_aca) rota por las emisoras de las cadenas; sin él, siguiente/anterior
@@ -224,6 +245,7 @@ class Radio:
         with self._lock:
             if self._compartido is not None:      # la agenda tal como llegó (antes de plegarla): de ahí sale el plan de cortes
                 self._compartido.al_cambiar_agenda(estacion, usuario)
+            self._agenda_del_sitio = ((usuario, estacion.nombre), estacion)
             self._sintonizar(estacion, oir_aca, ajena=(usuario, ajuste_reloj))
 
     def actualizar_ajena(self, usuario: str, estacion: Estacion, ajuste_reloj: float | None = None) -> None:
@@ -236,11 +258,12 @@ class Radio:
                 return
             if self._compartido is not None:
                 self._compartido.al_cambiar_agenda(estacion, usuario)
+            self._agenda_del_sitio = ((usuario, estacion.nombre), estacion)
             self._salto_local = False         # la agenda del sitio reemplaza el salto de la copia local
             ajuste = self._ajena[2] if ajuste_reloj is None else ajuste_reloj
             ahora = self._reloj() + ajuste
             local = self._ajena[1]
-            operaciones = self._operaciones_tardias(estacion, local, ahora)
+            operaciones = self._operaciones_tardias(estacion, local, ahora, usuario)
             plegada = plegar_vencidos(self._con_locales(usuario, estacion, local, ahora), ahora)
             operaciones += self._sacados_por_mandar(usuario, plegada, ahora)
             self._ajena = (usuario, plegada, ajuste)
@@ -274,10 +297,22 @@ class Radio:
             return nueva
         return replace(nueva, pedidos=tuple(sorted(nueva.pedidos + tuple(suyos), key=lambda p: p.inicio)))
 
-    def _operaciones_tardias(self, nueva: Estacion, local: Estacion, ahora: float) -> list[dict]:
+    def _operaciones_tardias(self, nueva: Estacion, local: Estacion, ahora: float, usuario: str | None = None) -> list[dict]:
         """Con el lock tomado: un `pedido_empezo` por cada pedido que esta PC vio empezar antes de que el sitio le diera un
-        id y cuyo inicio real se aparta más de 1 s del que estimó el sitio (ver `inicios_por_corregir`)."""
-        return [{"op": "pedido_empezo", "id": p.id, "inicio": p.inicio} for p in inicios_por_corregir(nueva, local, ahora)]
+        id y cuyo inicio real se aparta `CORRECCION_MINIMA_SEGUNDOS` o más del que estimó el sitio (ver `inicios_por_corregir`).
+        En una ajena (`usuario` es el dueño) solo los que pidió esta cuenta: el sitio no acepta la corrección de otro, y si dos
+        oyentes encolaron el mismo tema cada uno corrige el suyo."""
+        mio = self.usuario()
+        return [{"op": "pedido_empezo", "id": p.id, "inicio": p.inicio} for p in inicios_por_corregir(nueva, local, ahora)
+                if usuario is None or (mio is not None and p.de == mio)]
+
+    def _corrige_el_inicio(self, previos: tuple[Pedido, ...], nuevo: Pedido, ajena: bool) -> bool:
+        """Con el lock tomado: ¿vale avisarle al sitio el inicio real de `nuevo` (el pedido que acaba de empezar)? No si en una
+        ajena lo pidió otro, ni si el agendado (`previos`, la agenda de antes) está a menos de `CORRECCION_MINIMA_SEGUNDOS`."""
+        if nuevo.id is None or (ajena and (self.usuario() is None or nuevo.de != self.usuario())):
+            return False
+        previo = next((p for p in previos if p.id == nuevo.id), None)
+        return previo is None or abs(nuevo.inicio - previo.inicio) >= CORRECCION_MINIMA_SEGUNDOS
 
     def _sacados_por_mandar(self, usuario: str | None, estacion: Estacion, ahora: float) -> list[dict]:
         """Con el lock tomado: un `pedido_sacado` por cada tema que el usuario sacó de la cola de la app antes de que el sitio
@@ -481,7 +516,7 @@ class Radio:
                     and self._dj.hablando):       # con el compartido, la agenda del sitio saca lo que ya no vale
                 cortar_voz = nueva.nombre
             if propia and (destino := self._compartida_para_operar()) is not None:
-                operacion = ({"op": "saltar", "en": en}, destino)
+                operacion = (self._saltar_a(en, next(secuencia(nueva, en))[0].clave, nueva), destino)
             self._revisar_distinta()
         if propia and self._planificador_activo():     # fuera del lock, como `_al_cambiar_agenda`
             self._planificador.al_cambiar_agenda(nueva, None)
@@ -827,7 +862,7 @@ class Radio:
         usuario = ajena[0] if ajena is not None else mi_usuario
         dj = None
         if self._compartido is not None and self._dj is not None and usuario is not None:
-            if ajena is not None or (self.sitio_conectado() and self.publicada(estacion.nombre)):
+            if ajena is not None or (self._sitio_vigente() and self.publicada(estacion.nombre)):
                 dj = self.dj_publicado(ajena[0] if ajena is not None else None, estacion.nombre)
         compartida = isinstance(dj, dict)
         clave = clave_de_voz(ajena[0] if ajena is not None else None, estacion.nombre) if compartida else None
@@ -860,6 +895,27 @@ class Radio:
         return replace(estacion, corrimiento=estacion.corrimiento + d,
                        pedidos=tuple(replace(p, inicio=p.inicio + d) for p in estacion.pedidos if p.id))
 
+    @staticmethod
+    def _temporizar(segundos: float, funcion: Callable[[], None]) -> None:
+        temporizador = threading.Timer(segundos, funcion)
+        temporizador.daemon = True
+        temporizador.start()
+
+    def _sitio_vigente(self) -> bool:
+        """Con el lock tomado: si el control con el sitio cuenta como vigente. Un corte no pasa de inmediato del DJ compartido al
+        planificador: durante `GRACIA_SIN_SITIO` segundos se sigue como si estuviera conectado (y se vuelve a evaluar al vencer);
+        si reconecta antes, no cambia nada."""
+        if self.sitio_conectado():
+            self._sin_sitio_desde = None
+            return True
+        ahora = self._reloj()
+        if self._sin_sitio_desde is None:
+            if self._clave_compartida is None or self._ajena is not None:
+                return False                      # no hablaba el compartido en una propia: no hay nada que sostener
+            self._sin_sitio_desde = ahora
+            self._despues(GRACIA_SIN_SITIO, self.reelegir_dj)
+        return ahora - self._sin_sitio_desde < GRACIA_SIN_SITIO
+
     def reelegir_dj(self) -> None:
         """Cambió si hay control con el sitio o qué emisoras se publican: la emisora que suena pasa del planificador al DJ
         compartido (o al revés) sin cortar la voz que esté sonando."""
@@ -881,7 +937,9 @@ class Radio:
     def _revisar_distinta(self) -> None:
         """Con el lock tomado: si lo que suena es compartido, le dice al DJ compartido si la agenda de esta PC difiere de la del
         sitio (un pedido que solo conoce esta PC, o un salto de la copia de una ajena): mientras difiera no reserva ni toca
-        voces de esa emisora."""
+        voces de esa emisora. En una ajena, además, se compara la copia con la última agenda del sitio (`_difiere_del_sitio`):
+        una copia corrida por un pedido local que ya terminó (se plegó en su corrimiento) sigue siendo distinta hasta que llega
+        una `agenda_ajena` que reemplaza la copia."""
         if self._clave_compartida is None or self._compartido is None:
             return
         if self._ajena is not None:
@@ -894,6 +952,10 @@ class Radio:
         ahora = self._reloj() + ajuste
         distinta = (self._ajena is not None and self._salto_local) or any(
             p.id is None and p.inicio + p.pista.duracion > ahora for p in estacion.pedidos)
+        if not distinta and self._ajena is not None:
+            sitio = self._agenda_del_sitio
+            distinta = (sitio is not None and sitio[0] == (self._ajena[0], estacion.nombre)
+                        and _difiere_del_sitio(estacion, sitio[1], ahora))
         # con la agenda local (en hora del sitio) el compartido no corta la voz que ya suena si su corte sigue en ella
         local = None
         if distinta:
@@ -978,6 +1040,9 @@ class Radio:
             elif self._clave_compartida is not None and estacion.nombre == self._ajena[1].nombre:
                 desfase = self._medir_desfase(pista, estacion)
                 self._dj.pista_iniciada(pista, self._clave_compartida, desfase)
+        if self._clave_compartida is not None and self._ajena is not None:
+            with self._lock:      # un pedido pudo vencer por su duración nominal: la copia local tal vez ya coincide con el sitio
+                self._revisar_distinta()
         self._avisar_cambio()
 
     def _reemplazar(self, estacion: Estacion) -> None:
@@ -999,17 +1064,21 @@ class Radio:
                 # `pistas` es el mismo objeto en la copia de la ajena y en lo que el reproductor deriva de ella; el
                 # evento tardío de una propia del mismo nombre ("mi Rock") trae las pistas de la propia
                 if estacion.nombre == suya.nombre and estacion.pistas is suya.pistas:
+                    previos = suya.pedidos
                     self._ajena = (usuario, replace(suya, corrimiento=estacion.corrimiento,
                                                     pedidos=estacion.pedidos), ajuste)
-                    if nuevo is not None and nuevo.id is not None and (destino := self._compartida_para_operar()):
+                    if (nuevo is not None and self._corrige_el_inicio(previos, nuevo, True)
+                            and (destino := self._compartida_para_operar())):
                         operacion = ({"op": "pedido_empezo", "id": nuevo.id, "inicio": nuevo.inicio}, destino)
                     self._revisar_distinta()
             else:
                 suya = next((e for e in self._estaciones if e.nombre == estacion.nombre), None)
+                previos = suya.pedidos if suya is not None else ()
                 if suya is not None:
                     estacion = replace(suya, corrimiento=estacion.corrimiento, pedidos=estacion.pedidos)
                 self._reemplazar(estacion)
-                if (nuevo is not None and nuevo.id is not None and (destino := self._compartida_para_operar())
+                if (nuevo is not None and self._corrige_el_inicio(previos, nuevo, False)
+                        and (destino := self._compartida_para_operar())
                         and destino[1].nombre == estacion.nombre):
                     operacion = ({"op": "pedido_empezo", "id": nuevo.id, "inicio": nuevo.inicio}, destino)
                 self._revisar_distinta()
@@ -1100,17 +1169,24 @@ class Radio:
         if pedido is not None:
             self._operar({"op": "pedido_sacado", "id": pedido.id}, destino)
 
-    def _al_salto(self, estacion: Estacion, en: float) -> None:
+    def _al_salto(self, estacion: Estacion, en: float, tema: str | None = None) -> None:
         """Soloist no pudo cargar un tema y pasó al siguiente (la agenda local se corrió para que lo que suena empiece ya). En
         una propia compartida eso lo tiene que saber el sitio: si no, la próxima agenda que reparta le devolvería el tema que
-        no carga y la radio entraría en un bucle. En una ajena es solo de esta PC."""
+        no carga y la radio entraría en un bucle. En una ajena es solo de esta PC. `tema` es la clave del que suena ahora: el
+        sitio, si no es el que le sigue a su salto, saltea hasta encontrarlo."""
         with self._lock:
             destino = self._compartida_para_operar()
             if destino is None or self._ajena is not None or destino[1].nombre != estacion.nombre:
                 return
-        self._operar({"op": "saltar", "en": en}, destino)
+        self._operar(self._saltar_a(en, tema, destino[1]), destino)
 
-    def _al_corte_de_pedido(self, estacion: Estacion, pedido: Pedido, en: float) -> None:
+    @staticmethod
+    def _saltar_a(en: float, tema: str | None, estacion: Estacion) -> dict:
+        """La operación `saltar` en `en`, con el tema que se espera que siga si la emisora es de Spotify (en una de carpetas la
+        clave local no es la que conoce el sitio)."""
+        return {"op": "saltar", "en": en, **({"destino": tema} if tema and estacion.fuente == "spotify" else {})}
+
+    def _al_corte_de_pedido(self, estacion: Estacion, pedido: Pedido, en: float, tema: str | None = None) -> None:
         """Cortaron desde la app de Spotify un pedido que sonaba, antes de su final: el sitio tiene que enterarse (si no, su
         agenda lo seguiría contando hasta el final y la próxima que reparta lo volvería a poner). En una propia vale cualquier
         pedido que el sitio tenga; en una ajena, solo uno propio (el sitio no acepta otro de un oyente). Un pedido que el sitio
@@ -1123,7 +1199,7 @@ class Radio:
                 mio = self.usuario()
                 if mio is None or pedido.de != mio:
                     return
-        self._operar({"op": "saltar", "en": en}, destino)
+        self._operar(self._saltar_a(en, tema, destino[1]), destino)
 
     def _medir_desfase(self, pista, estacion) -> float:
         """Mide cuánto va la música real respecto del reloj al empezar `pista` y se lo devuelve al locutor (0 si no se

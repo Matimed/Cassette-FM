@@ -79,7 +79,7 @@ def armar(control=None, soloist=None, reloj=None, uris=100):
     r = ReproductorSpotify(control, soloist, reloj=reloj, uris_por_pedido=uris, espera_sonido_segundos=10.0,
                            temporizador=tempo, en_segundo_plano=lambda f: f())
     r.eventos = {"sonar": 0, "fallas": [], "cambios": [], "linea": [], "agendas": [], "encolados": [],
-                 "desencolados": [], "saltos": [], "cortes": []}
+                 "desencolados": [], "saltos": [], "cortes": [], "destinos": []}
     r.al_sonar = lambda: r.eventos.__setitem__("sonar", r.eventos["sonar"] + 1)
     r.al_fallar = lambda e, motivo=None: r.eventos["fallas"].append((e.nombre, motivo))
 
@@ -94,8 +94,9 @@ def armar(control=None, soloist=None, reloj=None, uris=100):
     r.al_cambiar_agenda = cambio_de_agenda
     r.al_encolado = lambda p, e, fin: r.eventos["encolados"].append((p, e.nombre, fin))
     r.al_desencolado = lambda clave: r.eventos["desencolados"].append(clave)
-    r.al_salto = lambda e, en: r.eventos["saltos"].append((e.nombre, en))
-    r.al_corte_de_pedido = lambda e, p, en: r.eventos["cortes"].append((e.nombre, p, en))
+    r.al_salto = lambda e, en, destino: (r.eventos["saltos"].append((e.nombre, en)), r.eventos["destinos"].append(destino))
+    r.al_corte_de_pedido = lambda e, p, en, destino: (r.eventos["cortes"].append((e.nombre, p, en)),
+                                                       r.eventos["destinos"].append(destino))
     return r, control, soloist, reloj, tempo
 
 
@@ -1186,6 +1187,7 @@ def test_saltear_por_falla_de_soloist_manda_saltar():
     r, control, reloj, e, tempo = en_marcha_compartida()
     _, _, y = _saltear_x(r, reloj, e)
     assert r.eventos["saltos"] == [("Sing", reloj())]
+    assert r.eventos["destinos"] == [y.uri]            # el sitio sabe qué tema pasó a sonar: si no es el que le sigue, lo busca
     assert r.pista_actual == y and len(control.llamadas) == 1
 
 
@@ -1479,6 +1481,7 @@ def test_cortar_un_pedido_desde_la_app_avisa_el_corte():
     r.manejar_evento(cambio(siguiente.uri))
     [(nombre, pedido, en)] = r.eventos["cortes"]
     assert nombre == "Sing" and pedido.id == "p1" and pedido.de == "ana" and en == reloj()
+    assert r.eventos["destinos"] == [siguiente.uri]
 
 
 def test_un_pedido_que_termina_solo_o_casi_no_es_un_corte():

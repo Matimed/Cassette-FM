@@ -1142,6 +1142,14 @@ class PuenteFalso:
     def publica_emisora(self, nombre): return nombre == "Rock"
     def operar(self, op): self.operaciones = getattr(self, "operaciones", []) + [op]
     def usuario(self): return "ana"
+    enviado = None
+
+    def dj_enviado(self, nombre):
+        if self.enviado is not None:
+            return self.enviado
+        from cassette_fm.dj_publicado import publicar_dj
+        return publicar_dj(self.dj_de(nombre), None, None)
+
     def pedir_emisora(self, usuario, nombre, timeout=10.0): return {"ok": False, "error": "no"}
     def bajar_icono(self, usuario, nombre, version): return ("image/png", f"{usuario}/{nombre}/{version}".encode())
 
@@ -1503,6 +1511,8 @@ def test_iniciar_sitio_publica_el_dj_propio_y_pide_el_de_las_ajenas(tmp_path):
     propio = radio.dj_publicado(None, "Rock")
     assert propio["voz"] == _dj_de("Rock").voz and "frecuencia" in propio
     assert radio.dj_publicado("juan", "Jazz") is None          # no se sabe: nunca llegó nada de esa cadena
+    PuenteFalso.creados[0].enviado = {"voz": "la-que-tiene-el-sitio"}
+    assert radio.dj_publicado(None, "Rock") == {"voz": "la-que-tiene-el-sitio"}      # el dueño usa lo que el sitio aceptó
     cerrar()
 
 
