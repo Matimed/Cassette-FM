@@ -243,10 +243,10 @@ class S3Falso:
         self.listados_voces = 0                         # y los de las voces (`voces/`)
         self.falla_al_borrar = False
 
-    def url_subida(self, clave, tamano=None, vence=300):
+    def url_subida(self, clave, tamano, vence=300):
         self.subidas.append((clave, tamano))
         return (f"https://s3.falso/{clave}?firma=sube&vence={vence}",
-                {**({"Content-Length": str(tamano)} if tamano is not None else {}), "Content-Type": "audio/ogg"})
+                {"Content-Length": str(tamano), "Content-Type": "audio/ogg"})
 
     def url_bajada(self, clave, vence=120):
         self.bajadas.append(clave)

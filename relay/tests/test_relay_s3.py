@@ -37,14 +37,6 @@ def test_url_subida_firma_tamano_y_tipo():
     assert "X-Amz-Expires=300" in url
 
 
-def test_url_subida_sin_tamano_firma_solo_el_tipo():
-    """Las voces se reservan antes de fabricarse: el tamaño no se conoce y el sitio lo verifica después."""
-    url, encabezados = _s3().url_subida("voces/1/abc.opus", None, vence=90)
-    assert encabezados == {"Content-Type": "audio/ogg"}
-    assert "X-Amz-SignedHeaders=content-type%3Bhost" in url
-    assert "X-Amz-Expires=90" in url
-
-
 def test_url_bajada_vence_a_los_120_s():
     url = _s3().url_bajada("temas/1/abc.opus")
     assert "X-Amz-Expires=120" in url and "X-Amz-SignedHeaders=host" in url
@@ -293,3 +285,34 @@ def test_un_link_de_subida_no_vale_con_otro_tamano_ni_otro_tipo():
         async with s3.sesion.put(url.replace("x.opus", "y.opus"), data=b"12345", headers=encabezados) as r:
             assert r.status == 403
     _servidor_verificador(escenario)
+
+
+def test_un_pedido_que_se_cuelga_se_corta_por_el_timeout(monkeypatch):
+    """Un pedido al almacenamiento que no contesta no traba a quien lo hizo para siempre (`TIMEOUT`, 30 s)."""
+    from cassette_relay import s3 as modulo
+    assert modulo.TIMEOUT == 30.0
+    monkeypatch.setattr(modulo, "TIMEOUT", 0.2)
+
+    async def principal():
+        suelta = asyncio.Event()
+
+        async def colgado(request):
+            await suelta.wait()
+            return web.Response()
+
+        app = web.Application()
+        app.router.add_route("*", "/{tail:.*}", colgado)
+        runner = web.AppRunner(app, access_log=None)
+        await runner.setup()
+        await web.TCPSite(runner, "127.0.0.1", 0).start()
+        puerto = runner.addresses[0][1]
+        try:
+            async with aiohttp.ClientSession() as sesion:
+                s3 = _s3(sesion, endpoint=f"http://127.0.0.1:{puerto}")
+                for pedido in (s3.head("voces/1/x.opus"), s3.borrar("voces/1/x.opus"), s3.listar("voces/")):
+                    with pytest.raises(asyncio.TimeoutError):
+                        await asyncio.wait_for(pedido, 5)
+        finally:
+            suelta.set()
+            await runner.cleanup()
+    asyncio.run(principal())

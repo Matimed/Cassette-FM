@@ -18,6 +18,7 @@ from yarl import URL
 _ALGORITMO = "AWS4-HMAC-SHA256"
 _SIN_CUERPO = hashlib.sha256(b"").hexdigest()
 TIPO_PIEZA = "audio/ogg"
+TIMEOUT = 30.0              # s que se espera un pedido al almacenamiento (entero, con su cuerpo) antes de darlo por colgado
 
 
 _FECHA = re.compile(r"(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(\.\d+)?(Z|[+-]00:?00)")
@@ -112,13 +113,10 @@ class S3:
     def _url(self, clave: str = "") -> str:
         return f"{self._endpoint}/{quote(self._bucket, safe='')}" + (f"/{quote(clave, safe='/')}" if clave else "")
 
-    def url_subida(self, clave: str, tamano: int | None, vence: int = 300) -> tuple[str, dict[str, str]]:
+    def url_subida(self, clave: str, tamano: int, vence: int = 300) -> tuple[str, dict[str, str]]:
         """El link para que la PC suba la pieza con un PUT y los encabezados que tiene que mandar (el tamaño y el tipo
-        quedan firmados: con otro tamaño el almacenamiento lo rechaza). Con `tamano=None` solo se firma el tipo: es
-        para lo que se reserva antes de saber cuánto pesa (las voces), y quien lo pide verifica el tamaño después."""
-        encabezados = {"Content-Type": TIPO_PIEZA}
-        if tamano is not None:
-            encabezados = {"Content-Length": str(tamano), **encabezados}
+        quedan firmados: con otro tamaño el almacenamiento lo rechaza)."""
+        encabezados = {"Content-Length": str(tamano), "Content-Type": TIPO_PIEZA}
         url = presignar("PUT", self._url(clave), self._region, self._clave_id, self._secreto, self._reloj(), vence,
                         encabezados)
         return url, encabezados
@@ -139,8 +137,8 @@ class S3:
                         f"SignedHeaders={firmados}, Signature={firma}")
         destino = URL(url + (f"?{canonica}" if canonica else ""), encoded=True)
         return await self.sesion.request(
-            metodo, destino, headers={"x-amz-content-sha256": _SIN_CUERPO, "x-amz-date": momento,
-                                      "Authorization": autorizacion})
+            metodo, destino, timeout=aiohttp.ClientTimeout(total=TIMEOUT),
+            headers={"x-amz-content-sha256": _SIN_CUERPO, "x-amz-date": momento, "Authorization": autorizacion})
 
     async def head(self, clave: str) -> int | None:
         """El tamaño del objeto, o None si no existe."""

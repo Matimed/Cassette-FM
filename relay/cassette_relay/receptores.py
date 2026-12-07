@@ -25,17 +25,33 @@ la `bienvenida` de la PC que publica trae además `agendas_propias {emisora: age
 `saltar` también vale en las emisoras MP3 (sin pedidos) y, de un oyente que no es el dueño, solo para cortar un pedido
 suyo que está sonando.
 
-Voces compartidas (protocolo 4): cada corte del DJ de una emisora publicada tiene una sola voz, que fabrica el primero que
-la reserva y oyen todos (ver `voces.py`; sin almacenamiento el sitio contesta `sin_voces`). Hora del sitio en todos los
-instantes. `reservar_corte {id, usuario, emisora, corte: {id (16 hex), inicio_tema, extra?}}`, de quien está sintonizado en
-esa emisora o es su dueño (`extra: true`, el corte de `cassette dj ahora`, solo del dueño), contesta `corte_reservado {id,
-ok: true, recientes, vence, subida: {url, encabezados}}` al primero y `{id, ok: false, estado}` con `estado` en `ocupado`
-(más `hasta`), `lista`, `cortado`, `tarde`, `limite` y, por no valer, `invalido`, `no_existe`, `no_sintonizado`,
-`solo_dueno`, `muchas` (cuentan en el mismo tope por minuto que las operaciones de la agenda) y `sin_voces`. La subida es un PUT con esos
-encabezados (el tamaño no se firma: el sitio lo verifica). `voz_lista {usuario, emisora, corte, inicio_voz, duracion,
-usados}` (sin `id`, no se contesta), de quien reservó ese corte, y el sitio reparte `voz {usuario, emisora, corte,
-inicio_tema, inicio_voz, duracion, destino, url}` a las demás PC sintonizadas y a las del dueño. La respuesta `emisora`
-suma `"voces"`: las vigentes, con los mismos campos menos los de la emisora.
+Voces compartidas (protocolo 4): cada corte del DJ de una emisora publicada (con `dj` en su catálogo) tiene una sola voz,
+que fabrica el primero que la reserva y oyen todos (ver `voces.py`; sin almacenamiento el sitio contesta `sin_voces` a
+todo). Hora del sitio en todos los instantes. Los pedidos de voces (los cinco de abajo) cuentan en un tope por minuto
+aparte del de las operaciones de la agenda, con el mismo límite (`max_operaciones_minuto`); los de más se contestan
+`muchas` (los que no tienen respuesta, se ignoran). Todo lo que se contesta lleva el `id` del pedido.
+
+- `reservar_corte {id, usuario, emisora, corte: {id (16 hex), inicio_tema, extra?}}`, de quien está sintonizado en esa
+  emisora o es su dueño (`extra: true`, el corte de `cassette dj ahora`, solo del dueño). Contesta `corte_reservado {id,
+  ok: true, recientes, vence}` al primero, y `{id, ok: false, estado}` con `estado` en `ocupado` (más `hasta`), `lista`,
+  `cortado`, `tarde`, `limite` (60 reservas por hora por cuenta, de cualquier emisora) y, por no valer, `invalido`,
+  `no_existe`, `no_sintonizado`, `solo_dueno`, `sin_dj` (la emisora no tiene DJ), `muchas` y `sin_voces`. Si la misma PC
+  vuelve a pedir el mismo corte con la reserva viva, se le contesta lo mismo (mismo `vence`; la reserva no se extiende).
+  Una reserva vale hasta `vence`, pero la PC tiene que entregar la voz antes de su `inicio_voz`, no esperar a `vence`.
+- `subir_voz {id, usuario, emisora, corte, tamano}`, de la PC que tiene la reserva: contesta `voz_subida {id, ok: true,
+  subida: {url, encabezados}}` (un PUT con esos encabezados, `Content-Length` y `Content-Type` firmados; el link vale
+  60 s, como mucho 3 por reserva) o `{id, ok: false, estado}` con `vencida` (no tiene una reserva viva de ese corte),
+  `invalida` (el tamaño no está entre 1 y 512 KB, o lo demás no vale), `cortado`, `muchas` y `sin_voces`.
+- `voz_lista {id, usuario, emisora, corte, inicio_voz, duracion, usados}`, cuando ya subió el clip: el sitio lo verifica
+  y contesta `voz_registrada {id, ok, estado}` con `estado` en `ok` (también si ya estaba registrada por esa PC),
+  `no_llego` (todavía no se ve el clip, o no se pudo preguntar: se puede reintentar), `vencida`, `invalida`, `tope` (se
+  agotaron las 3 verificaciones), `muchas` y `sin_voces`. Si es nueva, el sitio reparte `voz {usuario, emisora, corte,
+  inicio_tema, inicio_voz, duracion, destino, url}` a las demás PC sintonizadas y a las del dueño.
+- `soltar_corte {usuario, emisora, corte}`, sin respuesta: la PC desiste de ese corte; se borra su reserva y lo que haya
+  subido. El sitio suelta solo todas las reservas de una PC cuando se desconecta, y las de una emisora cuando la PC
+  deja de estar sintonizada en ella.
+
+La respuesta `emisora` suma `"voces"`: las vigentes, con los mismos campos que `voz` menos los de la emisora.
 
 Audio directo por WebRTC (ntqx): `webrtc {id, sdp, ice_servers}`, del sitio al receptor que pidió la web (sale de
 `POST /api/webrtc`, con el SDP de la oferta y los `iceServers` que armó `turn.py`). La PC contesta `resultado {ok, sdp}` con
@@ -468,8 +484,12 @@ class Receptor:
             self._mensaje_de_piezas(conexion, tipo, mensaje)
         elif tipo == "reservar_corte":
             self._reservar_corte(conexion, mensaje)
+        elif tipo == "subir_voz":
+            self._subir_voz(conexion, mensaje)
         elif tipo == "voz_lista":
-            self._voz_lista(mensaje)
+            self._voz_lista(conexion, mensaje)
+        elif tipo == "soltar_corte":
+            self._soltar_corte(mensaje)
         elif tipo == "origenes":
             self._origenes_nuevos(mensaje)
         elif tipo == "latido":
@@ -639,8 +659,9 @@ class Receptor:
     # --- voces ---
 
     def _tope_de_voces(self) -> bool:
-        """Anota un pedido de voces de esta PC en la ventana de un minuto; False, sin anotarlo, si ya hizo
-        `max_operaciones_minuto` (cuentan también los que no valen: contestarlos cuesta)."""
+        """Anota un pedido de voces de esta PC en la ventana de un minuto (un contador aparte del de la agenda, con el
+        mismo límite); False, sin anotarlo, si ya hizo `max_operaciones_minuto` (cuentan también los que no valen:
+        contestarlos cuesta)."""
         ahora = self._reloj()
         recientes = self._cortes
         while recientes and ahora - recientes[0] >= _VENTANA:
@@ -665,40 +686,65 @@ class Receptor:
             return None
         return {"id": ident, "inicio_tema": float(inicio), "extra": extra}
 
-    def _reservar_corte(self, conexion: _Control, mensaje: dict) -> None:
-        """`reservar_corte` de la PC: el corte de una emisora para fabricar su voz. Solo de quien está sintonizado en esa
-        emisora o es su dueño. Siempre se contesta con `corte_reservado`, salvo que ni siquiera traiga un `id`."""
+    def _pedido_de_voces(self, conexion: _Control, mensaje: dict, respuesta: str | None):
+        """Lo común a los pedidos de voces: `(id, voces, responder)`, o None si no hay nada más que hacer. Con
+        `respuesta`, un pedido sin un `id` que se entienda se ignora (con un aviso), y al sitio sin almacenamiento o a
+        la PC que hizo demasiados pedidos se les contesta `sin_voces` o `muchas` (`responder(ok, estado, **campos)`
+        manda la respuesta). Sin `respuesta` (no se contesta) esas dos cosas se ignoran."""
         ident = mensaje.get("id")
-        if not _texto(ident, _MAX_ID):
-            self._avisar_poco("reservar_corte inválido", "reservar_corte sin un id que se entienda; se ignora")
-            return
+        if respuesta is not None and not _texto(ident, _MAX_ID):
+            self._avisar_poco(f"{respuesta} inválido", f"{respuesta}: pedido de voces sin un id que se entienda; se ignora")
+            return None
 
-        def fallar(estado: str, **campos) -> None:
-            conexion.mandar({"tipo": "corte_reservado", "id": ident, "ok": False, "estado": estado, **campos})
+        def responder(ok: bool, estado: str, **campos) -> None:
+            if respuesta is not None:
+                conexion.mandar({"tipo": respuesta, "id": ident, "ok": ok, "estado": estado, **campos})
 
         voces = self._grupo.voces
         if voces is None:
-            fallar("sin_voces")
-            return
+            responder(False, "sin_voces")
+            return None
         if not self._tope_de_voces():
-            fallar("muchas")
+            responder(False, "muchas")
+            return None
+        return ident, voces, responder
+
+    def _corte_de(self, mensaje: dict):
+        """`(dueño, usuario, emisora, corte)` de un pedido sobre un corte de una emisora (`usuario`, `emisora`, `corte`
+        con la forma de un id), o None si no vale o el dueño no existe."""
+        usuario, emisora, corte = mensaje.get("usuario"), mensaje.get("emisora"), mensaje.get("corte")
+        if not (_texto(usuario, _MAX_NOMBRE) and _texto(emisora, _MAX_NOMBRE) and isinstance(corte, str)
+                and _CORTE_ID.fullmatch(corte)):
+            return None
+        dueno = self._cuentas.por_usuario(usuario)
+        return None if dueno is None else (dueno, emisora, corte)
+
+    def _reservar_corte(self, conexion: _Control, mensaje: dict) -> None:
+        """`reservar_corte` de la PC: el corte de una emisora para fabricar su voz. Solo de quien está sintonizado en esa
+        emisora o es su dueño. Siempre se contesta con `corte_reservado`, salvo que ni siquiera traiga un `id`."""
+        pedido = self._pedido_de_voces(conexion, mensaje, "corte_reservado")
+        if pedido is None:
             return
+        ident, voces, responder = pedido
         usuario, emisora = mensaje.get("usuario"), mensaje.get("emisora")
         corte = self._corte_valido(mensaje.get("corte"), voces.ahora())
         if corte is None or not (_texto(usuario, _MAX_NOMBRE) and _texto(emisora, _MAX_NOMBRE)):
-            fallar("invalido")
+            responder(False, "invalido")
             return
         quien, dueno = self._cuentas.cuenta(self.pc.cuenta_id), self._cuentas.por_usuario(usuario)
         catalogo = self._cadenas.catalogo_de(dueno.id, emisora) if dueno is not None else None
         if quien is None or catalogo is None:
-            fallar("no_existe")
+            responder(False, "no_existe")
             return
         es_dueno = dueno.id == quien.id
         if not es_dueno and sintonia_de(self) != (usuario, emisora):
-            fallar("no_sintonizado")
+            responder(False, "no_sintonizado")
             return
         if corte["extra"] and not es_dueno:
-            fallar("solo_dueno")
+            responder(False, "solo_dueno")
+            return
+        if not catalogo.get("dj"):
+            responder(False, "sin_dj")
             return
         try:
             destino = destino_en(emisora, catalogo, self._cadenas.agenda_de(dueno.id, emisora), corte["inicio_tema"] + 0.5)
@@ -709,46 +755,89 @@ class Receptor:
                                    receptor=self.pc.id, destino=destino)
         conexion.mandar({"tipo": "corte_reservado", "id": ident, **respuesta})
 
-    def _voz_lista(self, mensaje: dict) -> None:
-        """`voz_lista` de la PC que reservó el corte y ya subió el clip. No se contesta: lo que vale se reparte como
-        `voz` a las demás PC, y lo que no, se ignora con un aviso."""
-        voces = self._grupo.voces
-        if voces is None:
+    def _subir_voz(self, conexion: _Control, mensaje: dict) -> None:
+        """`subir_voz` de la PC que tiene la reserva: el link para subir el clip, con el tamaño firmado. Siempre se
+        contesta con `voz_subida`, salvo que ni siquiera traiga un `id`."""
+        pedido = self._pedido_de_voces(conexion, mensaje, "voz_subida")
+        if pedido is None:
             return
-        if not self._tope_de_voces():
+        ident, voces, responder = pedido
+        de = self._corte_de(mensaje)
+        quien = self._cuentas.cuenta(self.pc.cuenta_id)
+        if de is None or quien is None:
+            responder(False, "invalida")
             return
-        usuario, emisora, corte = mensaje.get("usuario"), mensaje.get("emisora"), mensaje.get("corte")
+        dueno, emisora, corte = de
+        respuesta = voces.subir(dueno.id, emisora, corte, quien.id, mensaje.get("tamano"), receptor=self.pc.id)
+        conexion.mandar({"tipo": "voz_subida", "id": ident, **respuesta})
+
+    def _voz_lista(self, conexion: _Control, mensaje: dict) -> None:
+        """`voz_lista` de la PC que reservó el corte y ya subió el clip. Siempre se contesta con `voz_registrada`
+        (salvo que no traiga un `id`); lo que vale se reparte además como `voz` a las demás PC."""
+        pedido = self._pedido_de_voces(conexion, mensaje, "voz_registrada")
+        if pedido is None:
+            return
+        ident, voces, responder = pedido
+        de = self._corte_de(mensaje)
         inicio_voz, duracion, usados = mensaje.get("inicio_voz"), mensaje.get("duracion"), mensaje.get("usados")
-        dueno = self._cuentas.por_usuario(usuario) if _texto(usuario, _MAX_NOMBRE) else None
-        if (dueno is None or not _texto(emisora, _MAX_NOMBRE) or not isinstance(corte, str) or not _CORTE_ID.fullmatch(corte)
-                or not _numero_finito(inicio_voz) or not _numero_finito(duracion) or not 0 < duracion <= _MAX_DURACION_VOZ
-                or not isinstance(usados, list) or len(usados) > _MAX_USADOS
+        quien = self._cuentas.cuenta(self.pc.cuenta_id)
+        if (de is None or quien is None or not _numero_finito(inicio_voz) or not _numero_finito(duracion)
+                or not 0 < duracion <= _MAX_DURACION_VOZ or not isinstance(usados, list) or len(usados) > _MAX_USADOS
                 or not all(_texto(u, _MAX_USADO) for u in usados)):
             self._avisar_poco("voz_lista inválido", "voz_lista inválido; se ignora")
+            responder(False, "invalida")
             return
-        quien = self._cuentas.cuenta(self.pc.cuenta_id)
+        dueno, emisora, corte = de
         catalogo = self._cadenas.catalogo_de(dueno.id, emisora)
-        if quien is None or catalogo is None:
+        if catalogo is None:
+            responder(False, "invalida")
             return
         cantidad = (catalogo.get("dj") or {}).get("recientes_cantidad", 6)
-        self._grupo.correr(self._entregar_voz(voces, dueno, emisora, corte, quien.id, float(inicio_voz), float(duracion),
-                                              list(usados), cantidad))
+        self._grupo.correr(self._entregar_voz(conexion, ident, voces, dueno, emisora, corte, quien.id, float(inicio_voz),
+                                              float(duracion), list(usados), cantidad))
 
-    async def _entregar_voz(self, voces: Voces, dueno, emisora: str, corte: str, quien: int, inicio_voz: float,
-                            duracion: float, usados: list[str], cantidad: int) -> None:
+    async def _entregar_voz(self, conexion: _Control, ident: str, voces: Voces, dueno, emisora: str, corte: str,
+                            quien: int, inicio_voz: float, duracion: float, usados: list[str], cantidad: int) -> None:
         try:
-            voz = await voces.lista(dueno.id, emisora, corte, quien, inicio_voz, duracion, usados,
-                                    receptor=self.pc.id, recientes_cantidad=cantidad)
+            estado, voz = await voces.lista(dueno.id, emisora, corte, quien, inicio_voz, duracion, usados,
+                                            receptor=self.pc.id, recientes_cantidad=cantidad)
         except Exception:
             _log.exception("PC %d: no se pudo registrar una voz", self.pc.id)
-            return
+            estado, voz = "no_llego", None
+        conexion.mandar({"tipo": "voz_registrada", "id": ident, "ok": estado == "ok", "estado": estado})
         if voz is None:
-            self._avisar_poco("voz_lista sin entrega", "voz_lista de un corte que no reservó, o sin su clip; se ignora")
+            if estado != "ok":
+                self._avisar_poco("voz_lista sin entrega", f"voz_lista que no se registró ({estado})")
             return
         try:
             self._grupo.repartir_voz(self, dueno, emisora, voz)
         except Exception:
             _log.exception("PC %d: no se pudo repartir una voz", self.pc.id)
+
+    def _soltar_corte(self, mensaje: dict) -> None:
+        """`soltar_corte` de la PC que desiste de su reserva: no se contesta."""
+        pedido = self._pedido_de_voces(None, mensaje, None)
+        de = self._corte_de(mensaje)
+        quien = self._cuentas.cuenta(self.pc.cuenta_id)
+        if pedido is None or de is None or quien is None:
+            return
+        _, voces, _ = pedido
+        dueno, emisora, corte = de
+        self._grupo.correr(voces.soltar(dueno.id, emisora, corte, quien.id, receptor=self.pc.id))
+
+    def soltar_voces(self, emisora: tuple[str, str] | None = None) -> None:
+        """Suelta las reservas de esta PC (las de esa emisora `(usuario, emisora)`, si se da): se desconectó, o dejó de
+        estar sintonizada en ella."""
+        voces = self._grupo.voces
+        if voces is None:
+            return
+        dueno = None
+        if emisora is not None:
+            dueno = self._cuentas.por_usuario(emisora[0])
+            if dueno is None:
+                return
+        self._grupo.correr(voces.soltar_de(self.pc.id, dueno.id if dueno is not None else None,
+                                           emisora[1] if emisora is not None else None))
 
     # --- piezas ---
 
@@ -901,6 +990,8 @@ class Receptor:
         if cambio:
             self._grupo.marcar_cambio()
         prendida = anterior.get("encendida") is not True and nuevo.get("encendida") is True
+        if sintonia_anterior is not None and sintonia_de(self) != sintonia_anterior:
+            self.soltar_voces(sintonia_anterior)                    # ya no oye esa emisora: no va a entregar sus cortes
         if sintonia_de(self) != sintonia_anterior or prendida:      # lo que se guardó para ella mientras no lo recibía
             self._grupo.agenda_al_sintonizar(self)
         if self.pc.publica:
@@ -1084,7 +1175,9 @@ class Receptores:
 
     def pc_desconectada(self, receptor: Receptor) -> None:
         """Se cortó el control de una PC. Si era la que publica, a los oyentes que esperaban piezas suyas se les dice que
-        la emisora está fuera del aire (lo que ya está en el almacenamiento lo siguen pidiendo, y lo bajan)."""
+        la emisora está fuera del aire (lo que ya está en el almacenamiento lo siguen pidiendo, y lo bajan). Y se
+        sueltan las reservas de voces de la PC."""
+        receptor.soltar_voces()
         if not receptor.pc.publica or self.publicadora_en_linea(receptor.pc.cuenta_id):
             return
         dueno = self._cuentas.cuenta(receptor.pc.cuenta_id)
