@@ -348,6 +348,11 @@ sistema de claves).
     tema, el **salteo es local y transitorio** (no corre la agenda compartida) y en el próximo corte de la agenda el
     receptor se reengancha con ella. Un pedido en una ajena sin peticiones del público (o rechazado por el sitio) corre solo
     en tu receptor: no se publica, no se guarda en `Estado`, y la agenda que llega del sitio no lo borra mientras suena.
+  - **El tope del TURN** (protocolo 5, CASSETTE-FM-20wa). La PC informa cada 60 s `turn_bytes {bytes}`: los bytes que mandó
+    por conexiones WebRTC cuyo par elegido tiene un candidato `relay` (el doble si lo son los dos; si no puede leer el par,
+    cuenta de más), hasta 100 MB por mensaje. El sitio los suma por mes UTC en la base (`trafico`, mes `turn:AAAA-MM`) y a
+    `CF_TURN_TOPE_GB` da solo STUN. Las credenciales TURN son por cuenta. Aparte, un Worker de Cloudflare borra la clave a
+    los 300 GB reales (ver «El tope del TURN» en `relay/README.md`).
   - **El sitio es la autoridad de la agenda de lo publicado** (protocolo 4). Una PC no manda la agenda entera de una emisora
     que el sitio ya tiene (solo la primera vez, o una emisora nueva: las de carpetas con `pedidos: []`); manda
     **operaciones** `operacion {id, op, usuario, emisora, ...}` por el mismo control, tanto la PC dueña como una que escucha

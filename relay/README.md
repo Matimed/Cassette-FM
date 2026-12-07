@@ -33,6 +33,7 @@ Diseño: [`docs/superpowers/specs/2026-11-26-plataforma-social-design.md`](../do
 | `PIEZAS_LIMITE_A`, `PIEZAS_LIMITE_B` | Operaciones clase A y B por mes. Por defecto 0. |
 | `PIEZAS_LIMITE_SALIDA_GB` | GB de bajada por mes. Por defecto 0. |
 | `CF_TURN_KEY_ID`, `CF_TURN_KEY_SECRET` | Opcionales, van juntas. La clave de Cloudflare TURN (el id y el secreto que Cloudflare muestra una sola vez al crearla): con ellas el audio directo por WebRTC usa un relé TURN cuando no hay camino directo (datos móviles con CGNAT); sin ellas, solo STUN (`stun:stun.cloudflare.com:3478`) y esos casos caen al stream. El secreto no sale del sitio ni se loguea. |
+| `CF_TURN_TOPE_GB` | GB de TURN por mes (de 1 a 1000) que el sitio deja pasar antes de dar solo STUN. Por defecto 200. Lo cuenta con lo que informan las PCs (`turn_bytes`); el vigilante de Cloudflare corta aparte a los 300 (ver «El tope del TURN»). |
 
 Las cuatro `S3_*` obligatorias (`S3_ENDPOINT`, `S3_BUCKET`, `S3_ACCESS_KEY_ID` y `S3_SECRET_ACCESS_KEY`) van juntas o ninguna:
 sin ellas el sitio anda igual pero **no ofrece piezas**, y las emisoras de carpetas no se publican. En todos los `PIEZAS_LIMITE_*`,
@@ -99,6 +100,23 @@ audio tampoco pasa por el sitio: el clip (Ogg Opus, hasta 512 KB) va al mismo bu
   objetos no necesitan regla de vencimiento en el bucket.
 - **Cuotas.** Cuentan en las de las piezas: con el corte de las piezas (`cortado`) no se firma ni se verifica nada. Sin
   almacenamiento el sitio contesta `sin_voces`; el tope por minuto de cada PC (compartido con el de la agenda) contesta `muchas`.
+
+## El tope del TURN
+
+Cloudflare regala 1.000 GB de TURN por mes y cobra lo que pase, y su límite de gastos no cubre TURN. Para que **nunca
+cobre** hay tres capas que no dependen unas de otras:
+
+1. **El vigilante** ([`vigilante-turn/`](vigilante-turn/README.md)): un Worker de Cloudflare (plan gratis) que cada 5
+   minutos lee los GB de TURN del mes de toda la cuenta y, a los 300, **borra la clave de TURN** (corta las sesiones y la
+   facturación al instante) y avisa por ntfy. Anda aunque el sitio esté caído o tenga un bug. Su README tiene el
+   despliegue, el token con permisos mínimos, la suscripción en la app ntfy y cómo rehabilitar TURN con una clave nueva.
+2. **El contador del sitio**: cada PC informa por minuto los bytes que mandó por TURN y el sitio los suma por mes en la
+   base; a `CF_TURN_TOPE_GB` (200) deja de dar credenciales TURN. Se ve en `/api/estado` (`turn: {usado, tope}`).
+3. **Credenciales por cuenta**: 1 h de validez, 20 pedidos por hora y por cuenta. El secreto que tiene el sitio solo
+   sirve para generar credenciales: no puede leer el consumo ni borrar la clave.
+
+Como último aviso, **alertas de facturación por mail** en el panel de Cloudflare: *Manage Account → Billing →
+Billable Usage → Notifications* (o *Notifications → Add → Usage Based Billing*), con un umbral de 1 USD.
 
 ## Probarlo en esta PC
 
@@ -203,7 +221,7 @@ el splash oscuro; la reproducción sigue con la pantalla apagada y se maneja des
 | `GET /api/estado` | sesión | `{usuario, nombre, aviso_publicadora, receptor, receptores, calidades, trafico, piezas}` (`aviso_publicadora`: el aviso vigente de la PC que publica cuando `receptor` es otra, o `null`) (`piezas` es `null` sin almacenamiento); con `?pc=<id>` el `receptor` es esa PC (de tu cuenta, en línea o no; 404 si no es tuya). La web guarda la elegida y la manda en todas sus llamadas. |
 | `POST /api/sintonizar` `{usuario?, estacion}` | sesión | Orden al receptor elegido (o al de `?pc=<id>`, que tiene que ser de tu cuenta: si no, 404); también `/api/siguiente` y `/api/anterior`. Sin `usuario` (o con el tuyo) es una emisora tuya; con el de otra cuenta, la receptora pide la emisora al sitio. 404 si ese usuario o esa emisora no existen en la cadena publicada; 503 sin receptor en línea. |
 | `GET /api/origenes` | sesión | Las carpetas (`{id, nombre}`, nunca rutas) y voces (`{alias, idioma}`) que dijo la PC **que publica** de la cuenta; vacío si todavía no dijo; 503 si no está en línea. |
-| `GET /api/webrtc/ice` | sesión | `{iceServers}` para armar la conexión directa: STUN y, con la clave de Cloudflare, TURN con credenciales de 1 h (el sitio las pide por pedido y las guarda 30 min; si Cloudflare no contesta, solo STUN y un warning sin la clave). |
+| `GET /api/webrtc/ice` | sesión | `{iceServers}` para armar la conexión directa: STUN y, con la clave de Cloudflare, TURN con credenciales de 1 h (por cuenta, con `customIdentifier` = id de la cuenta; el sitio las guarda 30 min y pide como mucho 20 por hora y por cuenta, y pasado eso o el tope del mes da solo STUN; si Cloudflare no contesta, solo STUN y un warning sin la clave). |
 | `POST /api/webrtc` `{sdp}` (`?pc=` opcional) | sesión | Audio directo de la PC al navegador: valida que `sdp` sea texto que empiece con `v=0` y de hasta 16 KB (400, 413) y se lo manda al receptor como la orden `webrtc {sdp, ice_servers}` (espera hasta 15 s); devuelve `{ok, sdp}` con la respuesta de la PC. 10 ofertas por minuto y por cuenta (429); 503 sin PC en línea; 409 con el texto de la PC si no puede (por ejemplo, sin aiortc). El sitio solo señaliza: el audio no pasa por él, y el SDP no se loguea. |
 | `POST /api/emisoras` `{nombre, spotify \| carpeta, voz?, idioma?}` | sesión | Crea una emisora: valida la forma (nombre con lista blanca de caracteres, id de playlist de 22 sacado del link, id de carpeta de 16 hex; 400 si no) y manda `crear_emisora` a la PC que publica de la cuenta (nunca al receptor elegido); 10 por hora y por cuenta (429); 503 sin esa PC en línea; 409 con el texto fijo de la PC si la rechaza. 200 quiere decir «aceptada»: el resultado llega por el `aviso` del estado. |
 | `GET /api/cadenas` | sesión | Con `ETag`/`If-None-Match` (304 si no cambió). `{cadenas: [{usuario, nombre, emisoras: [{nombre, icono, oyentes: [{usuario, nombre}]}]}]}`: las cadenas de todos, la tuya primero, con el logo (`icono` es una ruta `/api/icono/…?v=`) y quién escucha cada emisora, sin contarte a vos. |
