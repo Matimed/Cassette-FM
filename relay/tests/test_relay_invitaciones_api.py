@@ -6,7 +6,7 @@ import urllib.parse
 
 import pytest
 from ayudas_relay import CUENTAS, RECEPTORES, TURN, abrir_link, entrar, esperar, pc_en_linea, recibir_tipo, registrar
-from test_relay_api import _json
+from test_relay_api import _asociar, _contestar, _json, _link_pc
 
 from cassette_relay.app import INVITACIONES
 
@@ -210,3 +210,159 @@ def test_el_usuario_invitado_esta_reservado(relay):
     status, _, _ = relay.pedir("POST", "/api/registro", {"codigo": "codigo-del-grupo", "usuario": "invitado",
                                                          "nombre": "X", "pc": "pc"})
     assert status == 400
+
+
+# --- qué puede hacer un invitado ---
+
+def _invitado(relay, sesion, control=False, **extra):
+    """Crea una invitación y entra con ella: devuelve (fila, la cookie del invitado)."""
+    fila, secreto = _invitar(relay, sesion, control=control, **extra)
+    status, headers, _ = _entrar_invitado(relay, secreto)
+    assert status == 303
+    return fila, _cookie_invitado(headers)
+
+
+def test_invitado_sin_control_solo_escucha(relay):
+    _, sesion, ws = _dueno(relay)
+    _, invitado = _invitado(relay, sesion, control=False)
+    status, _, cuerpo = relay.pedir("GET", "/api/estado", headers=invitado)
+    assert status == 200
+    estado = json.loads(cuerpo)
+    assert estado["invitado"]["control"] is False and estado["invitado"]["nombre"] == "Asado del sábado"
+    assert estado["invitado"]["dueno"] == "Ana" and estado["invitado"]["usuario"] == "ana"
+    assert 21500 < estado["invitado"]["vence_en"] <= 21600
+    assert estado["receptor"]["en_linea"] is True and estado["receptor"]["radio"]["estacion"] == "A"
+    for clave in ("receptores", "trafico", "turn", "piezas", "aviso_publicadora", "calidades", "usuario"):
+        assert clave not in estado, clave
+    prohibidas = (("POST", "/api/sintonizar", {"estacion": "B"}), ("GET", "/api/cadenas", None),
+                  ("GET", "/api/escuchar", None), ("POST", "/api/invitaciones", {"nombre": "x", "control": True,
+                                                                                  "duracion": "3h"}),
+                  ("GET", "/api/invitaciones", None), ("DELETE", "/api/invitaciones/1", None),
+                  ("POST", "/api/links/pc", {}), ("GET", "/api/presencia", None), ("POST", "/api/siguiente", {}),
+                  ("POST", "/api/anterior", {}), ("POST", "/api/saltar", {}), ("POST", "/api/emisoras", {}),
+                  ("GET", "/api/origenes", None), ("POST", "/api/salir", None), ("DELETE", "/api/pcs/1", None))
+    for metodo, ruta, cuerpo in prohibidas:
+        status, _, datos = relay.pedir(metodo, ruta, cuerpo, invitado)
+        assert status == 403, (metodo, ruta)
+        assert json.loads(datos) == {"error": "una invitación no permite esto"}
+    with pytest.raises(AssertionError):
+        recibir_tipo(ws, "sintonizar", timeout=0.3)               # nada llegó a la PC
+
+
+def test_invitado_con_control_ve_las_cadenas_pero_nada_mas(relay):
+    _, sesion, _ = _dueno(relay)
+    _, invitado = _invitado(relay, sesion, control=True)
+    assert relay.pedir("GET", "/api/cadenas", headers=invitado)[0] == 200
+    for metodo, ruta in (("GET", "/api/escuchar"), ("GET", "/api/presencia"), ("GET", "/api/invitaciones"),
+                         ("POST", "/api/links/pc"), ("POST", "/api/emisoras"), ("GET", "/api/origenes"),
+                         ("POST", "/api/salir"), ("DELETE", "/api/pcs/1"), ("DELETE", "/api/invitaciones/1")):
+        assert relay.pedir(metodo, ruta, {} if metodo == "POST" else None, invitado)[0] == 403, ruta
+
+
+def test_invitado_con_control_cambia_de_emisora(relay):
+    _, sesion, ws = _dueno(relay)
+    _, invitado = _invitado(relay, sesion, control=True, nombre="Asado del sábado")
+    for ruta, cuerpo, tipo in (("/api/sintonizar", {"estacion": "B"}, "sintonizar"), ("/api/siguiente", {}, "siguiente"),
+                               ("/api/anterior", {}, "anterior"), ("/api/saltar", {}, "saltar")):
+        hilo = _contestar(ws, tipo)
+        status, _, datos = relay.pedir("POST", ruta, cuerpo, invitado)
+        assert status == 200, (ruta, datos)
+        hilo.hilo.join(3)
+        if tipo == "sintonizar":
+            assert hilo.recibido["usuario"] == "ana" and hilo.recibido["estacion"] == "B"
+            assert hilo.recibido["invitacion"] == "Asado del sábado"
+        else:
+            assert "invitacion" not in hilo.recibido
+    assert relay.pedir("GET", "/api/cadenas", headers=invitado)[0] == 200
+
+
+def test_el_dueno_al_sintonizar_no_lleva_invitacion(relay):
+    _, sesion, ws = _dueno(relay)
+    hilo = _contestar(ws, "sintonizar")
+    assert relay.pedir("POST", "/api/sintonizar", {"estacion": "B"}, sesion)[0] == 200
+    hilo.hilo.join(3)
+    assert "invitacion" not in hilo.recibido
+
+
+def test_invitado_ignora_pc_pedida(relay):
+    """Review Focus 2."""
+    token, sesion, ws = _dueno(relay)
+    fila, invitado = _invitado(relay, sesion, control=True)
+    _, _, cuerpo = _asociar(relay, _link_pc(relay, sesion))
+    token2 = json.loads(cuerpo)["token"]
+    ws2 = pc_en_linea(relay, token2)
+    otra = next(p.id for p in relay.en_loop(lambda: relay.app[CUENTAS].pcs_de(relay.app[CUENTAS].por_usuario("ana").id))
+                if p.id != fila["pc"])
+    hilo = _contestar(ws, "sintonizar")
+    status, _, datos = relay.pedir("POST", f"/api/sintonizar?pc={otra}", {"estacion": "B"}, invitado)
+    assert status == 200, datos
+    hilo.hilo.join(3)
+    assert hilo.recibido["estacion"] == "B"
+    with pytest.raises(AssertionError):
+        recibir_tipo(ws2, "sintonizar", timeout=0.3)
+    estado = _json(relay.pedir("GET", f"/api/estado?pc={otra}", headers=invitado))
+    assert estado["receptor"]["pc"] == fila["pc"]
+
+
+def test_invitado_con_su_pc_fuera_de_linea(relay):
+    _, sesion, ws = _dueno(relay)
+    fila, invitado = _invitado(relay, sesion, control=True)
+    ws.close()
+    assert esperar(lambda: not relay.en_loop(lambda: relay.app[RECEPTORES].de_cuenta(
+        relay.app[CUENTAS].por_usuario("ana").id)[0].en_linea))
+    assert relay.pedir("POST", "/api/sintonizar", {"estacion": "B"}, invitado)[0] == 503
+    estado = _json(relay.pedir("GET", "/api/estado", headers=invitado))
+    assert estado["receptor"]["en_linea"] is False
+
+
+def test_invitacion_cortada_corta_al_invitado(relay):
+    _, sesion, _ = _dueno(relay)
+    fila, invitado = _invitado(relay, sesion)
+    assert relay.pedir("GET", "/api/estado", headers=invitado)[0] == 200
+    assert relay.pedir("DELETE", f"/api/invitaciones/{fila['id']}", headers=sesion)[0] == 200
+    for metodo, ruta in (("GET", "/api/estado"), ("GET", "/api/escuchar"), ("POST", "/api/sintonizar"),
+                         ("DELETE", "/api/invitaciones/1")):
+        status, _, datos = relay.pedir(metodo, ruta, {} if metodo == "POST" else None, invitado)
+        assert (status, json.loads(datos)) == (401, {"error": "la invitación terminó"}), ruta
+
+
+def test_cookie_de_invitado_falsa_o_rota_es_401(relay):
+    _, sesion, _ = _dueno(relay)
+    fila, invitado = _invitado(relay, sesion)
+    valor = invitado["Cookie"].split("=", 1)[1]
+    for falsa in (f"{fila['id']}.{'0' * 64}", "1.abc", valor[:-1] + ("0" if valor[-1] != "0" else "1"), "x", ""):
+        status, _, datos = relay.pedir("GET", "/api/estado", headers={"Cookie": f"invitado={falsa}"})
+        assert status == 401, falsa
+    assert relay.pedir("GET", "/api/estado")[0] == 401
+
+
+def test_la_sesion_gana_sobre_la_invitacion(relay):
+    _, sesion, _ = _dueno(relay)
+    _, invitado = _invitado(relay, sesion)
+    ambas = {"Cookie": f"{sesion['Cookie']}; {invitado['Cookie']}"}
+    estado = _json(relay.pedir("GET", "/api/estado", headers=ambas))
+    assert "invitado" not in estado and estado["usuario"] == "ana" and "receptores" in estado
+    assert relay.pedir("GET", "/api/invitaciones", headers=ambas)[0] == 200
+
+
+def test_la_sesion_ajena_no_se_mezcla_con_la_invitacion(relay):
+    """Con la sesión de beto y la invitación de ana, manda la sesión: el estado es el de beto."""
+    _, sesion_ana, _ = _dueno(relay, "ana")
+    _, sesion_beto, _ = _dueno(relay, "beto")
+    _, invitado = _invitado(relay, sesion_ana)
+    estado = _json(relay.pedir("GET", "/api/estado", headers={"Cookie": f"{sesion_beto['Cookie']}; {invitado['Cookie']}"}))
+    assert estado["usuario"] == "beto"
+
+
+def test_invitado_baja_los_logos(relay):
+    _, sesion, _ = _dueno(relay)
+    _, invitado = _invitado(relay, sesion)
+    assert relay.pedir("GET", "/api/icono/ana/Rock", headers=invitado)[0] == 404      # llega al manejador (no hay logo)
+    assert relay.pedir("POST", "/api/icono/ana/Rock", {}, invitado)[0] in (403, 405)
+
+
+def test_invitado_cuyo_dueno_se_borra_queda_sin_invitacion(relay):
+    token, sesion, _ = _dueno(relay)
+    _, invitado = _invitado(relay, sesion)
+    assert relay.pedir("DELETE", "/casa/cuenta", headers={"Authorization": f"Bearer {token}"})[0] == 204
+    assert relay.pedir("GET", "/api/estado", headers=invitado)[0] == 401

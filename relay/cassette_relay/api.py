@@ -15,13 +15,13 @@ import urllib.parse
 
 from aiohttp import web
 
-from .almacen import Cuenta, Pc
+from .almacen import Cuenta, Invitacion, Pc
 from .cadenas import Cadenas
 from .config import CALIDADES, Ajustes
 from . import emisoras_nuevas
 from .contador_turn import CONTADOR_TURN
 from .cuentas import DURACION_SESION, Cuentas, ErrorCuenta
-from .invitaciones import INVITACIONES
+from .invitaciones import INVITACIONES, Invitaciones
 from .piezas import Piezas
 from .presencia import directorio, escuchando
 from .receptores import Receptor, Receptores
@@ -34,7 +34,14 @@ COOKIE = "sesion"
 COOKIE_INVITADO = "invitado"
 VIDA_INVITADO_SIN_LIMITE = 30 * 24 * 3600     # la cookie de una invitación sin límite
 CUENTA = web.RequestKey("cuenta", Cuenta)    # la cuenta de la sesión, en cada pedido a /api/ que la pide
+INVITACION = web.RequestKey("invitacion", Invitacion)   # la invitación, si el pedido es de un invitado (CUENTA es la dueña)
 _SIN_SESION = ("/api/registro", "/api/asociar")
+# lo único que abre la cookie de invitado (método, ruta exacta): siempre las primeras, y con control las segundas. Todo lo
+# demás de /api/ da 403. Los logos (`/api/icono/…`, solo GET) se miran aparte porque la ruta lleva el nombre.
+_INVITADO_SIEMPRE = {("GET", "/api/estado"), ("HEAD", "/api/estado"), ("GET", "/api/webrtc/ice"),
+                     ("HEAD", "/api/webrtc/ice"), ("POST", "/api/webrtc")}
+_INVITADO_CON_CONTROL = {("GET", "/api/cadenas"), ("HEAD", "/api/cadenas"), ("POST", "/api/sintonizar"),
+                         ("POST", "/api/siguiente"), ("POST", "/api/anterior"), ("POST", "/api/saltar")}
 _MAX_CUERPO = 4 * 1024          # los pedidos JSON son chicos
 _MAX_CUERPO_WEBRTC = 48 * 1024  # una oferta de 16 KB con las comillas y los saltos de línea escapados del JSON
 OFERTAS_POR_MINUTO = 10         # ofertas WebRTC por minuto y por cuenta
@@ -228,6 +235,12 @@ class Api:
             cuenta = self._cuentas.cuenta_de_sesion(request.cookies.get(COOKIE))
             if cuenta is None and request.method == "GET" and ruta.startswith("/api/icono/"):
                 cuenta = self._cuenta_de_pc(request)              # la PC baja los logos de las cadenas ajenas
+            if cuenta is None and COOKIE_INVITADO in request.cookies:
+                # la sesión gana; sin ella, la cookie de invitado vale solo para las rutas de su lista
+                rechazo = self._entrada_de_invitado(request)
+                if rechazo is not None:
+                    return rechazo
+                return await handler(request)
             if cuenta is None:
                 return _error(401, "hace falta entrar con el link que te da tu PC")
             request[CUENTA] = cuenta
@@ -235,6 +248,27 @@ class Api:
             if (rechazo := self._rechazo_admin(request)) is not None:
                 return rechazo
         return await handler(request)
+
+    def _entrada_de_invitado(self, request: web.Request) -> web.Response | None:
+        """Con la cookie `invitado`: deja en el pedido la cuenta dueña y la invitación si la cookie vale y la ruta es de
+        las permitidas; si no, la respuesta de rechazo (401 si la invitación terminó o la cookie no vale, 403 si la ruta
+        no es de un invitado)."""
+        invitacion = self._invitaciones(request).de_cookie(request.cookies.get(COOKIE_INVITADO))
+        dueno = self._cuentas.cuenta(invitacion.cuenta_id) if invitacion is not None else None
+        if invitacion is None or dueno is None:
+            return _error(401, "la invitación terminó")
+        pedido = (request.method, request.path)
+        permitida = (pedido in _INVITADO_SIEMPRE or (invitacion.control and pedido in _INVITADO_CON_CONTROL)
+                     or (request.method == "GET" and request.path.startswith("/api/icono/")))
+        if not permitida:
+            return _error(403, "una invitación no permite esto")
+        request[CUENTA] = dueno
+        request[INVITACION] = invitacion
+        return None
+
+    @staticmethod
+    def _invitaciones(request: web.Request) -> Invitaciones:
+        return request.app[INVITACIONES]
 
     def _rechazo_admin(self, request: web.Request) -> web.Response | None:
         """None si la clave de administración es la correcta. Sin `Authorization: Bearer`, 401 sin contar como intento;
@@ -407,7 +441,7 @@ class Api:
         """Lo que ve el dueño de una invitación suya. `oyentes` lo llena la PC con lo que informa (Task 6)."""
         invitaciones = request.app[INVITACIONES]
         pc = next((p for p in self._cuentas.pcs_de(invitacion.cuenta_id) if p.id == invitacion.pc_id), None)
-        receptor = next((r for r in self._receptores.de_cuenta(invitacion.cuenta_id) if r.pc.id == invitacion.pc_id), None)
+        receptor = self._receptor_de(invitacion)
         restante = invitaciones.restante(invitacion)
         return {"id": invitacion.id, "nombre": invitacion.nombre, "control": invitacion.control,
                 "vence_en": None if restante is None else int(restante),
@@ -505,13 +539,22 @@ class Api:
 
     def _receptor(self, request: web.Request) -> Receptor | web.Response | None:
         """El receptor al que va el pedido: el de `?pc=<id>` (de la cuenta) o el elegido; None si no hay ninguno en
-        línea. Con un `?pc=` que no sirve, la respuesta de error."""
+        línea. Con un `?pc=` que no sirve, la respuesta de error. Un invitado siempre va al de su invitación: `?pc=` no
+        cuenta."""
+        invitacion = request.get(INVITACION)
+        if invitacion is not None:
+            receptor = self._receptor_de(invitacion)
+            return receptor if receptor is not None and receptor.en_linea else None
         receptor, error, pedida = self._pc_pedida(request)
         if error is not None:
             return error
         if not pedida:
             return self._receptores.elegido(request[CUENTA].id)
         return receptor if receptor is not None and receptor.en_linea else None
+
+    def _receptor_de(self, invitacion: Invitacion) -> Receptor | None:
+        """El receptor de la PC prestada (en línea o no, si alguna vez se conectó)."""
+        return next((r for r in self._receptores.de_cuenta(invitacion.cuenta_id) if r.pc.id == invitacion.pc_id), None)
 
     def _a_mostrar(self, cuenta_id: int) -> Receptor | None:
         """El elegido; sin ninguno en línea, el último que se conectó (para mostrar lo último que sonó)."""
@@ -532,7 +575,23 @@ class Api:
             radio["aviso"] = receptor.aviso_vigente()       # con el `hace` de ahora, y fuera cuando vence
         return radio
 
+    async def _estado_de_invitado(self, request: web.Request, invitacion: Invitacion) -> web.Response:
+        """Lo que ve un invitado: de quién es la radio, qué puede hacer y la radio de la PC prestada. Nada de las otras
+        PCs, el tráfico, el TURN ni las piezas de la cuenta."""
+        dueno = request[CUENTA]
+        receptor = self._receptor_de(invitacion)
+        restante = self._invitaciones(request).restante(invitacion)
+        return web.json_response({
+            "invitado": {"nombre": invitacion.nombre, "dueno": dueno.nombre, "usuario": dueno.usuario,
+                         "control": invitacion.control, "vence_en": None if restante is None else int(restante)},
+            "receptor": None if receptor is None else {
+                "pc": receptor.pc.id, "nombre": receptor.pc.nombre, "en_linea": receptor.en_linea,
+                "visto_hace": receptor.visto_hace(), "radio": self._radio(receptor)}},
+            headers={"Cache-Control": "no-store"})
+
     async def estado(self, request: web.Request) -> web.Response:
+        if (invitacion := request.get(INVITACION)) is not None:
+            return await self._estado_de_invitado(request, invitacion)
         cuenta = request[CUENTA]
         receptor, error, pedida = self._pc_pedida(request)     # con `?pc=`, esa PC (en línea o no)
         if error is not None:
@@ -593,7 +652,10 @@ class Api:
                 return _error(404, "ese usuario no existe")
             if estacion not in self._cadenas.nombres_de(dueno.id):
                 return _error(404, "esa emisora no existe")
-        return await self._orden(request, "sintonizar", usuario=usuario, estacion=estacion)
+        campos = {}
+        if (invitacion := request.get(INVITACION)) is not None:
+            campos["invitacion"] = invitacion.nombre        # la PC avisa quién cambió de emisora
+        return await self._orden(request, "sintonizar", usuario=usuario, estacion=estacion, **campos)
 
     # --- crear emisoras ---
 
@@ -730,6 +792,8 @@ class Api:
     # --- audio ---
 
     async def escuchar(self, request: web.Request) -> web.StreamResponse:
+        if INVITACION in request:           # los invitados nunca caen al stream MP3 del sitio (la cuota de salida)
+            return _error(403, "una invitación no permite esto")
         try:
             kbps = int(request.query.get("calidad", "96"))
         except ValueError:
