@@ -18,6 +18,7 @@ from cassette_fm.intervenciones import RegistroIntervenciones
 from cassette_fm import cuenta, lan_acceso, origenes_web, piezas, recuperacion
 from cassette_fm.lan_server import crear_servidor_lan
 from cassette_fm.lan_stream import FUENTE_ESTATICA, FUENTE_MONITOR, Difusor, Difusores
+from cassette_fm.webrtc_pc import ReceptorWebRTC
 from cassette_fm.locutor import Locutor
 from cassette_fm.logos_playlists import LogosPlaylists
 from cassette_fm.mpris import ServicioMpris
@@ -142,7 +143,7 @@ def iniciar_lan(config: Config, rutas: Rutas, radio, router, difusores: Difusore
 
 
 def iniciar_sitio(config: Config, rutas: Rutas, radio, router, difusores, dj_de: Callable[[str], ConfigDJ],
-                  crear_puente=None) -> tuple[Callable[[], None], Callable[[], dict], Ajenas] | None:
+                  crear_puente=None, webrtc=None) -> tuple[Callable[[], None], Callable[[], dict], Ajenas] | None:
     """Conecta con el sitio central si esta PC tiene cuenta (`cassette registrar`). Devuelve (cerrar, info, ajenas), o
     None si no corresponde (sin cuenta, con la cuenta rota o sin bus de audio). Una cuenta nueva o borrada rige al reiniciar."""
     try:
@@ -182,6 +183,7 @@ def iniciar_sitio(config: Config, rutas: Rutas, radio, router, difusores, dj_de:
     # notificación de escritorio sale siempre (aunque `avisos = false`): el dueño se entera de lo que pidió la web
     creador = CreadorWeb(config, rutas, radio, Notificador())
     puente.creador = creador
+    puente.webrtc = webrtc               # el audio por WebRTC (orden `webrtc`); sin él la orden contesta que no hay
     puente.origenes = lambda: origenes_web.mensaje_origenes(config, rutas)
     creador.iniciar()
     puente.al_piezas = bajada.al_empuje
@@ -320,9 +322,17 @@ def servir(config: Config, rutas: Rutas, avisar: Callable[[str, str], None] | No
         difusores = Difusores(lambda: FUENTE_MONITOR if radio.encendida else FUENTE_ESTATICA,
                               max_oyentes=config.lan.max_oyentes, al_conectarse=radio.despertar_para_red,
                               dispositivo=f"{router.sink}.monitor")
-    radio.oyentes_red = difusores.total_oyentes if difusores is not None else (lambda: 0)
+    # el audio por WebRTC (la web de la cuenta escucha directo de esta PC): un solo GStreamer de PCM compartido, que cuenta
+    # como oyentes de la red igual que los difusores. aiortc es opcional: sin él anuncia `webrtc: false`
+    webrtc = None
+    if difusores is not None and rutas.cuenta.exists():
+        webrtc = ReceptorWebRTC(lambda: FUENTE_MONITOR if radio.encendida else FUENTE_ESTATICA,
+                                dispositivo=f"{router.sink}.monitor", al_conectarse=radio.despertar_para_red)
+        radio.webrtc = lambda: webrtc.disponible
+    if difusores is not None:
+        radio.oyentes_red = lambda: difusores.total_oyentes() + (webrtc.cantidad_oyentes() if webrtc is not None else 0)
     try:
-        sitio = iniciar_sitio(config, rutas, radio, router, difusores, catalogo.configuracion_dj)
+        sitio = iniciar_sitio(config, rutas, radio, router, difusores, catalogo.configuracion_dj, webrtc=webrtc)
     except Exception:
         _log.exception("el puente al sitio central no arrancó; la radio local sigue andando")
         sitio = None
@@ -342,6 +352,8 @@ def servir(config: Config, rutas: Rutas, avisar: Callable[[str, str], None] | No
             while not parar_difusores.wait(1.0):
                 try:
                     difusores.revisar_fuente()
+                    if webrtc is not None:
+                        webrtc.revisar_fuente()
                 except Exception:
                     _log.exception("error al revisar el stream de la red")
 
@@ -363,6 +375,8 @@ def servir(config: Config, rutas: Rutas, avisar: Callable[[str, str], None] | No
         pasos = [paso for paso in (sitio[0] if sitio is not None else None, cerrar_lan) if paso is not None]
         if difusores is not None:               # después del sitio y la LAN, que son sus oyentes
             pasos.append(lambda: (parar_difusores.set(), difusores.cerrar()))
+        if webrtc is not None:
+            pasos.append(webrtc.cerrar)
         pasos += [servidor.shutdown, servidor.server_close] + ([mpris.cerrar] if mpris else [])
         if vigilante is not None:
             pasos.append(vigilante.cerrar)        # antes de apagar la radio: que no la duerma él mientras se cierra

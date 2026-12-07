@@ -13,7 +13,12 @@ requerir_systemd_usuario
 command -v pactl >/dev/null 2>&1 || echo "Aviso: no encuentro pactl (sudo apt install pulseaudio-utils). Sin él la radio arranca sin el bus de audio:" \
     "poné bus_audio = false en $config_radio." >&2
 
-preparar_venv
+# el extra webrtc (aiortc) deja que la web escuche directo desde esta PC; si no se puede instalar (sin ruedas para este Python,
+# sin red), la radio sigue sin él y la web usa el stream del sitio
+preparar_venv "[webrtc]" || {
+    echo "Aviso: no pude instalar aiortc (extra webrtc): la web va a escuchar por el stream del sitio y no directo desde esta PC." >&2
+    preparar_venv
+}
 enlazar_comando cassette
 
 mkdir -p "$unidad_dir"

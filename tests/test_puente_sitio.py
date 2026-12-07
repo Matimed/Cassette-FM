@@ -207,7 +207,7 @@ def test_estado_sin_volumen_ni_rutas(relay, armar, tmp_path):
 def test_mensaje_estado_tiene_los_campos_del_status_de_la_lan_con_oyentes():
     m = mensaje_estado(RadioFalsa().estado() | {"oyentes": 2, "oyentes_red": 1}, 7)
     assert set(m) == {"tipo", "seq", "encendida", "estacion", "pista", "estaciones", "fuente", "segundo", "oyentes",
-                      "iconos", "sintonia", "desfase_reloj", "aviso", "fuera_del_aire", "spotify"}
+                      "iconos", "sintonia", "desfase_reloj", "aviso", "fuera_del_aire", "spotify", "webrtc"}
     assert m["seq"] == 7 and m["oyentes"] == 2
 
 
@@ -1841,3 +1841,89 @@ def test_crear_emisora_que_hace_explotar_al_creador_no_tumba_el_control(relay, a
     assert relay.recibir_tipo(c, "resultado") == {"tipo": "resultado", "id": "o1", "ok": False, "error": "error interno"}
     relay.mandar(c, {"tipo": "crear_emisora", "id": "o2"})
     assert relay.recibir_tipo(c, "resultado")["id"] == "o2"
+
+
+# --- webrtc: la orden del sitio ---
+
+class ReceptorWebRTCFalso:
+    def __init__(self, respuesta="v=0\r\nrespuesta", disponible=True, falla=None):
+        self.recibidos = []
+        self.respuesta = respuesta
+        self.disponible = disponible
+        self.falla = falla
+        self.soltar = None                  # un Event: la respuesta espera a que lo seteen
+
+    def responder(self, sdp, ice_servers=None, timeout=10.0):
+        self.recibidos.append((sdp, ice_servers, timeout))
+        if self.soltar is not None:
+            self.soltar.wait(5)
+        if self.falla is not None:
+            raise self.falla
+        return self.respuesta
+
+
+def _armar_con_webrtc(armar, receptor):
+    puente = armar()
+    puente.webrtc = receptor
+    return puente
+
+
+def test_webrtc_pasa_la_oferta_y_los_servidores_ice_y_contesta_la_respuesta(relay, armar):
+    receptor = ReceptorWebRTCFalso()
+    _armar_con_webrtc(armar, receptor)
+    c = relay.control()
+    ice = [{"urls": "stun:stun.cloudflare.com:3478"}]
+    relay.mandar(c, {"tipo": "webrtc", "id": "w1", "sdp": "v=0\r\noferta", "ice_servers": ice})
+    assert relay.recibir_tipo(c, "resultado") == {"tipo": "resultado", "id": "w1", "ok": True, "sdp": "v=0\r\nrespuesta"}
+    assert receptor.recibidos == [("v=0\r\noferta", ice, 10.0)]
+
+
+def test_webrtc_sin_receptor_o_sin_aiortc_dice_que_falta(relay, armar):
+    armar()                                    # el servicio no conectó ningún receptor
+    c = relay.control()
+    relay.mandar(c, {"tipo": "webrtc", "id": "w1", "sdp": "v=0"})
+    assert relay.recibir_tipo(c, "resultado") == {"tipo": "resultado", "id": "w1", "ok": False,
+                                                  "error": "esta PC no tiene WebRTC (falta aiortc)"}
+
+
+def test_webrtc_con_aiortc_sin_instalar_no_llama_al_receptor(relay, armar):
+    receptor = ReceptorWebRTCFalso(disponible=False)
+    _armar_con_webrtc(armar, receptor)
+    c = relay.control()
+    relay.mandar(c, {"tipo": "webrtc", "id": "w1", "sdp": "v=0"})
+    resultado = relay.recibir_tipo(c, "resultado")
+    assert resultado["ok"] is False and "falta aiortc" in resultado["error"] and receptor.recibidos == []
+
+
+def test_webrtc_rechazada_lleva_el_texto_fijo_del_receptor(relay, armar):
+    from cassette_fm.webrtc_pc import ErrorWebRTC
+    _armar_con_webrtc(armar, ReceptorWebRTCFalso(falla=ErrorWebRTC("la oferta WebRTC no tiene audio")))
+    c = relay.control()
+    relay.mandar(c, {"tipo": "webrtc", "id": "w1", "sdp": "v=0"})
+    assert relay.recibir_tipo(c, "resultado") == {"tipo": "resultado", "id": "w1", "ok": False,
+                                                  "error": "la oferta WebRTC no tiene audio"}
+
+
+def test_webrtc_con_un_error_inesperado_contesta_error_interno_sin_el_detalle(relay, armar):
+    _armar_con_webrtc(armar, ReceptorWebRTCFalso(falla=RuntimeError("clave-turn-secreta")))
+    c = relay.control()
+    relay.mandar(c, {"tipo": "webrtc", "id": "w1", "sdp": "v=0"})
+    resultado = relay.recibir_tipo(c, "resultado")
+    assert resultado == {"tipo": "resultado", "id": "w1", "ok": False, "error": "error interno"}
+
+
+def test_una_webrtc_lenta_no_demora_un_sintonizar(relay, armar):
+    receptor = ReceptorWebRTCFalso()
+    receptor.soltar = threading.Event()
+    radio = RadioFalsa()
+    puente = armar(radio)
+    puente.webrtc = receptor
+    c = relay.control()
+    try:
+        relay.mandar(c, {"tipo": "webrtc", "id": "w1", "sdp": "v=0"})
+        assert esperar(lambda: receptor.recibidos)
+        relay.mandar(c, {"tipo": "sintonizar", "id": "s1", "estacion": "B"})
+        assert relay.recibir_tipo(c, "resultado") == {"tipo": "resultado", "id": "s1", "ok": True}
+    finally:
+        receptor.soltar.set()
+    assert relay.recibir_tipo(c, "resultado")["id"] == "w1"

@@ -121,7 +121,7 @@ def test_status_trae_solo_los_campos_publicos(servidor):
     cuerpo = json.loads(datos)
     assert codigo == 200 and r.getheader("Content-Type").startswith("application/json")
     assert set(cuerpo) == {"encendida", "estacion", "pista", "estaciones", "fuente", "segundo", "oyentes", "iconos",
-                            "aviso", "usuario", "fuera_del_aire", "spotify"}
+                            "aviso", "usuario", "fuera_del_aire", "spotify", "webrtc"}
     assert cuerpo["oyentes"] == 2
     assert list(cuerpo["iconos"]) == ["Pop Hits F.M."] and cuerpo["estaciones"] == NOMBRES
     assert b"volumen" not in datos and b"monitor_local" not in datos and b"/home/usuario" not in datos
@@ -154,7 +154,7 @@ def test_el_estado_al_sitio_no_cambia():
 def test_estado_publico_no_inventa_campos():
     assert estado_publico({"volumen": 1, "monitor_local": True}) == {
         "encendida": None, "estacion": None, "pista": None, "estaciones": [], "fuente": None, "segundo": None,
-        "oyentes": None, "iconos": {}, "aviso": None, "fuera_del_aire": None, "spotify": None}
+        "oyentes": None, "iconos": {}, "aviso": None, "fuera_del_aire": None, "spotify": None, "webrtc": None}
 
 
 def test_status_lleva_fuera_del_aire(servidor):

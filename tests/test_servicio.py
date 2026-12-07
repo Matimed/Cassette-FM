@@ -814,7 +814,7 @@ def test_servir_arranca_el_sitio_antes_que_la_lan_y_se_la_pasa(tmp_path, dir_cor
 
     ajenas = AjenasFalsas()
 
-    def iniciar_sitio(config, rutas, radio, router, difusores, dj_de, crear_puente=None):
+    def iniciar_sitio(config, rutas, radio, router, difusores, dj_de, crear_puente=None, webrtc=None):
         orden.append("sitio")
         return (lambda: None), (lambda: {"usuario": "ana"}), ajenas
 
@@ -1051,6 +1051,70 @@ def test_los_difusores_despiertan_a_la_radio_y_su_conteo_llega_a_oyentes_red(tmp
         hilo.join(3)
 
 
+def test_el_webrtc_cuenta_como_oyentes_de_la_red_despierta_a_la_radio_y_se_revisa_y_cierra(tmp_path, dir_corto,
+                                                                                          crear_mp3, monkeypatch):
+    class DifusorMudo:
+        def cortar_oyentes(self): pass
+
+    class DifusoresFalsos:
+        def __init__(self, fuente, crear=None, **opciones): pass
+        def de(self, kbps): return DifusorMudo()
+        def total_oyentes(self): return 1
+        def revisar_fuente(self): pass
+        def cerrar(self): pass
+
+    class ReceptorFalso:
+        ultimo = None
+
+        def __init__(self, fuente_actual, dispositivo="", al_conectarse=None, **kw):
+            self.fuente_actual, self.dispositivo, self.al_conectarse = fuente_actual, dispositivo, al_conectarse
+            self.disponible, self.oyentes, self.revisiones, self.cerrado = True, 2, 0, False
+            ReceptorFalso.ultimo = self
+
+        def cantidad_oyentes(self): return self.oyentes
+        def revisar_fuente(self): self.revisiones += 1
+        def cerrar(self): self.cerrado = True
+
+    recibido = {}
+
+    def iniciar_sitio(config, rutas, radio, router, difusores, dj_de, crear_puente=None, webrtc=None):
+        recibido["webrtc"] = webrtc
+
+    monkeypatch.setattr(servicio, "Difusores", DifusoresFalsos)
+    monkeypatch.setattr(servicio, "ReceptorWebRTC", ReceptorFalso)
+    monkeypatch.setattr(servicio, "iniciar_sitio", iniciar_sitio)
+    (tmp_path / "cuenta.json").write_text("{}")             # hay cuenta del sitio: ahí se ofrece el audio por WebRTC
+    _, puerto, parar, hilo = _servir_con_bus(tmp_path, dir_corto, crear_mp3, monkeypatch)
+    try:
+        estado = esperar_servicio(puerto)
+        receptor = ReceptorFalso.ultimo
+        assert recibido["webrtc"] is receptor and receptor.dispositivo == "radio_virtual.monitor"
+        assert estado["webrtc"] is True and estado["oyentes_red"] == 3 and estado["encendida"] is False
+        assert receptor.fuente_actual() == "estatica"
+        receptor.al_conectarse()                                # se abre una conexión: la radio despierta
+        assert llamar(puerto, "GET", "/estado")["encendida"] is True
+        assert receptor.fuente_actual() == "monitor"
+        assert _esperar_estado(puerto, lambda e: receptor.revisiones > 0)
+        receptor.disponible = False
+        assert llamar(puerto, "GET", "/estado")["webrtc"] is False
+    finally:
+        parar.set()
+        hilo.join(3)
+    assert ReceptorFalso.ultimo.cerrado
+
+
+def test_sin_cuenta_del_sitio_no_hay_webrtc(tmp_path, dir_corto, crear_mp3, monkeypatch):
+    creados = []
+    monkeypatch.setattr(servicio, "ReceptorWebRTC", lambda *a, **k: creados.append(1))
+    _, puerto, parar, hilo = _servir_con_bus(tmp_path, dir_corto, crear_mp3, monkeypatch)
+    try:
+        assert esperar_servicio(puerto)["webrtc"] is False
+    finally:
+        parar.set()
+        hilo.join(3)
+    assert creados == []
+
+
 # --- puente al sitio central ---
 
 class PuenteFalso:
@@ -1217,7 +1281,7 @@ def test_el_servicio_sirve_las_cadenas_del_sitio(tmp_path, dir_corto, crear_mp3,
         def bajar_icono(self, usuario, nombre, version):
             return None
 
-    def iniciar_sitio(config, rutas, radio, router, difusores, dj_de, crear_puente=None):
+    def iniciar_sitio(config, rutas, radio, router, difusores, dj_de, crear_puente=None, webrtc=None):
         return (lambda: None), (lambda: {"usuario": "ana"}), AjenasFalsas()
 
     monkeypatch.setattr(servicio, "iniciar_sitio", iniciar_sitio)
@@ -1269,7 +1333,7 @@ def test_estado_del_servicio_trae_el_sitio(tmp_path, dir_corto, crear_mp3, monke
     info = {"conectado": False, "conectado_hace": None, "error": "sin red", "subiendo": [], "usuario": "ana",
             "publica": True}
 
-    def iniciar_sitio(config, rutas, radio, router, difusores, dj_de, crear_puente=None):
+    def iniciar_sitio(config, rutas, radio, router, difusores, dj_de, crear_puente=None, webrtc=None):
         llamadas.append(dj_de)
         return (lambda: cerrados.append(1)), (lambda: info), None
 

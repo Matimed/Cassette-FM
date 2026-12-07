@@ -19,7 +19,12 @@ publica manda `origenes {carpetas: [{id, nombre}], voces: [{alias, idioma}]}` al
 misma PC la orden `crear_emisora {id, nombre, spotify: <id de playlist>}` o `{id, nombre, carpeta: <id>, voz?, idioma?}`; la PC
 la valida con textos fijos de error, contesta enseguida `resultado {ok}` («aceptada») y lo lento corre aparte: el resultado
 llega por el `aviso` del estado y una notificación de escritorio. Son mensajes nuevos que un sitio o una PC viejos ignoran:
-sigue siendo el protocolo 3."""
+sigue siendo el protocolo 3.
+
+Escuchar el receptor por WebRTC: el sitio manda la orden `webrtc {id, sdp, ice_servers}` (la oferta de la web, ya sin trickle, y los
+servidores STUN/TURN que ella usó) y la PC contesta `resultado {ok: true, sdp}` con la respuesta ya con sus candidatos, o
+`{ok: false, error}` con un texto fijo (ver webrtc_pc.py). La negociación puede tardar unos segundos: corre en su propio hilo para
+no demorar un `sintonizar`. Tampoco cambia el protocolo: un sitio viejo no manda la orden y una PC vieja la ignora."""
 import json
 import logging
 import math
@@ -48,6 +53,7 @@ from cassette_fm.emisora_web import E_NO_PUBLICA, E_SIN_CREADOR
 from cassette_fm.lan_server import TIPOS_IMAGEN, estado_publico, version_logo
 from cassette_fm.lan_stream import CodificadorNoDisponible, SinCapacidad
 from cassette_fm.radio import SinEstaciones
+from cassette_fm.webrtc_pc import ErrorWebRTC, SIN_WEBRTC
 
 _log = logging.getLogger("cassette_fm")
 # el log de las conexiones de websockets: en DEBUG escribe los encabezados del pedido, con el token de la PC
@@ -59,6 +65,7 @@ CALIDADES = (32, 64, 96, 160)
 # lo que se espera la respuesta a un `pedir_emisora` de una orden `sintonizar` del sitio: menos que los 10 s que el sitio
 # espera el resultado de la orden, así el error llega como error y no como "no respondió"
 _ESPERA_PEDIDO_ORDEN = 7.0
+_ESPERA_WEBRTC = 10.0          # lo que la PC espera armar una conexión WebRTC (el sitio espera 15 s la orden)
 _MAX_LOGO = 4 * 1024 * 1024    # lo más grande que se baja de un logo ajeno
 MAX_MENSAJE = 16 * 1024 * 1024  # lo más grande que el sitio acepta por el control
 RECHAZADO = "el sitio no reconoce esta PC: registrala con `cassette registrar`"
@@ -196,6 +203,7 @@ class PuenteSitio:
         self._cambio = threading.Event()         # hay un estado nuevo para mandar
         self._revisar = threading.Event()        # algo cambió en la radio: revisar si cambió lo publicado
         self._ordenes: queue.Queue = queue.Queue()
+        self._webrtc_ordenes: queue.Queue = queue.Queue()   # aparte: armar una conexión tarda y no demora un "sintonizar"
         self._logos: queue.Queue = queue.Queue()  # aparte de las órdenes: un PUT lento no demora un "sintonizar"
         self._logos_pendientes: set[str] = set()
         self._hilos: list[threading.Thread] = []
@@ -221,6 +229,7 @@ class PuenteSitio:
         # `creador` (`CreadorWeb`) atiende las órdenes `crear_emisora`
         self.origenes = origenes
         self.creador = creador
+        self.webrtc = None                       # `ReceptorWebRTC` (lo conecta el servicio): atiende las órdenes `webrtc`
         self._origenes_firma: tuple | None = None     # las emisoras con las que se armó lo último (solo el hilo del control)
         self._origenes_hora = 0.0
         self._origenes_enviado: str | None = None
@@ -237,7 +246,7 @@ class PuenteSitio:
     def iniciar(self) -> None:
         self._radio.escuchar_cambios(self._al_cambiar)
         for nombre, objetivo in (("sitio-control", self._bucle_control), ("sitio-ordenes", self._bucle_ordenes),
-                                 ("sitio-logos", self._bucle_logos)):
+                                 ("sitio-webrtc", self._bucle_webrtc), ("sitio-logos", self._bucle_logos)):
             hilo = threading.Thread(target=objetivo, daemon=True, name=nombre)
             hilo.start()
             self._hilos.append(hilo)
@@ -246,6 +255,7 @@ class PuenteSitio:
         self._parar.set()
         self._despertar.set()
         self._ordenes.put(None)
+        self._webrtc_ordenes.put(None)
         self._logos.put(None)
         self._cerrar_control()
         for audio in self._pedir_calidades(set()):
@@ -583,6 +593,8 @@ class PuenteSitio:
         tipo = mensaje["tipo"]
         if tipo in ("sintonizar", "siguiente", "anterior", "crear_emisora"):
             self._ordenes.put((ws, mensaje))
+        elif tipo == "webrtc":
+            self._webrtc_ordenes.put((ws, mensaje))
         elif tipo == "pedir_icono":
             nombre = mensaje.get("estacion")
             if isinstance(nombre, str) and nombre not in self._logos_pendientes:
@@ -813,6 +825,32 @@ class PuenteSitio:
                 self._mandar(ws, {"tipo": "resultado", "id": mensaje.get("id"), **respuesta})
             except (ConnectionClosed, OSError):
                 pass                      # se cortó el control: el sitio no espera más este resultado
+
+    def _bucle_webrtc(self) -> None:
+        while True:
+            item = self._webrtc_ordenes.get()
+            if item is None:
+                return
+            ws, mensaje = item
+            respuesta = self._webrtc_responder(mensaje)
+            try:
+                self._mandar(ws, {"tipo": "resultado", "id": mensaje.get("id"), **respuesta})
+            except (ConnectionClosed, OSError):
+                pass                      # se cortó el control: el sitio no espera más este resultado
+
+    def _webrtc_responder(self, mensaje: dict) -> dict:
+        """`webrtc` del sitio: la oferta y los servidores ICE los valida `ReceptorWebRTC` (texto fijo si los rechaza)."""
+        webrtc = self.webrtc
+        if webrtc is None or not webrtc.disponible:
+            return {"ok": False, "error": SIN_WEBRTC}
+        ice = mensaje["ice_servers"] if "ice_servers" in mensaje else mensaje.get("iceServers")
+        try:
+            return {"ok": True, "sdp": webrtc.responder(mensaje.get("sdp"), ice, timeout=_ESPERA_WEBRTC)}
+        except ErrorWebRTC as e:
+            return {"ok": False, "error": str(e)}
+        except Exception:
+            _log.exception("puente al sitio: error al atender una conexión WebRTC")
+            return {"ok": False, "error": "error interno"}
 
     def _ejecutar(self, mensaje: dict) -> dict | None:
         tipo = mensaje["tipo"]

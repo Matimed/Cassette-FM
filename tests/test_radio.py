@@ -209,7 +209,7 @@ def test_estado_dict():
     assert radio.estado() == {"encendida": False, "estacion": "A", "pista": None,
                               "volumen": 60, "estaciones": ["A", "B", "Regueton 2000"],
                               "segundo": None, "fuente": None, "iconos": {}, "usuario": None, "aviso": None,
-                              "fuera_del_aire": False, "pista_publica": None, "spotify": True}
+                              "fuera_del_aire": False, "pista_publica": None, "spotify": True, "webrtc": False}
     radio.encender()
     rep.pista_actual = est("A").pistas[0]
     assert radio.estado()["pista"] == "tema de A"
@@ -1992,3 +1992,10 @@ def test_la_alterna_tras_una_falla_no_es_una_de_spotify_sin_premium():
     radio.sintonizar("A")
     rep.al_fallar(est("A"), "no suena")
     assert rep.sintonizadas()[-1] == "C"
+
+
+def test_estado_dice_si_la_pc_puede_dar_audio_por_webrtc():
+    radio, _, _, _ = crear()
+    assert radio.estado()["webrtc"] is False
+    radio.webrtc = lambda: True
+    assert radio.estado()["webrtc"] is True

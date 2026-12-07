@@ -119,12 +119,22 @@ def test_la_radio_se_instala_sola_y_deja_el_servicio_andando(entorno):
     assert f"ExecStart={entorno.repo}/.venv/bin/cassette serve" in unidad and "@" not in unidad
     assert (entorno.home / ".local/bin/cassette").resolve() == (entorno.repo / ".venv/bin/cassette").resolve()
     llamadas = entorno.llamadas()
-    assert f"pip install -q -e {entorno.repo}" in llamadas
+    assert f"pip install -q -e {entorno.repo}[webrtc]" in llamadas        # aiortc: la web escucha directo de la PC
     assert "systemctl --user enable cassette-fm" in llamadas
     # reiniciar y no solo arrancar: una radio ya levantada sigue con el código viejo
     assert "systemctl --user restart cassette-fm" in llamadas
     assert "cassette status" in llamadas, "tiene que comprobar que el servicio responde"
     assert not (entorno.dropin_bus.parent).exists() and not (entorno.home / ".config/cassette-fm").exists()
+
+
+def test_si_aiortc_no_se_puede_instalar_la_radio_se_instala_igual_sin_el_extra(entorno):
+    _escribir(entorno.repo / ".venv" / "bin" / "pip",
+              '#!/bin/sh\necho "pip $*" >> "$LOG"\ncase "$*" in *webrtc*) exit 1 ;; esac\n')
+    r = entorno.correr("instalar-radio.sh")
+    assert r.returncode == 0, r.stderr
+    llamadas = entorno.llamadas()
+    assert f"pip install -q -e {entorno.repo}[webrtc]" in llamadas and f"pip install -q -e {entorno.repo}" in llamadas
+    assert "aiortc" in r.stderr and "systemctl --user restart cassette-fm" in llamadas
 
 
 def test_la_radio_no_instala_nada_del_escritorio(entorno):

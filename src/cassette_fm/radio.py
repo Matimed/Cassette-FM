@@ -113,6 +113,8 @@ class Radio:
         self.encendida = False
         # cuántas conexiones de audio hay por la red (LAN y sitio central): lo conecta el servicio a los `Difusores`
         self.oyentes_red: Callable[[], int] = lambda: 0
+        # si esta PC puede dar el audio por WebRTC (aiortc instalado): lo conecta el servicio; la web solo lo intenta si es true
+        self.webrtc: Callable[[], bool] = lambda: False
         self.ultima_sintonia = 0.0        # cuándo se eligió emisora por última vez: el vigilante no duerme en esa gracia
         # la emisora de otra cadena sintonizada (o recordada si la radio se durmió): (usuario, emisora, ajuste del reloj).
         # Solo vive acá: no se guarda en `Estado` ni sobrevive a un reinicio. Sintonizar una propia la olvida.
@@ -413,6 +415,7 @@ class Radio:
                 "aviso": self._aviso_vigente(),
                 "fuera_del_aire": self._fuera_del_aire and self.encendida and self._ajena is not None,
                 "spotify": bool(self._puede_spotify()),
+                "webrtc": bool(self.webrtc()),
             } | ({"monitor_local": self._router.local_monitor_enabled, "oyentes": self.oyentes(),
                   "oyentes_red": self.oyentes_red()} if self._router is not None else {})
 
