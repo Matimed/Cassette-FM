@@ -66,6 +66,9 @@ CALIDADES = (32, 64, 96, 160)
 # espera el resultado de la orden, así el error llega como error y no como "no respondió"
 _ESPERA_PEDIDO_ORDEN = 7.0
 _ESPERA_WEBRTC = 10.0          # lo que la PC espera armar una conexión WebRTC (el sitio espera 15 s la orden)
+# una oferta que esperó más que esto detrás de otra ya no se arma: el sitio dejaría de esperarla antes de la respuesta (y la
+# web ya cayó al stream a los 8 s); armarla dejaría un oyente fantasma que hasta podría desplazar a uno de verdad
+_OFERTA_VIEJA = 5.0
 _MAX_LOGO = 4 * 1024 * 1024    # lo más grande que se baja de un logo ajeno
 MAX_MENSAJE = 16 * 1024 * 1024  # lo más grande que el sitio acepta por el control
 RECHAZADO = "el sitio no reconoce esta PC: registrala con `cassette registrar`"
@@ -594,7 +597,7 @@ class PuenteSitio:
         if tipo in ("sintonizar", "siguiente", "anterior", "crear_emisora"):
             self._ordenes.put((ws, mensaje))
         elif tipo == "webrtc":
-            self._webrtc_ordenes.put((ws, mensaje))
+            self._webrtc_ordenes.put((ws, mensaje, self._reloj()))
         elif tipo == "pedir_icono":
             nombre = mensaje.get("estacion")
             if isinstance(nombre, str) and nombre not in self._logos_pendientes:
@@ -831,8 +834,11 @@ class PuenteSitio:
             item = self._webrtc_ordenes.get()
             if item is None:
                 return
-            ws, mensaje = item
-            respuesta = self._webrtc_responder(mensaje)
+            ws, mensaje, llegada = item
+            if self._reloj() - llegada > _OFERTA_VIEJA:
+                respuesta = {"ok": False, "error": "la oferta WebRTC esperó demasiado"}
+            else:
+                respuesta = self._webrtc_responder(mensaje)
             try:
                 self._mandar(ws, {"tipo": "resultado", "id": mensaje.get("id"), **respuesta})
             except (ConnectionClosed, OSError):

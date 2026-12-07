@@ -1927,3 +1927,24 @@ def test_una_webrtc_lenta_no_demora_un_sintonizar(relay, armar):
     finally:
         receptor.soltar.set()
     assert relay.recibir_tipo(c, "resultado")["id"] == "w1"
+
+
+def test_una_oferta_webrtc_que_espero_demasiado_detras_de_otra_no_se_arma(relay, armar):
+    receptor = ReceptorWebRTCFalso()
+    receptor.soltar = threading.Event()
+    desfase = [0.0]
+    puente = armar(reloj=lambda: time.monotonic() + desfase[0])
+    puente.webrtc = receptor
+    c = relay.control()
+    try:
+        relay.mandar(c, {"tipo": "webrtc", "id": "w1", "sdp": "v=0"})
+        assert esperar(lambda: receptor.recibidos)
+        relay.mandar(c, {"tipo": "webrtc", "id": "w2", "sdp": "v=0"})
+        assert esperar(lambda: puente._webrtc_ordenes.qsize() == 1)
+        desfase[0] = 6.0                           # w2 quedó 6 s en la cola detrás de w1
+    finally:
+        receptor.soltar.set()
+    assert relay.recibir_tipo(c, "resultado")["id"] == "w1"
+    assert relay.recibir_tipo(c, "resultado") == {"tipo": "resultado", "id": "w2", "ok": False,
+                                                  "error": "la oferta WebRTC esperó demasiado"}
+    assert len(receptor.recibidos) == 1
