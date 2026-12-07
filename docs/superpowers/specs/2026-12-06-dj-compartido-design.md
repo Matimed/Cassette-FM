@@ -57,8 +57,8 @@ Lo que el usuario quiere:
    - Tope: **un pedido pendiente por oyente y por emisora**. El dueño no tiene tope.
    - Desactivada: el pedido de un oyente es solo suyo (como hoy). Mientras su agenda difiere de la compartida, esa PC **no
      toca los clips compartidos** de esa emisora y no se anuncia.
-   - El anuncio del pedido lo fabrica quien pidió, si tiene DJ; si no, cualquier otro oyente que pueda. Puede nombrar a quien
-     pidió («un pedido de Juan»).
+   - El anuncio del pedido lo fabrica cualquier oyente con DJ que lo reserve primero (decidido por el usuario: sin prioridad
+     para quien pidió). Puede nombrar a quien pidió («un pedido de Juan»).
    - Solo emisoras de Spotify en esta entrega.
 7. **Formas elegidas** (ver Enfoques): el plan de cortes se **calcula igual en todas las PCs** y los clips viajan por **R2**.
 
@@ -130,7 +130,7 @@ Lo que el usuario quiere:
    (un tema más largo no se acepta como pedido del público). El `plegar` por lo que midió una PC queda solo como ajuste
    local; en la agenda compartida el pedido dura lo nominal, salvo que alguien lo corte con `saltar`.
 2. **El anuncio del pedido** («ahora un pedido de Juan») es un **corte extra** fuera del plan calculado, justo antes del
-   pedido. Se reserva primero para quien pidió durante un plazo corto y, si no lo toma, para cualquier oyente con DJ. Los
+   pedido. Lo reserva cualquier oyente con DJ, como cualquier otro corte (sin prioridad para quien pidió). Los
    cortes del plan que caen demasiado cerca de ese corte extra se descartan de forma determinista (todas las PCs descartan
    los mismos).
 3. **Sin convivencia de versiones:** se sube `PROTOCOLO` y el despliegue es coordinado. La radio estable (v0.1.0, en
