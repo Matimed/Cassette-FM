@@ -200,6 +200,16 @@ def _agenda(estacion: _Estacion) -> dict:
             "pedidos": [{"id": p.id, "inicio": p.inicio, "tema": p.tema, "de": p.de} for p in pedidos]}
 
 
+def destino_en(nombre: str, catalogo: dict, agenda: dict | None, instante: float) -> str | None:
+    """La clave (la URI, o el id de una pieza MP3) del tema que suena en `instante` según la agenda guardada, o None si
+    la emisora no tiene temas. Es el destino de un corte de la voz que empieza en `instante`."""
+    estacion = _estacion(nombre, catalogo, agenda or {})
+    if estacion is None:
+        return None
+    pista, _ = next(_secuencia(estacion, instante))
+    return pista.clave
+
+
 # --- las operaciones ---
 
 def aplicar(agenda: dict, op: dict, de: str, ahora: float, catalogo: dict, es_dueno: bool) -> dict | str:

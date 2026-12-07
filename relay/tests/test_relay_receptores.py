@@ -768,7 +768,7 @@ def test_pedir_emisora_devuelve_catalogo_y_agenda():
                          "temas": [tema()]},
             "agenda": {"version": "a1", "corrimiento": 12.5,
                        "pedidos": [{"id": ANY, "inicio": 30, "tema": tema(), "de": None}]},
-            "desfase_dueno": 2.5}
+            "desfase_dueno": 2.5, "voces": []}
         sin_agenda = await pedir(ws, "ana", "Jazz", "p2")
         assert sin_agenda["id"] == "p2" and sin_agenda["ok"] is True and sin_agenda["agenda"] is None
         assert not ws_ana.closed

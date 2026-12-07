@@ -17,6 +17,7 @@ from .piezas import Piezas
 from .receptores import MAX_LOGO, Receptores
 from .s3 import S3
 from .trafico import Trafico
+from .voces import Voces
 from .turn import TURN, Turn
 
 _log = logging.getLogger("cassette_relay.app")
@@ -28,6 +29,7 @@ CADENAS = web.AppKey("cadenas", Cadenas)
 RECEPTORES = web.AppKey("receptores", Receptores)
 TRAFICO = web.AppKey("trafico", Trafico)
 PIEZAS = web.AppKey("piezas", Piezas)       # solo existe si el sitio tiene almacenamiento S3 (`ajustes.s3`)
+VOCES = web.AppKey("voces", Voces)          # ídem
 
 WEB_POR_DEFECTO = Path(__file__).resolve().parent.parent / "web"
 
@@ -43,7 +45,7 @@ def crear_app(ajustes: Ajustes, almacen: Almacen, web_dir: Path | None = None, s
     cadenas = Cadenas(almacen, lambda cuenta_id: cuentas.cuenta(cuenta_id) is not None)
     # con la cadencia del índice de piezas: guardar más seguido no deja que Neon se suspenda mientras alguien escucha
     trafico = Trafico(almacen, ajustes, guardar_cada_segundos=ajustes.piezas_guardar_cada)
-    piezas = None
+    piezas = voces = None
     s3_propio = None                    # el que arma el sitio: su sesión HTTP se abre al arrancar y se cierra al terminar
     if ajustes.s3 is not None:
         if s3 is None:
@@ -51,8 +53,10 @@ def crear_app(ajustes: Ajustes, almacen: Almacen, web_dir: Path | None = None, s
             s3 = s3_propio = S3(c.endpoint, c.region, c.bucket, c.clave_id, c.secreto, sesion=None)
         piezas = Piezas(s3, ajustes)
         app[PIEZAS] = piezas
+        voces = Voces(s3, piezas)
+        app[VOCES] = voces
     receptores = Receptores(ajustes, cuentas, cadenas, contar=trafico.sumar,    # lo que se manda a las PCs también cuenta
-                            piezas=piezas)
+                            piezas=piezas, voces=voces)
     app[AJUSTES] = ajustes
     app[ALMACEN] = almacen
     app[CUENTAS] = cuentas
@@ -87,6 +91,7 @@ def crear_app(ajustes: Ajustes, almacen: Almacen, web_dir: Path | None = None, s
             await piezas.cargar(almacen)        # no lanza; si la base no contesta, la tarea reintenta (ya cargada, no hace nada)
             tareas.append(asyncio.create_task(cargar_y_reconciliar(), name="piezas-reconciliar"))
             tareas.append(asyncio.create_task(piezas.guardar_periodico(almacen), name="piezas-guardar"))
+            tareas.append(asyncio.create_task(voces.limpiar(), name="voces-limpiar"))
     app.on_startup.append(al_arrancar)
 
     async def al_responder(request: web.Request, respuesta: web.StreamResponse) -> None:

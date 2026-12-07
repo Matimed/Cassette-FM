@@ -120,6 +120,13 @@ class Piezas:
             for clave in claves:
                 por_rubro[clave] = por_rubro.get(clave, 0) + n
 
+    def contar_voz(self, rubro: str, n: int) -> None:
+        """Las voces compartidas (`voces.py`) gastan de la misma cuota que las piezas: cada link firmado y cada pedido al
+        almacenamiento suma `n` al rubro (del mes y, si tiene tope diario, del día)."""
+        if rubro not in RUBROS or type(n) is not int or n < 0:
+            raise ValueError("rubro o cantidad que no se pueden contar")
+        self._sumar(rubro, n)
+
     def uso_del_mes(self) -> dict[str, int]:
         uso = self._uso.get(self._mes(), {})
         return {**{rubro: uso.get(rubro, 0) for rubro in RUBROS}, "almacenamiento": self._bytes}

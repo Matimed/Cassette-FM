@@ -37,6 +37,14 @@ def test_url_subida_firma_tamano_y_tipo():
     assert "X-Amz-Expires=300" in url
 
 
+def test_url_subida_sin_tamano_firma_solo_el_tipo():
+    """Las voces se reservan antes de fabricarse: el tamaño no se conoce y el sitio lo verifica después."""
+    url, encabezados = _s3().url_subida("voces/1/abc.opus", None, vence=90)
+    assert encabezados == {"Content-Type": "audio/ogg"}
+    assert "X-Amz-SignedHeaders=content-type%3Bhost" in url
+    assert "X-Amz-Expires=90" in url
+
+
 def test_url_bajada_vence_a_los_120_s():
     url = _s3().url_bajada("temas/1/abc.opus")
     assert "X-Amz-Expires=120" in url and "X-Amz-SignedHeaders=host" in url

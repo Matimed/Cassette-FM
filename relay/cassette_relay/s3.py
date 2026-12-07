@@ -112,10 +112,13 @@ class S3:
     def _url(self, clave: str = "") -> str:
         return f"{self._endpoint}/{quote(self._bucket, safe='')}" + (f"/{quote(clave, safe='/')}" if clave else "")
 
-    def url_subida(self, clave: str, tamano: int, vence: int = 300) -> tuple[str, dict[str, str]]:
+    def url_subida(self, clave: str, tamano: int | None, vence: int = 300) -> tuple[str, dict[str, str]]:
         """El link para que la PC suba la pieza con un PUT y los encabezados que tiene que mandar (el tamaño y el tipo
-        quedan firmados: con otro tamaño el almacenamiento lo rechaza)."""
-        encabezados = {"Content-Length": str(tamano), "Content-Type": TIPO_PIEZA}
+        quedan firmados: con otro tamaño el almacenamiento lo rechaza). Con `tamano=None` solo se firma el tipo: es
+        para lo que se reserva antes de saber cuánto pesa (las voces), y quien lo pide verifica el tamaño después."""
+        encabezados = {"Content-Type": TIPO_PIEZA}
+        if tamano is not None:
+            encabezados = {"Content-Length": str(tamano), **encabezados}
         url = presignar("PUT", self._url(clave), self._region, self._clave_id, self._secreto, self._reloj(), vence,
                         encabezados)
         return url, encabezados

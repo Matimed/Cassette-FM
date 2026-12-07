@@ -239,13 +239,14 @@ class S3Falso:
         self.subidas: list[tuple[str, int]] = []       # (clave, tamaño) de cada link de subida firmado
         self.bajadas: list[str] = []
         self.heads = 0
-        self.listados = 0
+        self.listados = 0                               # los listados de las piezas (`temas/`)
+        self.listados_voces = 0                         # y los de las voces (`voces/`)
         self.falla_al_borrar = False
 
-    def url_subida(self, clave, tamano, vence=300):
+    def url_subida(self, clave, tamano=None, vence=300):
         self.subidas.append((clave, tamano))
         return (f"https://s3.falso/{clave}?firma=sube&vence={vence}",
-                {"Content-Length": str(tamano), "Content-Type": "audio/ogg"})
+                {**({"Content-Length": str(tamano)} if tamano is not None else {}), "Content-Type": "audio/ogg"})
 
     def url_bajada(self, clave, vence=120):
         self.bajadas.append(clave)
@@ -262,7 +263,10 @@ class S3Falso:
         self.objetos.pop(clave, None)
 
     async def listar(self, prefijo):
-        self.listados += 1
+        if prefijo.startswith("voces/"):
+            self.listados_voces += 1
+        else:
+            self.listados += 1
         return sorted((k, n, self.modificados.get(k, 0.0)) for k, n in self.objetos.items() if k.startswith(prefijo))
 
     def subir(self, clave, tamano=None):

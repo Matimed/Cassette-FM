@@ -25,6 +25,18 @@ la `bienvenida` de la PC que publica trae además `agendas_propias {emisora: age
 `saltar` también vale en las emisoras MP3 (sin pedidos) y, de un oyente que no es el dueño, solo para cortar un pedido
 suyo que está sonando.
 
+Voces compartidas (protocolo 4): cada corte del DJ de una emisora publicada tiene una sola voz, que fabrica el primero que
+la reserva y oyen todos (ver `voces.py`; sin almacenamiento el sitio contesta `sin_voces`). Hora del sitio en todos los
+instantes. `reservar_corte {id, usuario, emisora, corte: {id (16 hex), inicio_tema, extra?}}`, de quien está sintonizado en
+esa emisora o es su dueño (`extra: true`, el corte de `cassette dj ahora`, solo del dueño), contesta `corte_reservado {id,
+ok: true, recientes, vence, subida: {url, encabezados}}` al primero y `{id, ok: false, estado}` con `estado` en `ocupado`
+(más `hasta`), `lista`, `cortado`, `tarde`, `limite` y, por no valer, `invalido`, `no_existe`, `no_sintonizado`,
+`solo_dueno`, `muchas` (cuentan en el mismo tope por minuto que las operaciones de la agenda) y `sin_voces`. La subida es un PUT con esos
+encabezados (el tamaño no se firma: el sitio lo verifica). `voz_lista {usuario, emisora, corte, inicio_voz, duracion,
+usados}` (sin `id`, no se contesta), de quien reservó ese corte, y el sitio reparte `voz {usuario, emisora, corte,
+inicio_tema, inicio_voz, duracion, destino, url}` a las demás PC sintonizadas y a las del dueño. La respuesta `emisora`
+suma `"voces"`: las vigentes, con los mismos campos menos los de la emisora.
+
 Audio directo por WebRTC (ntqx): `webrtc {id, sdp, ice_servers}`, del sitio al receptor que pidió la web (sale de
 `POST /api/webrtc`, con el SDP de la oferta y los `iceServers` que armó `turn.py`). La PC contesta `resultado {ok, sdp}` con
 la respuesta ya con sus candidatos, o `{ok: false, error}`; se espera `espera_webrtc` s (la negociación tarda más que una
@@ -36,6 +48,7 @@ import itertools
 import json
 import logging
 import math
+import re
 import time
 import urllib.parse
 from collections.abc import Callable
@@ -43,7 +56,7 @@ from typing import Protocol
 
 from aiohttp import WSMsgType, web
 
-from .agenda_compartida import validar_operacion
+from .agenda_compartida import destino_en, validar_operacion
 from .almacen import Pc
 from .config import CALIDADES, PROTOCOLO, Ajustes
 from .cuentas import Cuentas
@@ -51,6 +64,7 @@ from .emisoras_nuevas import origenes_validos, sdp_valido
 from .oyentes import Oyentes
 from .piezas import Piezas
 from .presencia import directorio, escuchando, sintonia_de, sintonia_valida, version
+from .voces import Voces
 
 _log = logging.getLogger("cassette_relay.receptores")
 
@@ -68,6 +82,11 @@ _MAX_PIEZA = 50_000_000              # bytes por pieza (`piezas.MAX_BYTES`)
 _RESPUESTA_PIEZAS = {"consultar_piezas": "piezas_estado", "reservar_pieza": "reserva", "pieza_subida": "pieza_verificada",
                      "pedir_piezas": "piezas"}
 _MAX_NOMBRE = 100
+_ANTICIPO_CORTE = 3600.0             # s: cuánto antes del corte se puede reservar
+_MAX_DURACION_VOZ = 120.0            # s: lo más que dura el clip de una voz
+_MAX_USADOS = 20                     # ingredientes que dice haber usado la voz
+_MAX_USADO = 40                      # caracteres de cada uno
+_CORTE_ID = re.compile(r"[0-9a-f]{16}")
 DURACION_AVISO = 120                 # s: cuánto dura el aviso de falla de la PC (igual que `radio.DURACION_AVISO` en la PC)
 _MAX_AVISO = 200                     # caracteres del texto del aviso de la PC que se muestra en la web
 _VENTANA = 60.0                      # s de la ventana del tope de `pedir_emisora`
@@ -164,6 +183,11 @@ def _apagada(receptor: "Receptor") -> bool:
     return (receptor.estado or {}).get("encendida") is False
 
 
+def _numero_finito(valor: object) -> bool:
+    """Un número (no booleano) que no es nan ni infinito."""
+    return isinstance(valor, (int, float)) and not isinstance(valor, bool) and math.isfinite(valor)
+
+
 def _entero(valor: object) -> bool:
     """Un entero (no booleano) de 0 para arriba."""
     return isinstance(valor, int) and not isinstance(valor, bool) and valor >= 0
@@ -251,6 +275,7 @@ class Receptor:
         self._contar = contar
         self._pedidos_emisora: collections.deque[float] = collections.deque()   # cuándo (con `reloj`) pidió ajenas
         self._operaciones: collections.deque[float] = collections.deque()       # cuándo (con `reloj`) operó la agenda
+        self._cortes: collections.deque[float] = collections.deque()            # cuándo (con `reloj`) pidió algo de las voces
         # (cuándo con `reloj`, bytes) de cada respuesta ok a `pedir_emisora`, de la última hora
         self._bytes_emisora: collections.deque[tuple[float, int]] = collections.deque()
         self._avisos: dict[str, float] = {}           # el último aviso de cada clase, para no llenar el log
@@ -441,6 +466,10 @@ class Receptor:
             await self._operacion(conexion, mensaje)
         elif tipo in _RESPUESTA_PIEZAS:
             self._mensaje_de_piezas(conexion, tipo, mensaje)
+        elif tipo == "reservar_corte":
+            self._reservar_corte(conexion, mensaje)
+        elif tipo == "voz_lista":
+            self._voz_lista(mensaje)
         elif tipo == "origenes":
             self._origenes_nuevos(mensaje)
         elif tipo == "latido":
@@ -602,9 +631,124 @@ class Receptor:
             conexion.mandar({"tipo": "emisora", "id": ident, "ok": False, "error": "esa emisora no existe"})
             return
         self.servida = ((usuario, emisora), respuesta["catalogo"], _version((respuesta.get("agenda") or {}).get("version")))
-        enviado = {"tipo": "emisora", "id": ident, **{k: v for k, v in respuesta.items() if k != "tipo"}}
+        enviado = {"tipo": "emisora", "id": ident, **{k: v for k, v in respuesta.items() if k != "tipo"},
+                   "voces": self._grupo.voces_de(dueno, emisora)}
         gastados.append((ahora, _largo(enviado)))
         conexion.mandar(enviado)
+
+    # --- voces ---
+
+    def _tope_de_voces(self) -> bool:
+        """Anota un pedido de voces de esta PC en la ventana de un minuto; False, sin anotarlo, si ya hizo
+        `max_operaciones_minuto` (cuentan también los que no valen: contestarlos cuesta)."""
+        ahora = self._reloj()
+        recientes = self._cortes
+        while recientes and ahora - recientes[0] >= _VENTANA:
+            recientes.popleft()
+        if len(recientes) >= self._a.max_operaciones_minuto:
+            self._avisar_poco("voces de más", f"más de {self._a.max_operaciones_minuto} pedidos de voces por minuto")
+            return False
+        recientes.append(ahora)
+        return True
+
+    @staticmethod
+    def _corte_valido(corte: object, ahora: float) -> dict | None:
+        """`{"id", "inicio_tema", "extra"}` del `corte` de un `reservar_corte` si cumple la forma (id de 16 hex en
+        minúscula, `inicio_tema` finito y a lo sumo una hora adelante, `extra` booleano si viene); None si no."""
+        if not isinstance(corte, dict):
+            return None
+        ident, inicio, extra = corte.get("id"), corte.get("inicio_tema"), corte.get("extra", False)
+        if not (isinstance(ident, str) and _CORTE_ID.fullmatch(ident) and isinstance(extra, bool)):
+            return None
+        if (isinstance(inicio, bool) or not isinstance(inicio, (int, float)) or not math.isfinite(inicio)
+                or inicio > ahora + _ANTICIPO_CORTE):
+            return None
+        return {"id": ident, "inicio_tema": float(inicio), "extra": extra}
+
+    def _reservar_corte(self, conexion: _Control, mensaje: dict) -> None:
+        """`reservar_corte` de la PC: el corte de una emisora para fabricar su voz. Solo de quien está sintonizado en esa
+        emisora o es su dueño. Siempre se contesta con `corte_reservado`, salvo que ni siquiera traiga un `id`."""
+        ident = mensaje.get("id")
+        if not _texto(ident, _MAX_ID):
+            self._avisar_poco("reservar_corte inválido", "reservar_corte sin un id que se entienda; se ignora")
+            return
+
+        def fallar(estado: str, **campos) -> None:
+            conexion.mandar({"tipo": "corte_reservado", "id": ident, "ok": False, "estado": estado, **campos})
+
+        voces = self._grupo.voces
+        if voces is None:
+            fallar("sin_voces")
+            return
+        if not self._tope_de_voces():
+            fallar("muchas")
+            return
+        usuario, emisora = mensaje.get("usuario"), mensaje.get("emisora")
+        corte = self._corte_valido(mensaje.get("corte"), voces.ahora())
+        if corte is None or not (_texto(usuario, _MAX_NOMBRE) and _texto(emisora, _MAX_NOMBRE)):
+            fallar("invalido")
+            return
+        quien, dueno = self._cuentas.cuenta(self.pc.cuenta_id), self._cuentas.por_usuario(usuario)
+        catalogo = self._cadenas.catalogo_de(dueno.id, emisora) if dueno is not None else None
+        if quien is None or catalogo is None:
+            fallar("no_existe")
+            return
+        es_dueno = dueno.id == quien.id
+        if not es_dueno and sintonia_de(self) != (usuario, emisora):
+            fallar("no_sintonizado")
+            return
+        if corte["extra"] and not es_dueno:
+            fallar("solo_dueno")
+            return
+        try:
+            destino = destino_en(emisora, catalogo, self._cadenas.agenda_de(dueno.id, emisora), corte["inicio_tema"] + 0.5)
+        except Exception:
+            _log.exception("PC %d: no se pudo calcular el destino de un corte", self.pc.id)
+            destino = None
+        respuesta = voces.reservar(dueno.id, emisora, corte["id"], corte["inicio_tema"], quien.id,
+                                   receptor=self.pc.id, destino=destino)
+        conexion.mandar({"tipo": "corte_reservado", "id": ident, **respuesta})
+
+    def _voz_lista(self, mensaje: dict) -> None:
+        """`voz_lista` de la PC que reservó el corte y ya subió el clip. No se contesta: lo que vale se reparte como
+        `voz` a las demás PC, y lo que no, se ignora con un aviso."""
+        voces = self._grupo.voces
+        if voces is None:
+            return
+        if not self._tope_de_voces():
+            return
+        usuario, emisora, corte = mensaje.get("usuario"), mensaje.get("emisora"), mensaje.get("corte")
+        inicio_voz, duracion, usados = mensaje.get("inicio_voz"), mensaje.get("duracion"), mensaje.get("usados")
+        dueno = self._cuentas.por_usuario(usuario) if _texto(usuario, _MAX_NOMBRE) else None
+        if (dueno is None or not _texto(emisora, _MAX_NOMBRE) or not isinstance(corte, str) or not _CORTE_ID.fullmatch(corte)
+                or not _numero_finito(inicio_voz) or not _numero_finito(duracion) or not 0 < duracion <= _MAX_DURACION_VOZ
+                or not isinstance(usados, list) or len(usados) > _MAX_USADOS
+                or not all(_texto(u, _MAX_USADO) for u in usados)):
+            self._avisar_poco("voz_lista inválido", "voz_lista inválido; se ignora")
+            return
+        quien = self._cuentas.cuenta(self.pc.cuenta_id)
+        catalogo = self._cadenas.catalogo_de(dueno.id, emisora)
+        if quien is None or catalogo is None:
+            return
+        cantidad = (catalogo.get("dj") or {}).get("recientes_cantidad", 6)
+        self._grupo.correr(self._entregar_voz(voces, dueno, emisora, corte, quien.id, float(inicio_voz), float(duracion),
+                                              list(usados), cantidad))
+
+    async def _entregar_voz(self, voces: Voces, dueno, emisora: str, corte: str, quien: int, inicio_voz: float,
+                            duracion: float, usados: list[str], cantidad: int) -> None:
+        try:
+            voz = await voces.lista(dueno.id, emisora, corte, quien, inicio_voz, duracion, usados,
+                                    receptor=self.pc.id, recientes_cantidad=cantidad)
+        except Exception:
+            _log.exception("PC %d: no se pudo registrar una voz", self.pc.id)
+            return
+        if voz is None:
+            self._avisar_poco("voz_lista sin entrega", "voz_lista de un corte que no reservó, o sin su clip; se ignora")
+            return
+        try:
+            self._grupo.repartir_voz(self, dueno, emisora, voz)
+        except Exception:
+            _log.exception("PC %d: no se pudo repartir una voz", self.pc.id)
 
     # --- piezas ---
 
@@ -799,9 +943,10 @@ class Receptor:
 class Receptores:
     def __init__(self, ajustes: Ajustes, cuentas: Cuentas, cadenas: Cadenas,
                  reloj: Callable[[], float] = time.monotonic, contar: Callable[[int], None] = lambda n: None,
-                 piezas: Piezas | None = None):
+                 piezas: Piezas | None = None, voces: Voces | None = None):
         self._a = ajustes
         self.piezas = piezas                           # None: el sitio no tiene almacenamiento de piezas
+        self.voces = voces                             # None: sin almacenamiento, sin voces
         self._contar = contar
         self._cuentas = cuentas
         self._cadenas = cadenas
@@ -949,6 +1094,39 @@ class Receptores:
             pendientes = r.pendientes
             if r.en_linea and pendientes is not None and pendientes["usuario"] == dueno.usuario:
                 r.empujar_piezas([{"id": i, "estado": "fuera_del_aire"} for i in pendientes["ids"]])
+
+    # --- voces ---
+
+    def _mensaje_de_voz(self, voz: dict, url: str) -> dict:
+        return {"corte": voz["corte"], "inicio_tema": voz["inicio_tema"], "inicio_voz": voz["inicio_voz"],
+                "duracion": voz["duracion"], "destino": voz["destino"], "url": url}
+
+    def voces_de(self, dueno, emisora: str) -> list[dict]:
+        """Las voces vigentes de la emisora para la respuesta `emisora`, cada una con su link de bajada (que cuenta en
+        las cuotas); las que no se pueden firmar (sitio cortado) no van."""
+        if self.voces is None:
+            return []
+        resultado = []
+        for voz in self.voces.vigentes(dueno.id, emisora):
+            url = self.voces.bajada(voz["clave"])
+            if url is not None:
+                resultado.append(self._mensaje_de_voz(voz, url))
+        return resultado
+
+    def repartir_voz(self, origen: "Receptor", dueno, emisora: str, voz: dict) -> None:
+        """Una voz nueva (la que devolvió `Voces.lista`): `voz` a las PC en línea sintonizadas en la emisora y a las del
+        dueño (con la radio prendida), cada una con su link. No a la que la fabricó, que ya la tiene."""
+        if self.voces is None:
+            return
+        destinatarios = {r.pc.id: r for r in self._sintonizados(dueno.usuario, emisora, origen.pc.id)}
+        destinatarios.update({r.pc.id: r for r in self.de_cuenta(dueno.id) if r.en_linea and r.pc.id != origen.pc.id})
+        for r in destinatarios.values():
+            if _apagada(r):
+                continue
+            url = self.voces.bajada(voz["clave"])
+            if url is None:                             # el sitio se cortó: no se firma más
+                return
+            r.avisar({"tipo": "voz", "usuario": dueno.usuario, "emisora": emisora, **self._mensaje_de_voz(voz, url)})
 
     # --- cambios en las cadenas ---
 

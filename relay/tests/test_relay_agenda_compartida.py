@@ -8,7 +8,7 @@ import pytest
 from ayudas_relay import emisora, tema
 from cassette_fm import agenda as agenda_pc
 from cassette_fm.biblioteca import Estacion, Pedido, Pista
-from cassette_relay.agenda_compartida import EPOCA, OPERACIONES, aplicar, validar_operacion
+from cassette_relay.agenda_compartida import EPOCA, OPERACIONES, aplicar, destino_en, validar_operacion
 from cassette_relay.cadenas import MAX_PEDIDOS
 
 AHORA = EPOCA + 100_000.0
@@ -383,3 +383,24 @@ BASE = {"usuario": "ana", "emisora": "Rock"}
 ])
 def test_validar_operacion_rechaza_basura(basura):
     assert validar_operacion(basura) is None
+
+
+# --- destino_en: el tema que suena en un instante ---
+
+@pytest.mark.parametrize("agenda", [
+    vacia(), {"corrimiento": 37.5, "pedidos": []}, con_pedido(inicio=AHORA - 60), con_pedido(inicio=AHORA + 600),
+    {"corrimiento": 5.0, "pedidos": [
+        {"id": "a", "inicio": AHORA - 4000, "tema": tema(uri(50), duracion=100.0), "de": "x"},
+        {"id": "b", "inicio": AHORA + 900, "tema": tema(uri(51), duracion=150.0), "de": "y"}]},
+], ids=["vacia", "adelantada", "pedido-sonando", "pedido-futuro", "vencido-y-futuro"])
+def test_destino_en_da_lo_mismo_que_la_secuencia_de_la_pc(agenda):
+    for instante in (AHORA, AHORA + 450.5, AHORA + 650.0, AHORA + 2000.3):
+        esperado = _primeros(_estacion_pc(agenda), instante, 1)[0][0]
+        assert destino_en("Rock", catalogo(), agenda, instante) == esperado
+
+
+def test_destino_en_de_un_pedido_y_sin_agenda_ni_temas():
+    agenda = con_pedido(inicio=AHORA + 600, n=77)
+    assert destino_en("Rock", catalogo(), agenda, AHORA + 600.5) == uri(77)
+    assert destino_en("Rock", catalogo(), None, AHORA) == destino_en("Rock", catalogo(), vacia(), AHORA)
+    assert destino_en("Rock", {"tipo": "spotify", "temas": []}, vacia(), AHORA) is None
