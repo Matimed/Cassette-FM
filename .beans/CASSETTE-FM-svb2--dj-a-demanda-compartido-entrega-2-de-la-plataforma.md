@@ -1,10 +1,11 @@
 ---
 # CASSETTE-FM-svb2
 title: DJ a demanda compartido (entrega 2 de la plataforma)
-status: todo
+status: in-progress
 type: feature
+priority: normal
 created_at: 2026-12-01T14:55:25Z
-updated_at: 2026-12-01T14:55:25Z
+updated_at: 2026-12-07T03:23:43Z
 parent: CASSETTE-FM-k960
 blocked_by:
     - CASSETTE-FM-iep1
