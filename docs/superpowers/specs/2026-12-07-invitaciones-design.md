@@ -1,6 +1,6 @@
 # Invitaciones: prestar tu receptor por WebRTC — diseño
 
-Fecha: 07/12/2026. Estado: **borrador, a aprobar por el usuario**. Rama: `cadenas-compartidas`, dentro de la entrega en curso
+Fecha: 07/12/2026. Estado: **aprobado por el usuario el 07/12/2026** (pidió ejecutar el plan). Rama: `cadenas-compartidas`, dentro de la entrega en curso
 (antes del merge a main, CASSETTE-FM-dmha).
 
 Antecedentes: [plataforma social](2026-11-26-plataforma-social-design.md), escuchar tu receptor por WebRTC (CASSETTE-FM-ntqx,

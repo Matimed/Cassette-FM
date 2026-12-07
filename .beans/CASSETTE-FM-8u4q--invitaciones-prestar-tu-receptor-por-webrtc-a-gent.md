@@ -1,10 +1,11 @@
 ---
 # CASSETTE-FM-8u4q
 title: 'Invitaciones: prestar tu receptor por WebRTC a gente sin cuenta'
-status: todo
+status: in-progress
 type: feature
+priority: normal
 created_at: 2026-12-07T06:25:20Z
-updated_at: 2026-12-07T06:25:20Z
+updated_at: 2026-12-07T22:53:23Z
 parent: CASSETTE-FM-k960
 blocking:
     - CASSETTE-FM-dmha
