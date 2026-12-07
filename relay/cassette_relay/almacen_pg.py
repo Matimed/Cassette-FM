@@ -1,10 +1,11 @@
 """Almacén del sitio central sobre Postgres (asyncpg). Cumple la interfaz `Almacen` de `almacen.py`."""
 import json
 import secrets
+import time
 
 import asyncpg
 
-from cassette_relay.almacen import Cuenta, EmisoraGuardada, Pc
+from cassette_relay.almacen import GRACIA_INVITACIONES, Cuenta, EmisoraGuardada, Invitacion, Pc
 from cassette_relay.piezas import Pieza
 
 # se crean con IF NOT EXISTS: conectar a una base que ya tiene datos no los toca
@@ -27,6 +28,17 @@ CREATE TABLE IF NOT EXISTS links (
     tipo text NOT NULL,
     cuenta_id bigint NOT NULL REFERENCES cuentas ON DELETE CASCADE,
     vence double precision NOT NULL
+);
+CREATE TABLE IF NOT EXISTS invitaciones (
+    id bigserial PRIMARY KEY,
+    cuenta_id bigint NOT NULL REFERENCES cuentas ON DELETE CASCADE,
+    pc_id bigint NOT NULL REFERENCES pcs ON DELETE CASCADE,
+    nombre text NOT NULL,
+    control boolean NOT NULL,
+    huella text NOT NULL UNIQUE,
+    creada double precision NOT NULL,
+    vence double precision,
+    cortada double precision
 );
 CREATE TABLE IF NOT EXISTS emisoras (
     cuenta_id bigint NOT NULL REFERENCES cuentas ON DELETE CASCADE,
@@ -78,6 +90,11 @@ _BLOQUEO_ESQUEMA = 7_300_001     # número arbitrario: serializa la creación de
 async def _preparar_conexion(conexion: asyncpg.Connection) -> None:
     # jsonb entra y sale como objetos de Python
     await conexion.set_type_codec("jsonb", encoder=json.dumps, decoder=json.loads, schema="pg_catalog")
+
+
+def _invitacion(fila) -> Invitacion:
+    return Invitacion(fila["id"], fila["cuenta_id"], fila["pc_id"], fila["nombre"], fila["control"], fila["creada"],
+                      fila["vence"], fila["cortada"])
 
 
 def _cuenta(fila) -> Cuenta:
@@ -147,6 +164,26 @@ class AlmacenPostgres:
         if fila is None:
             return None
         return fila["cuenta_id"] if ahora < fila["vence"] else None
+
+    async def guardar_invitacion(self, cuenta_id: int, pc_id: int, nombre: str, control: bool, huella: str,
+                                 creada: float, vence: float | None) -> Invitacion:
+        fila = await self._pool.fetchrow(
+            "INSERT INTO invitaciones (cuenta_id, pc_id, nombre, control, huella, creada, vence) "
+            "VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id, cuenta_id, pc_id, nombre, control, creada, vence, cortada",
+            cuenta_id, pc_id, nombre, control, huella, creada, vence)
+        return _invitacion(fila)
+
+    async def invitaciones(self, ahora: float | None = None) -> list[tuple[Invitacion, str]]:
+        desde = (time.time() if ahora is None else ahora) - GRACIA_INVITACIONES
+        # LEAST ignora los NULL: la fecha en que dejó de valer es la menor de las dos, y sin ninguna no deja de valer
+        filas = await self._pool.fetch(
+            "SELECT id, cuenta_id, pc_id, nombre, control, huella, creada, vence, cortada FROM invitaciones "
+            "WHERE COALESCE(LEAST(cortada, vence), 'Infinity'::double precision) >= $1 ORDER BY id", desde)
+        return [(_invitacion(f), f["huella"]) for f in filas]
+
+    async def cortar_invitacion(self, invitacion_id: int, cuando: float) -> None:
+        await self._pool.execute(
+            "UPDATE invitaciones SET cortada = $2 WHERE id = $1 AND cortada IS NULL", invitacion_id, cuando)
 
     async def reemplazar_cadena(self, cuenta_id: int, version: str, emisoras: list[dict]) -> None:
         nombres = [e["nombre"] for e in emisoras]

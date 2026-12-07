@@ -1,4 +1,4 @@
-"""Almacén del sitio central: cuentas, PCs, links, cadenas publicadas, tráfico y el índice de piezas.
+"""Almacén del sitio central: cuentas, PCs, links, invitaciones, cadenas publicadas, tráfico y el índice de piezas.
 
 `Almacen` es la interfaz; `AlmacenMemoria` la cumple con dicts (tests y sitio sin base). La versión con
 Postgres (`almacen_pg.py`) pasa los mismos tests de contrato.
@@ -9,6 +9,7 @@ Precondiciones de quien llama (la capa de cuentas las garantiza, el almacén no 
 import copy
 import dataclasses
 import secrets
+import time
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -29,6 +30,25 @@ class Pc:
     cuenta_id: int
     nombre: str
     publica: bool
+
+
+@dataclass(frozen=True)
+class Invitacion:
+    id: int
+    cuenta_id: int
+    pc_id: int
+    nombre: str
+    control: bool
+    creada: float
+    vence: float | None        # None: sin límite, solo se corta a mano
+    cortada: float | None      # cuándo la cortó su dueño, o None
+
+    def vigente(self, ahora: float) -> bool:
+        return self.cortada is None and (self.vence is None or ahora < self.vence)
+
+
+# las invitaciones que dejaron de valer se siguen listando un día: el tiempo de que el aviso de corte llegue a todos lados
+GRACIA_INVITACIONES = 24 * 3600
 
 
 def tipo_del_catalogo(catalogo: dict) -> str:
@@ -54,7 +74,7 @@ class Almacen(Protocol):
     async def cuentas(self) -> list[Cuenta]: ...
 
     async def borrar_cuenta(self, cuenta_id: int) -> None:
-        """Borra en cascada sus PCs, links, emisoras y la versión de su cadena."""
+        """Borra en cascada sus PCs, links, invitaciones, emisoras y la versión de su cadena."""
 
     async def cerrar_sesiones(self, cuenta_id: int, desde: int) -> None: ...
 
@@ -64,7 +84,8 @@ class Almacen(Protocol):
     async def pcs(self) -> list[tuple[Pc, str]]:
         """Cada PC con su huella."""
 
-    async def borrar_pc(self, pc_id: int) -> None: ...
+    async def borrar_pc(self, pc_id: int) -> None:
+        """Borra en cascada sus invitaciones."""
 
     async def poner_publica(self, pc_id: int, publica: bool) -> None:
         """Si la PC no existe, no hace nada."""
@@ -74,6 +95,17 @@ class Almacen(Protocol):
 
     async def usar_link(self, huella: str, tipo: str, ahora: float) -> int | None:
         """Devuelve la cuenta del link y lo gasta; vencido, de otro tipo o inexistente da None."""
+
+    async def guardar_invitacion(self, cuenta_id: int, pc_id: int, nombre: str, control: bool, huella: str,
+                                 creada: float, vence: float | None) -> Invitacion:
+        """La cuenta y la PC (que es de esa cuenta) tienen que existir (precondición de quien llama)."""
+
+    async def invitaciones(self, ahora: float | None = None) -> list[tuple[Invitacion, str]]:
+        """Cada invitación con su huella, por id. Incluye las cortadas o vencidas hace menos de 24 h (respecto de
+        `ahora`, por defecto el reloj del sistema): nada más viejo."""
+
+    async def cortar_invitacion(self, invitacion_id: int, cuando: float) -> None:
+        """Si ya estaba cortada, o no existe, no cambia nada."""
 
     async def reemplazar_cadena(self, cuenta_id: int, version: str, emisoras: list[dict]) -> None:
         """Cada emisora es `{"nombre", "catalogo"}`. Borra las que ya no están y conserva la agenda
@@ -131,6 +163,7 @@ class AlmacenMemoria:
         self._cuentas: dict[int, Cuenta] = {}
         self._pcs: dict[int, tuple[Pc, str]] = {}
         self._links: dict[tuple[str, str], tuple[int, float]] = {}      # (huella, tipo) -> (cuenta, vence)
+        self._invitaciones: dict[int, tuple[Invitacion, str]] = {}      # id -> (invitación, huella)
         self._cadenas: dict[int, str] = {}                              # cuenta -> versión de la cadena
         self._emisoras: dict[int, dict[str, EmisoraGuardada]] = {}      # cuenta -> nombre -> emisora
         self._llave: bytes | None = None
@@ -158,6 +191,7 @@ class AlmacenMemoria:
         self._cuentas.pop(cuenta_id, None)
         self._pcs = {i: par for i, par in self._pcs.items() if par[0].cuenta_id != cuenta_id}
         self._links = {k: v for k, v in self._links.items() if v[0] != cuenta_id}
+        self._invitaciones = {i: par for i, par in self._invitaciones.items() if par[0].cuenta_id != cuenta_id}
         self._cadenas.pop(cuenta_id, None)
         self._emisoras.pop(cuenta_id, None)
         self._piezas = {k: p for k, p in self._piezas.items() if k[0] != cuenta_id}
@@ -178,6 +212,7 @@ class AlmacenMemoria:
 
     async def borrar_pc(self, pc_id: int) -> None:
         self._pcs.pop(pc_id, None)
+        self._invitaciones = {i: par for i, par in self._invitaciones.items() if par[0].pc_id != pc_id}
 
     async def poner_publica(self, pc_id: int, publica: bool) -> None:
         if pc_id in self._pcs:
@@ -193,6 +228,22 @@ class AlmacenMemoria:
             return None
         cuenta_id, vence = link
         return cuenta_id if ahora < vence else None
+
+    async def guardar_invitacion(self, cuenta_id: int, pc_id: int, nombre: str, control: bool, huella: str,
+                                 creada: float, vence: float | None) -> Invitacion:
+        invitacion = Invitacion(self._nuevo_id(), cuenta_id, pc_id, nombre, control, creada, vence, None)
+        self._invitaciones[invitacion.id] = (invitacion, huella)
+        return invitacion
+
+    async def invitaciones(self, ahora: float | None = None) -> list[tuple[Invitacion, str]]:
+        desde = (time.time() if ahora is None else ahora) - GRACIA_INVITACIONES
+        return [(i, h) for i, h in sorted(self._invitaciones.values(), key=lambda par: par[0].id)
+                if min((t for t in (i.cortada, i.vence) if t is not None), default=desde) >= desde]
+
+    async def cortar_invitacion(self, invitacion_id: int, cuando: float) -> None:
+        par = self._invitaciones.get(invitacion_id)
+        if par is not None and par[0].cortada is None:
+            self._invitaciones[invitacion_id] = (dataclasses.replace(par[0], cortada=cuando), par[1])
 
     async def reemplazar_cadena(self, cuenta_id: int, version: str, emisoras: list[dict]) -> None:
         previas = self._emisoras.get(cuenta_id, {})

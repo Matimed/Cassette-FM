@@ -2,16 +2,18 @@
 import asyncio
 import dataclasses
 import os
+import time
 import urllib.parse
 
 import asyncpg
 import pytest
 
-from cassette_relay.almacen import AlmacenMemoria
+from cassette_relay.almacen import AlmacenMemoria, Invitacion
 from cassette_relay.almacen_pg import AlmacenPostgres
 from cassette_relay.piezas import Pieza
 
-TABLAS = ["uso_piezas", "piezas", "trafico", "ajustes", "versiones_cadena", "emisoras", "links", "pcs", "cuentas"]
+TABLAS = ["uso_piezas", "piezas", "trafico", "ajustes", "versiones_cadena", "emisoras", "invitaciones", "links", "pcs",
+          "cuentas"]
 
 
 async def _vaciar_postgres(dsn):
@@ -403,3 +405,79 @@ def test_guardar_piezas_es_atomico_en_postgres():
         finally:
             await a.cerrar()
     asyncio.run(principal())
+
+
+def test_invitacion_se_guarda_y_se_lista(almacen):
+    async def escenario(a):
+        ana = await a.crear_cuenta("ana", "Ana")
+        pc = await a.agregar_pc(ana.id, "casa", "h1", True)
+        ahora = time.time()
+        fija = await a.guardar_invitacion(ana.id, pc.id, "Lucía", False, "huella-a", ahora, None)
+        temporal = await a.guardar_invitacion(ana.id, pc.id, "Asado", True, "huella-b", ahora, ahora + 1800)
+        assert fija.id != temporal.id
+        assert fija == Invitacion(fija.id, ana.id, pc.id, "Lucía", False, ahora, None, None)
+        assert temporal == Invitacion(temporal.id, ana.id, pc.id, "Asado", True, ahora, ahora + 1800, None)
+        assert await a.invitaciones() == [(fija, "huella-a"), (temporal, "huella-b")]
+    almacen(escenario)
+
+
+def test_cortar_invitacion_guarda_el_instante_una_vez(almacen):
+    async def escenario(a):
+        ana = await a.crear_cuenta("ana", "Ana")
+        pc = await a.agregar_pc(ana.id, "casa", "h1", True)
+        ahora = time.time()
+        inv = await a.guardar_invitacion(ana.id, pc.id, "Lucía", False, "huella-a", ahora, None)
+        await a.cortar_invitacion(inv.id, ahora + 10)
+        await a.cortar_invitacion(inv.id, ahora + 20)
+        await a.cortar_invitacion(9999, ahora)                    # una que no existe: nada
+        [(guardada, _)] = await a.invitaciones()
+        assert guardada.cortada == ahora + 10
+        assert guardada == dataclasses.replace(inv, cortada=ahora + 10)
+    almacen(escenario)
+
+
+def test_invitaciones_se_borran_con_la_cuenta_y_con_la_pc(almacen):
+    async def escenario(a):
+        ana = await a.crear_cuenta("ana", "Ana")
+        beto = await a.crear_cuenta("beto", "Beto")
+        casa = await a.agregar_pc(ana.id, "casa", "h1", True)
+        trabajo = await a.agregar_pc(ana.id, "trabajo", "h2", False)
+        pc_beto = await a.agregar_pc(beto.id, "pc", "h3", True)
+        ahora = time.time()
+        await a.guardar_invitacion(ana.id, casa.id, "de casa", False, "hu-1", ahora, None)
+        de_trabajo = await a.guardar_invitacion(ana.id, trabajo.id, "de trabajo", False, "hu-2", ahora, None)
+        de_beto = await a.guardar_invitacion(beto.id, pc_beto.id, "de beto", False, "hu-3", ahora, None)
+        await a.borrar_pc(casa.id)
+        assert [i.nombre for i, _ in await a.invitaciones()] == ["de trabajo", "de beto"]
+        await a.borrar_cuenta(ana.id)
+        assert await a.invitaciones() == [(de_beto, "hu-3")]
+        assert de_trabajo.id != de_beto.id
+    almacen(escenario)
+
+
+def test_invitaciones_viejas_no_se_listan(almacen):
+    async def escenario(a):
+        ana = await a.crear_cuenta("ana", "Ana")
+        pc = await a.agregar_pc(ana.id, "casa", "h1", True)
+        ahora = time.time()
+        vieja = await a.guardar_invitacion(ana.id, pc.id, "cortada vieja", False, "hu-1", ahora - 90000, None)
+        await a.cortar_invitacion(vieja.id, ahora - 25 * 3600)
+        vencida = await a.guardar_invitacion(ana.id, pc.id, "vencida vieja", False, "hu-2", ahora - 90000,
+                                             ahora - 26 * 3600)
+        reciente = await a.guardar_invitacion(ana.id, pc.id, "cortada hace poco", False, "hu-3", ahora - 90000, None)
+        await a.cortar_invitacion(reciente.id, ahora - 3600)
+        sin_limite = await a.guardar_invitacion(ana.id, pc.id, "sin límite", False, "hu-4", ahora - 90000, None)
+        assert [i.nombre for i, _ in await a.invitaciones()] == ["cortada hace poco", "sin límite"]
+        assert vencida.id != sin_limite.id
+        # con otro reloj (los tests de la lógica usan uno falso) el corte de 24 h se cuenta desde ahí
+        assert len(await a.invitaciones(ahora - 90000 + 3600)) == 4
+    almacen(escenario)
+
+
+def test_invitacion_vigente():
+    base = Invitacion(1, 1, 1, "x", False, 100.0, None, None)
+    assert base.vigente(10_000_000.0)                                   # sin límite: no vence
+    assert not Invitacion(1, 1, 1, "x", False, 100.0, None, 150.0).vigente(120.0)      # cortada
+    con_vence = Invitacion(1, 1, 1, "x", False, 100.0, 200.0, None)
+    assert con_vence.vigente(199.9)
+    assert not con_vence.vigente(200.0) and not con_vence.vigente(300.0)
