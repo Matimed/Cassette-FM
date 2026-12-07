@@ -25,9 +25,11 @@ class Reproductor:
     esperando: bool = False
 
     def __init__(self, mpv, reloj: Callable[[], float] = time.time, cola: int = 2, ajuste_volumen_db: float = 0.0,
-                 estatica: Path | None = None):
+                 estatica: Path | None = None, pitido: Path | None = None):
         self._mpv = mpv
         self._estatica = estatica       # lo que suena mientras falta una pieza
+        self._pitido = pitido           # lo que suena en vez de la estática si la emisora está fuera del aire
+        self._fuera_del_aire = False
         self._ajuste = 0.0              # segundos que se suman al reloj (la hora del dueño de una emisora ajena)
         self._espera_id = 0
         self._pendiente: Pista | None = None   # la que la cola no pudo encolar porque su pieza falta
@@ -66,6 +68,7 @@ class Reproductor:
             self._asegurar(restaurar_estacion=False)
             self._estacion = estacion
             self._ajuste = ajuste_reloj
+            self._fuera_del_aire = False        # como la radio: al sintonizar se olvida (la bajada lo vuelve a avisar)
             self._sintonizar(estacion)
 
     def reacomodar(self, estacion: Estacion, ajuste_reloj: float | None = None) -> None:
@@ -170,13 +173,30 @@ class Reproductor:
         self._primero = None
         self._pendiente = None
         self.pista_actual = None
-        if self._estatica is not None:
-            self._mpv.comando("loadfile", url=str(self._estatica), flags="replace", options={"loop-file": "inf"})
-        else:
-            self._mpv.comando("stop")
+        self._tocar_espera()
         self._espera = threading.Timer(max(0.2, pista.duracion - desde + 0.2), self._vencio_espera, args=(self._espera_id,))
         self._espera.daemon = True
         self._espera.start()
+
+    def _tocar_espera(self) -> None:
+        """Mientras falta la pieza: el pitido si la emisora está fuera del aire (su dueño no está: no va a llegar pronto),
+        la estática si no (está por llegar); sin ninguno de los dos, nada."""
+        clip = self._pitido if self._fuera_del_aire and self._pitido is not None else self._estatica
+        if clip is not None:
+            self._mpv.comando("loadfile", url=str(clip), flags="replace", options={"loop-file": "inf"})
+        else:
+            self._mpv.comando("stop")
+
+    def fuera_del_aire(self, valor: bool) -> None:
+        """La emisora de piezas que suena pasó a fuera del aire (o volvió): si está esperando una pieza, cambia la
+        estática por el pitido (o al revés). Se olvida al cambiar de emisora."""
+        with self._lock:
+            valor = bool(valor) and self._es_pieza()
+            if valor == self._fuera_del_aire:
+                return
+            self._fuera_del_aire = valor
+            if self.esperando and self._mpv.vivo():
+                self._tocar_espera()
 
     def _vencio_espera(self, espera_id: int) -> None:
         with self._lock:
@@ -229,6 +249,7 @@ class Reproductor:
 
     def _detener(self, parar: bool = True) -> None:
         self._cancelar_espera()
+        self._fuera_del_aire = False
         self._estacion = None
         self._secuencia = None
         self.esperando = False

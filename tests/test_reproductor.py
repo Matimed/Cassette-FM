@@ -835,3 +835,46 @@ def test_un_fallo_de_mpv_al_cargar_el_corte_deja_la_estatica_esperando(mpv, tmp_
     hay(s[0][0])
     rep.pieza_lista()                                                   # y la pieza entera, al llegar, entra como siempre
     assert not rep.esperando
+
+
+PITIDO = Path("/tmp/pitido.wav")
+
+
+def _pitido_cargado():
+    return (("loadfile",), {"url": str(PITIDO), "flags": "replace", "options": {"loop-file": "inf"}})
+
+
+def test_fuera_del_aire_cambia_la_estatica_por_el_pitido_mientras_espera(mpv, tmp_path):
+    e, _ = estacion_pieza(tmp_path)
+    rep = con_reloj(mpv, [T], pitido=PITIDO)
+    rep.sintonizar(e)
+    assert mpv.comandos == [_estatica_cargada()]
+    _con_mpv(mpv, idle=True)
+    mpv.comandos.clear()
+    rep.fuera_del_aire(True)
+    assert mpv.comandos == [_pitido_cargado()]
+    rep.fuera_del_aire(True)                    # sin cambio no recarga
+    assert mpv.comandos == [_pitido_cargado()]
+    rep.fuera_del_aire(False)                   # volvió el dueño: la pieza está por llegar
+    assert mpv.comandos == [_pitido_cargado(), _estatica_cargada()]
+
+
+def test_fuera_del_aire_sin_esperar_no_toca_nada_y_se_olvida_al_sintonizar(mpv, tmp_path):
+    e, _ = estacion_pieza(tmp_path)
+    for p in e.pistas:
+        hay(p)
+    rep = con_reloj(mpv, [T], pitido=PITIDO)
+    rep.sintonizar(e)
+    mpv.comandos.clear()
+    rep.fuera_del_aire(True)                    # suena una pieza: nada que cambiar
+    assert mpv.comandos == []
+    for p in e.pistas:
+        p.ruta.unlink()
+    rep.sintonizar(e)                           # al sintonizar se olvida: la radio lo repite si sigue valiendo
+    assert mpv.comandos[-1] == _estatica_cargada()
+
+
+def test_fuera_del_aire_no_vale_para_una_emisora_que_no_es_de_piezas(mpv, tmp_path):
+    rep = Reproductor(mpv, reloj=lambda: T, estatica=ESTATICA, pitido=PITIDO)
+    rep.fuera_del_aire(True)
+    assert mpv.comandos == []

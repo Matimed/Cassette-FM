@@ -115,6 +115,12 @@ class Reproductores:
             if self._activo is self._local:
                 self._local.pieza_lista()
 
+    def fuera_del_aire(self, valor: bool) -> None:
+        """La emisora de piezas que suena está fuera del aire (o volvió): solo le importa al mpv (pitido o estática)."""
+        with self._lock:
+            if self._activo is self._local:
+                self._local.fuera_del_aire(valor)
+
     def corte_listo(self, pista, fifo: Path, inicio: float) -> None:
         """Hay un corte de la pieza del tema actual para tocar por `fifo` (la pieza en frío, mientras se baja): solo le
         importa al mpv. Lo llama el hilo alimentador de la bajada, que no debe quedarse esperando nada más que este lock."""

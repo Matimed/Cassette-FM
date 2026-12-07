@@ -97,8 +97,9 @@ def test_el_comando_de_gstreamer_es_pcm_de_48k_estereo():
     monitor = comando_gst(FUENTE_MONITOR, "bus.monitor")
     assert "device=bus.monitor" in monitor and "pulsesrc" in monitor
     assert "audio/x-raw,format=S16LE,rate=48000,channels=2" in monitor and monitor[-2:] == ["fdsink", "fd=1"]
-    estatica = comando_gst(FUENTE_ESTATICA)
-    assert "audiotestsrc" in estatica and "pulsesrc" not in estatica and "volume=0.05" in estatica
+    pitido = comando_gst(FUENTE_ESTATICA)
+    assert "pulsesrc" not in pitido and pitido.count("wave=ticks") == 2 and "audiomixer" in pitido
+    assert "audio/x-raw,format=S16LE,rate=48000,channels=2" in pitido
     assert BYTES_CUADRO == 3840
 
 

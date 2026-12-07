@@ -1804,6 +1804,21 @@ def test_re_sintonizar_la_misma_ajena_conserva_el_fuera_del_aire():
     assert radio.estado()["fuera_del_aire"] is False
 
 
+def test_el_fuera_del_aire_le_llega_al_reproductor_y_se_repite_al_re_sintonizar_la_misma():
+    radio, rep, _, _ = crear()
+    pasados = []
+    rep.fuera_del_aire = pasados.append
+    _con_ajena_pieza(radio)
+    radio.poner_fuera_del_aire(True)
+    assert pasados == [True]
+    _con_ajena_pieza(radio)             # la misma: el reproductor lo olvidó al sintonizar, la radio se lo repite
+    assert pasados == [True, True]
+    radio.poner_fuera_del_aire(False)
+    assert pasados == [True, True, False]
+    _con_ajena_pieza(radio, "Otra")
+    assert pasados == [True, True, False]
+
+
 def test_ajena_sonando_solo_con_la_radio_prendida():
     radio, _, _, _ = crear()
     assert radio.ajena_sonando() is None

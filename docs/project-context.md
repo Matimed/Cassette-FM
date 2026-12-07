@@ -64,7 +64,7 @@ interruptor en el applet y enrutado de Soloist al bus (cliente PipeWire nativo: 
 [`superpowers/specs/2026-11-18-bus-de-audio-design.md`](superpowers/specs/2026-11-18-bus-de-audio-design.md).
 Radio por la LAN (CASSETTE-FM-u8ea, 18/11): una segunda PC propia escucha la misma transmisión con el mismo applet en modo remoto;
 servidor `lan_server.py` (`[lan]`, apagado por defecto, escucha en la IP de Tailscale) con `/status`, `/station`, `/stream`
-(MP3 del bus, estática con la radio apagada) e `/icon`, clave Bearer (`cassette lan`) y receptor `lan_receiver.py` dentro de la
+(MP3 del bus; con la radio dormida o apagada, un pitido grave) e `/icon`, clave Bearer (`cassette lan`) y receptor `lan_receiver.py` dentro de la
 carpeta del applet: [`superpowers/specs/2026-11-18-radio-lan-design.md`](superpowers/specs/2026-11-18-radio-lan-design.md),
 plan en [`superpowers/plans/2026-11-18-radio-lan.md`](superpowers/plans/2026-11-18-radio-lan.md).
 Escucha desde cualquier dispositivo (19/11): la PC se conecta hacia afuera a un relay en la nube

@@ -1,7 +1,7 @@
 """El audio del bus por la red: un solo codificador MP3 (GStreamer) repartido a todos los oyentes.
 
 Arranca con el primer oyente y se detiene unos segundos después del último, así que sin nadie escuchando no gasta CPU.
-La fuente es el monitor del bus mientras la radio está prendida y ruido de estática cuando está apagada."""
+La fuente es el monitor del bus mientras la radio está prendida y un pitido grave cuando está dormida o apagada."""
 import logging
 import queue
 import subprocess
@@ -32,13 +32,32 @@ class CodificadorNoDisponible(Exception):
 AHORRO_KBPS = 32
 
 
+# Con la radio dormida (o apagada) no suena estática, que es lo de «sintonizando»: suena un pitido grave y suave, 0,3 s
+# cada 3 s. 220 Hz más su octava bajita: solo, el de 220 Hz casi no sale por el parlante de un teléfono. Es el mismo de
+# `clips.generar_pitido` (el fuera del aire de una emisora MP3 ajena en esta PC).
+PITIDO_TONOS = ((220, 0.1), (440, 0.03))       # (Hz, amplitud)
+PITIDO_SEGUNDOS = 0.3
+PITIDO_CADA = 3.0
+
+
+def comando_con_origen(fuente: str, dispositivo: str, cadena: list[str]) -> list[str]:
+    """`gst-launch-1.0` con el origen de `fuente` (el monitor del bus o el pitido) seguido de `cadena` (lo que va después
+    del origen: conversión, códec y salida)."""
+    if fuente != FUENTE_ESTATICA:
+        return ["gst-launch-1.0", "-q", "pulsesrc", f"device={dispositivo}", "!", *cadena]
+    ramas = []
+    for hz, amplitud in PITIDO_TONOS:
+        ramas += ["audiotestsrc", "wave=ticks", f"freq={hz}", f"sine-periods-per-tick={round(hz * PITIDO_SEGUNDOS)}",
+                  f"tick-interval={int(PITIDO_CADA * 1e9)}", "apply-tick-ramp=true", f"volume={amplitud}",
+                  "is-live=true", "!", "pitido."]
+    return ["gst-launch-1.0", "-q", "audiomixer", "name=pitido", "!", *cadena, *ramas]
+
+
 def comando_gst(fuente: str, dispositivo: str = "radio_virtual.monitor", kbps: int = 160) -> list[str]:
     formato = ("audio/x-raw,rate=22050,channels=1" if kbps <= AHORRO_KBPS else "audio/x-raw,rate=44100,channels=2")
-    origen = (["audiotestsrc", "wave=white-noise", "volume=0.05", "is-live=true"] if fuente == FUENTE_ESTATICA
-              else ["pulsesrc", f"device={dispositivo}"])
-    return ["gst-launch-1.0", "-q", *origen, "!", "audioconvert", "!", "audioresample", "!",
-            formato, "!", "lamemp3enc", "target=bitrate", "cbr=true",
-            f"bitrate={kbps}", "!", "fdsink", "fd=1"]
+    return comando_con_origen(fuente, dispositivo, [
+        "audioconvert", "!", "audioresample", "!", formato, "!", "lamemp3enc", "target=bitrate", "cbr=true",
+        f"bitrate={kbps}", "!", "fdsink", "fd=1"])
 
 
 def lanzar_gst(comando: list[str]) -> subprocess.Popen:

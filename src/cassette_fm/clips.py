@@ -31,6 +31,28 @@ def generar_clip_de_prueba(ruta: Path, segundos: float = 8.0) -> Path:
     return ruta
 
 
+def generar_pitido(ruta: Path) -> Path:
+    """WAV mono de un ciclo del pitido de «sin audio» (`lan_stream.PITIDO_*`: el tono suena al principio y el resto es
+    silencio), para tocar en bucle. Con fundido de 20 ms en cada punta del tono, para que no haga click."""
+    from cassette_fm.lan_stream import PITIDO_CADA, PITIDO_SEGUNDOS, PITIDO_TONOS
+    ruta = Path(ruta)
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    total = int(PITIDO_CADA * _FRECUENCIA)
+    largo = int(PITIDO_SEGUNDOS * _FRECUENCIA)
+    fundido = int(0.02 * _FRECUENCIA)
+    muestras = [0] * total
+    for j in range(largo):
+        envolvente = min(1.0, j / fundido, (largo - 1 - j) / fundido)
+        valor = sum(a * math.sin(2 * math.pi * hz * j / _FRECUENCIA) for hz, a in PITIDO_TONOS)
+        muestras[j] = int(32767 * envolvente * valor)
+    with wave.open(str(ruta), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(_FRECUENCIA)
+        w.writeframes(struct.pack(f"<{total}h", *muestras))
+    return ruta
+
+
 def generar_estatica(ruta: Path, segundos: float = 3.0) -> Path:
     """WAV mono de ruido filtrado (suena a radio entre emisoras), RMS ≈ −24 dBFS, con fundido en los bordes para que
     el bucle no haga click. Se toca mientras una emisora de Spotify empieza a sonar."""

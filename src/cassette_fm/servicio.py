@@ -25,7 +25,7 @@ from cassette_fm.mpris import ServicioMpris
 from cassette_fm.mpv import ClienteMpv
 from cassette_fm.planificador import Planificador
 from cassette_fm.radio import Radio
-from cassette_fm.clips import generar_estatica
+from cassette_fm.clips import generar_estatica, generar_pitido
 from cassette_fm.reproductor import Reproductor
 from cassette_fm.reproductores import Reproductores
 from cassette_fm.ventana_piezas import VentanaPiezas
@@ -276,7 +276,8 @@ def servir(config: Config, rutas: Rutas, avisar: Callable[[str, str], None] | No
         spotify, soloist = reproductor_spotify(config, rutas, cliente)
     # la estática tapa el arranque de una emisora de Spotify y la espera de cada pieza de una emisora MP3 ajena
     estatica = generar_estatica(rutas.runtime / "estatica.wav")
-    reproductor = Reproductores(Reproductor(mpv, ajuste_volumen_db=config.ajuste_volumen_db, estatica=estatica),
+    reproductor = Reproductores(Reproductor(mpv, ajuste_volumen_db=config.ajuste_volumen_db, estatica=estatica,
+                                           pitido=generar_pitido(rutas.runtime / "pitido.wav")),
                                 spotify, estatica if cliente is not None else None)
     locutor = None
     planificador = None

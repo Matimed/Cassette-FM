@@ -241,7 +241,7 @@ bus) y los demás dispositivos son oyentes de esa transmisión, no clientes con 
 **LAN / Tailscale (otra PC propia)** ([diseño](superpowers/specs/2026-11-18-radio-lan-design.md)).
 
 - `lan_server.py` publica **cuatro rutas y nada más**, todas con clave (`Authorization: Bearer …`): `GET /status`,
-  `POST /station/{emisora}`, `GET /stream` (MP3 de 160 kbps; estática con la radio apagada) y `GET /icon/{emisora}`. La API
+  `POST /station/{emisora}`, `GET /stream` (MP3 de 160 kbps; con la radio dormida o apagada, un pitido grave de 0,3 s cada 3 s, distinto de la estática de «sintonizando»; lo mismo suena en una emisora MP3 ajena fuera del aire) y `GET /icon/{emisora}`. La API
   de control completa sigue solo en `127.0.0.1`.
 - El audio lo codifica **un solo** GStreamer (`lamemp3enc`) repartido a todos los oyentes, y solo mientras alguien escucha.
 - `lan_receiver.py` (dentro de la carpeta del applet) es independiente: solo biblioteca estándar de Python y mpv, y no importa

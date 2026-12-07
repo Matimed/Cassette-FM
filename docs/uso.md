@@ -355,8 +355,9 @@ segundos, mientras el dueño recodifica y sube el tema, y entra en el segundo ju
 (`cache_piezas_mb`) y se vacía sola de lo que lleva más de 7 días.
 
 **Fuera del aire.** Cuando la emisora ajena no tiene la pieza del tema que tiene que sonar, el applet, el dial (el de
-logos y el de la terminal), `cassette status` y la tarjeta de la web muestran «fuera del aire» en lugar del tema. Pasa
-cuando:
+logos y el de la terminal), `cassette status` y la tarjeta de la web muestran «fuera del aire» en lugar del tema, y en
+vez de estática suena un pitido grave y suave cada 3 s (el mismo que se oye por la red con tu radio dormida: la
+estática queda solo para «sintonizando»). Pasa cuando:
 
 - la PC del dueño está apagada o desconectada y ya se acabaron las piezas subidas, o
 - el sitio dejó de firmar bajadas, porque se llegó al 80 % de un tope diario del almacenamiento gratuito (se renueva a las

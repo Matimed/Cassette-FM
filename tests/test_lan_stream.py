@@ -1,6 +1,8 @@
 import io
 import os
 import queue
+import shutil
+import subprocess
 import threading
 import time
 
@@ -198,8 +200,35 @@ def test_comando_gst_para_cada_fuente():
     assert "pulsesrc" in monitor and "device=radio_virtual.monitor" in monitor
     assert "lamemp3enc" in monitor and "bitrate=160" in monitor and "cbr=true" in monitor
     assert monitor[-2:] == ["fdsink", "fd=1"]
-    estatica = comando_gst(FUENTE_ESTATICA)
-    assert "audiotestsrc" in estatica and "wave=white-noise" in estatica and "pulsesrc" not in estatica
+    pitido = comando_gst(FUENTE_ESTATICA)
+    assert "pulsesrc" not in pitido and "white-noise" not in " ".join(pitido)
+    assert pitido[:5] == ["gst-launch-1.0", "-q", "audiomixer", "name=pitido", "!"]
+    assert "lamemp3enc" in pitido and pitido.count("wave=ticks") == 2
+    assert "freq=220" in pitido and "freq=440" in pitido and "tick-interval=3000000000" in pitido
+    assert pitido[-2:] == ["!", "pitido."]
+
+
+@pytest.mark.skipif(shutil.which("gst-launch-1.0") is None, reason="sin GStreamer")
+def test_el_pitido_de_gstreamer_suena_0_3_s_cada_3_s(tmp_path):
+    import math
+    import struct
+    import wave
+    from cassette_fm.lan_stream import comando_con_origen
+    salida = tmp_path / "p.wav"
+    comando = comando_con_origen(FUENTE_ESTATICA, "x", ["audioconvert", "!", "audio/x-raw,format=S16LE,rate=8000,channels=1",
+                                                        "!", "wavenc", "!", "filesink", f"location={salida}"])
+    comando = [c for c in comando if c != "is-live=true"]               # sin reloj: genera rápido
+    for i in [i for i, c in enumerate(comando) if c == "apply-tick-ramp=true"][::-1]:
+        comando[i + 1:i + 1] = ["samplesperbuffer=800", "num-buffers=40"]   # 4 s a 8 kHz
+    subprocess.run(comando, check=True, timeout=30)
+    with wave.open(str(salida)) as w:
+        n = w.getnframes()
+        m = struct.unpack(f"<{n}h", w.readframes(n))
+    def rms(desde, hasta):
+        s = m[int(desde * 8000):int(hasta * 8000)]
+        return math.sqrt(sum(x * x for x in s) / len(s)) / 32768
+    assert rms(0.05, 0.25) > 0.03 and rms(3.05, 3.25) > 0.03           # suena al principio de cada ciclo
+    assert rms(0.5, 2.8) < 0.001                                        # y en el medio, nada
 
 
 def test_la_calidad_de_ahorro_de_datos_va_en_mono_a_22050():

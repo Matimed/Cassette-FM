@@ -243,7 +243,14 @@ class Radio:
             if valor == self._fuera_del_aire:
                 return
             self._fuera_del_aire = valor
+            self._pasar_fuera_del_aire(valor)
         self._avisar_cambio()
+
+    def _pasar_fuera_del_aire(self, valor: bool) -> None:
+        """El reproductor toca el pitido en vez de la estática mientras la ajena está fuera del aire."""
+        fuera = getattr(self._reproductor, "fuera_del_aire", None)
+        if fuera is not None:
+            fuera(valor)
 
     def _es_la_ajena(self, usuario: str, nombre: str) -> bool:
         return self._ajena is not None and self._ajena[0] == usuario and self._ajena[1].nombre == nombre
@@ -570,6 +577,8 @@ class Radio:
         except Exception:
             self._estado.estacion, self._ajena = anterior, anterior_ajena
             raise
+        if self._fuera_del_aire:            # la misma ajena, todavía fuera del aire: el reproductor lo olvidó al sintonizar
+            self._pasar_fuera_del_aire(True)
         if self._router is not None and ser_oyente:
             self._estado.monitor_local = self._prender_monitor()
         self._guardar(self._estado)

@@ -20,7 +20,7 @@ import time
 from collections.abc import Callable
 from fractions import Fraction
 
-from cassette_fm.lan_stream import FUENTE_ESTATICA, CodificadorNoDisponible, lanzar_gst
+from cassette_fm.lan_stream import FUENTE_ESTATICA, CodificadorNoDisponible, comando_con_origen, lanzar_gst
 
 _log = logging.getLogger("cassette_fm")
 # aioice anota en INFO cada par de candidatos (las IPs que trae la oferta) y el servicio loguea en INFO: solo sus warnings
@@ -110,10 +110,9 @@ def validar_ice_servers(valor) -> list[dict]:
 
 def comando_gst(fuente: str, dispositivo: str = "radio_virtual.monitor") -> list[str]:
     """Como `lan_stream.comando_gst`, pero a PCM crudo: S16LE, 48 kHz, estéreo."""
-    origen = (["audiotestsrc", "wave=white-noise", "volume=0.05", "is-live=true"] if fuente == FUENTE_ESTATICA
-              else ["pulsesrc", f"device={dispositivo}"])
-    return ["gst-launch-1.0", "-q", *origen, "!", "audioconvert", "!", "audioresample", "!",
-            f"audio/x-raw,format=S16LE,rate={FRECUENCIA},channels={CANALES}", "!", "fdsink", "fd=1"]
+    return comando_con_origen(fuente, dispositivo, [
+        "audioconvert", "!", "audioresample", "!", f"audio/x-raw,format=S16LE,rate={FRECUENCIA},channels={CANALES}", "!",
+        "fdsink", "fd=1"])
 
 
 _aiortc = None        # los módulos y la clase de la pista, cargados con la primera oferta
