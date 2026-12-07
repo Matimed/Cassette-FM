@@ -123,6 +123,17 @@ def plegar_vencidos(estacion: Estacion, ahora: float) -> Estacion:
                    pedidos=tuple(p for p in estacion.pedidos if p not in vencidos))
 
 
+def saltar(estacion: Estacion, ahora: float) -> Estacion:
+    """El tema que suena en `ahora` se corta y pasa el que sigue, desde 0. Un pedido que suena se pliega con lo que
+    alcanzó a sonar (la agenda sigue donde estaba); un tema de la agenda adelanta el corrimiento lo que le faltaba. Los
+    pedidos futuros, anclados por su inicio, no se tocan."""
+    estacion = plegar_vencidos(estacion, ahora)
+    if any(p.inicio <= ahora < p.inicio + _duracion(p) for p in estacion.pedidos):
+        return plegar(estacion, ahora)
+    actual, desde = next(secuencia(estacion, ahora))
+    return replace(estacion, corrimiento=estacion.corrimiento - (actual.duracion - desde))
+
+
 def _base(estacion: Estacion, instante: float) -> Iterator[tuple[Pista, float]]:
     """La agenda determinista sin pedidos ni corrimiento."""
     if not estacion.pistas:

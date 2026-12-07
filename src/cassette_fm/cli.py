@@ -21,7 +21,8 @@ from cassette_fm.dial_logos import FUERA_DEL_AIRE
 
 # `on` es "escuchar acá" y `mute` "dejar de escuchar acá": la radio se duerme sola sin oyentes; el apagado de verdad es `stop`
 ACCIONES = {"next": "siguiente", "prev": "anterior", "on": "encender",
-            "toggle": "alternar", "mute": "silenciar", "rescan": "rescan"}
+            "toggle": "alternar", "mute": "silenciar", "rescan": "rescan",
+            "saltar": "saltar", "skip": "saltar"}      # saltar corta el tema que suena; `skip` es su alias
 UNIDADES_ARRANQUE = ("cassette-dj", "cassette-fm", "cassette-soloist")    # el orden de `start`; `stop` va al revés
 CONTENEDOR_LLM = "cassette-ollama"
 
@@ -157,7 +158,8 @@ def _armar_parser() -> argparse.ArgumentParser:
     sub.add_parser("wayland", help="integra cassette-fm con Waybar (el módulo de la barra) y, en Hyprland, el atajo "
                                    "Super+Alt+R del dial; solo toca lo que encuentra")
     for nombre in ACCIONES:
-        sub.add_parser(nombre, parents=[comun])
+        if nombre != "skip":
+            sub.add_parser(nombre, aliases=["skip"] if nombre == "saltar" else [], parents=[comun])
     sub.add_parser("status", parents=[comun], help="qué está sonando")
     sub.add_parser("list", parents=[comun], help="lista las estaciones")
     tune = sub.add_parser("tune", parents=[comun], help="sintoniza una estación")

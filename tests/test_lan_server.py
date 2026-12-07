@@ -41,6 +41,11 @@ class RadioFalsa:
             raise self.error
         self.llamadas.append((nombre, oir_aca))
 
+    def saltar(self, oir_aca=True):
+        if self.error:
+            raise self.error
+        self.llamadas.append(("saltar", oir_aca))
+
 
 class DifusorFalso:
     def __init__(self):
@@ -86,7 +91,8 @@ def pedir(srv, metodo, ruta, token=TOKEN, autorizacion=None, cuerpo=None):
     return r.status, r, datos
 
 
-RUTAS = [("GET", "/status"), ("POST", "/station/Pop%20Hits%20F.M."), ("GET", "/stream"), ("GET", "/icon/Pop%20Hits%20F.M.")]
+RUTAS = [("GET", "/status"), ("POST", "/station/Pop%20Hits%20F.M."), ("POST", "/saltar"), ("GET", "/stream"),
+         ("GET", "/icon/Pop%20Hits%20F.M.")]
 
 
 @pytest.mark.parametrize("metodo, ruta", RUTAS)
@@ -525,3 +531,33 @@ def test_lan_content_length_roto_400(con_cadenas, ruta, largo):
     s.close()
     assert respuesta.startswith(b"HTTP/1.0 400") and "Content-Length".encode() in respuesta
     assert con_cadenas.radio.llamadas == [] and con_cadenas.ajenas.llamadas == []
+
+
+def test_saltar_sin_oir_aca_y_responde_como_station(servidor):
+    codigo, r, datos = pedir(servidor, "POST", "/saltar")
+    assert codigo == 200 and servidor.radio.llamadas == [("saltar", False)]
+    cuerpo = json.loads(datos)
+    assert cuerpo["estacion"] == "Pop Hits F.M." and "usuario" in cuerpo
+
+
+def test_saltar_con_cuerpo_lo_ignora(servidor):
+    assert pedir(servidor, "POST", "/saltar", cuerpo=b"{}")[0] == 200
+    assert servidor.radio.llamadas == [("saltar", False)]
+
+
+def test_saltar_con_la_radio_apagada_409(servidor):
+    from cassette_fm.radio import RadioApagada
+    servidor.radio.error = RadioApagada("no hay una estación sintonizada")
+    codigo, _, datos = pedir(servidor, "POST", "/saltar")
+    assert codigo == 409 and "error" in json.loads(datos)
+
+
+def test_saltar_con_un_fallo_inesperado_500_sin_detalle(servidor):
+    servidor.radio.error = RuntimeError("secreto interno")
+    codigo, _, datos = pedir(servidor, "POST", "/saltar")
+    assert codigo == 500 and b"secreto" not in datos
+
+
+def test_saltar_con_get_no_existe(servidor):
+    assert pedir(servidor, "GET", "/saltar")[0] in (404, 405)
+    assert servidor.radio.llamadas == []

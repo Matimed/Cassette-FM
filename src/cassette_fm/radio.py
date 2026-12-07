@@ -12,7 +12,7 @@ from pathlib import Path
 import mutagen
 
 from cassette_fm.audio_router import AudioRouterError
-from cassette_fm.agenda import desfase, plegar_vencidos, transiciones
+from cassette_fm.agenda import desfase, plegar_vencidos, saltar as saltar_agenda, transiciones
 from cassette_fm.biblioteca import Estacion, Pedido, Pista
 from cassette_fm.clips import generar_clip_de_prueba
 from cassette_fm.piezas import titulo_publico
@@ -263,6 +263,46 @@ class Radio:
 
     def anterior(self, oir_aca: bool = True) -> None:
         self._rotar(-1, oir_aca)
+
+    def saltar(self, oir_aca: bool = True) -> None:
+        """Corta el tema que suena y pasa al que sigue en la agenda. En una propia (compartida o no) la agenda de todos
+        sus oyentes se adelanta y se guarda; en una ajena solo corre la copia local, como un pedido. Se vuelve a
+        sintonizar con la agenda nueva (en Spotify suena un segundo de estática), sin tocar el monitor ni el volumen:
+        `oir_aca` está por simetría con `siguiente`."""
+        cortar_voz = None
+        with self._lock:
+            if not self.encendida or (self._ajena is None and self._estado.estacion is None):
+                raise RadioApagada("no hay una estación sintonizada")
+            if self._ajena is not None:
+                usuario, vieja, ajuste = self._ajena
+                nueva = saltar_agenda(vieja, self._reloj() + ajuste)
+                self._ajena = (usuario, nueva, ajuste)
+            else:
+                vieja = next((e for e in self._estaciones if e.nombre == self._estado.estacion), None)
+                if vieja is None:
+                    raise RadioApagada("no hay una estación sintonizada")
+                ajuste = 0.0
+                nueva = saltar_agenda(vieja, self._reloj())
+                self._reemplazar(nueva)
+            self._primera_pista = True        # el tema que empieza sale alineado con el reloj: sin desfase que medir
+            try:
+                self._tocar(nueva, self._ajena is not None, ajuste)
+            except Exception:
+                if self._ajena is not None:
+                    self._ajena = (usuario, vieja, ajuste)
+                else:
+                    self._reemplazar(vieja)
+                raise
+            if self._fuera_del_aire:          # el reproductor lo olvidó al sintonizar
+                self._pasar_fuera_del_aire(True)
+            propia = self._ajena is None
+            if propia and self._dj is not None and self._dj.hablando:
+                cortar_voz = nueva.nombre
+        if propia and self._planificador is not None:     # fuera del lock, como `_al_cambiar_agenda`
+            self._planificador.al_cambiar_agenda(nueva, None)
+        if cortar_voz is not None:
+            self._dj.descartar_estacion(cortar_voz)
+        self._avisar_cambio()
 
     def encender(self) -> None:
         with self._lock:
@@ -568,12 +608,8 @@ class Radio:
                  and anterior_ajena[1].nombre == estacion.nombre)
         if not misma:       # re-sintonizar la misma ajena no se lo avisa de nuevo a la bajada: el aviso sigue valiendo
             self._fuera_del_aire = False
-        compartida = ajena is not None or bool(self.publicada(estacion.nombre))
         try:
-            if compartida:
-                self._reproductor.sintonizar(estacion, compartida=True, ajuste_reloj=ajuste)
-            else:
-                self._reproductor.sintonizar(estacion)
+            self._tocar(estacion, ajena is not None, ajuste)
         except Exception:
             self._estado.estacion, self._ajena = anterior, anterior_ajena
             raise
@@ -593,6 +629,13 @@ class Radio:
             else:
                 self._planificador.al_apagar()       # el DJ solo trabaja emisoras propias
         self._avisar_cambio()
+
+    def _tocar(self, estacion: Estacion, ajena: bool, ajuste: float) -> None:
+        """Con el lock tomado: le manda la emisora al reproductor (compartida si es ajena o está publicada)."""
+        if ajena or bool(self.publicada(estacion.nombre)):
+            self._reproductor.sintonizar(estacion, compartida=True, ajuste_reloj=ajuste)
+        else:
+            self._reproductor.sintonizar(estacion)
 
     def _aplicar_monitor(self, activo: bool) -> None:
         if activo:

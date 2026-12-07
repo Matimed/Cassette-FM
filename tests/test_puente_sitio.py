@@ -147,6 +147,11 @@ class RadioFalsa:
     def anterior(self, oir_aca=True):
         self.ordenes.append(("anterior", oir_aca))
 
+    def saltar(self, oir_aca=True):
+        if self.falla:
+            raise self.falla
+        self.ordenes.append(("saltar", oir_aca))
+
 
 class EsperaCorta(Espera):
     def __init__(self):
@@ -309,6 +314,26 @@ def test_siguiente_y_anterior(relay, armar):
     relay.mandar(c, {"tipo": "anterior", "id": 2})
     assert relay.recibir_tipo(c, "resultado")["id"] == 1 and relay.recibir_tipo(c, "resultado")["id"] == 2
     assert radio.ordenes == [("siguiente", False), ("anterior", False)]
+
+
+def test_saltar_responde_como_siguiente(relay, armar):
+    radio = RadioFalsa()
+    armar(radio)
+    c = relay.control()
+    relay.mandar(c, {"tipo": "saltar", "id": 7})
+    assert relay.recibir_tipo(c, "resultado") == {"tipo": "resultado", "id": 7, "ok": True}
+    assert radio.ordenes == [("saltar", False)]
+
+
+def test_saltar_con_la_radio_apagada_responde_con_el_error(relay, armar):
+    from cassette_fm.radio import RadioApagada
+    radio = RadioFalsa()
+    radio.falla = RadioApagada("no hay una estación sintonizada")
+    armar(radio)
+    c = relay.control()
+    relay.mandar(c, {"tipo": "saltar", "id": 8})
+    assert relay.recibir_tipo(c, "resultado") == {"tipo": "resultado", "id": 8, "ok": False,
+                                                  "error": "no hay una estación sintonizada"}
 
 
 def test_orden_de_la_radio_sin_premium_responde_con_el_texto(relay, armar):

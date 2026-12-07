@@ -55,6 +55,7 @@ class RadioFalsa:
 
     def sintonizar(self, nombre): self._hacer("sintonizar", nombre)
     def siguiente(self): self._hacer("siguiente")
+    def saltar(self): self._hacer("saltar")
     def anterior(self): self._hacer("anterior")
     def encender(self): self._hacer("encender")
     def apagar(self): self._hacer("apagar")
@@ -129,7 +130,7 @@ def test_list_marca_la_actual(servicio, capsys):
 
 @pytest.mark.parametrize("comando,ruta", [
     ("next", "siguiente"), ("prev", "anterior"), ("on", "encender"),
-    ("toggle", "alternar"), ("mute", "silenciar"), ("rescan", "rescan")])
+    ("toggle", "alternar"), ("mute", "silenciar"), ("rescan", "rescan"), ("saltar", "saltar"), ("skip", "saltar")])
 def test_acciones(servicio, capsys, comando, ruta):
     assert main([comando, "--puerto", servicio.puerto]) == 0
     assert servicio.radio.llamadas == [(ruta, (), {})]

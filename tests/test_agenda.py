@@ -327,3 +327,76 @@ def test_orden_fijo_no_cambia_la_emisora_local():
     ]
     for t, salida in esperado:
         assert [(p.titulo, round(s, 6)) for p, s in islice(secuencia(e, t), 8)] == salida
+
+
+# --- saltar el tema que suena (etcf) ---
+
+from cassette_fm.agenda import saltar  # noqa: E402
+
+
+def _temas(e, instante, n=3):
+    return [p for p, _ in islice(secuencia(e, instante), n)]
+
+
+@pytest.mark.parametrize("fija", [False, True])
+def test_saltar_pasa_al_tema_que_seguia_desde_cero(fija):
+    e = _replace(E, orden_fijo=fija)
+    ahora = T0
+    actual, desde = next(secuencia(e, ahora))
+    siguientes = _temas(e, ahora, 4)[1:]
+    nueva = saltar(e, ahora)
+    pista, d = next(secuencia(nueva, ahora))
+    assert pista == siguientes[0] and d == pytest.approx(0.0, abs=0.01)
+    assert _temas(nueva, ahora, 3) == siguientes
+    assert nueva.pedidos == ()
+
+
+@pytest.mark.parametrize("fija", [False, True])
+def test_saltar_dos_veces_avanza_dos_temas(fija):
+    e = _replace(E, orden_fijo=fija)
+    esperados = _temas(e, T0, 3)
+    dos = saltar(saltar(e, T0), T0 + 5)
+    pista, d = next(secuencia(dos, T0 + 5))
+    assert pista == esperados[2] and d == pytest.approx(0.0, abs=0.01)
+
+
+def test_saltar_con_corrimiento_negativo_anda():
+    e = _replace(E, corrimiento=-40.0)
+    siguiente = _temas(e, T0, 2)[1]
+    nueva = saltar(e, T0)
+    assert nueva.corrimiento < -40.0
+    assert next(secuencia(nueva, T0))[0] == siguiente
+
+
+def test_saltar_en_el_ultimo_segundo_de_un_tema_apenas_corre_la_agenda():
+    b = _borde(E, T0)
+    nueva = saltar(E, b - 0.5)
+    assert nueva.corrimiento == pytest.approx(-0.5)
+
+
+def test_saltar_con_un_pedido_sonando_lo_pliega_y_vuelve_la_agenda():
+    b = _borde(E, T0)
+    e = con_pedido(E, PEDIDO, b)
+    iba_a_sonar = next(secuencia(E, b + 0.001))[0]
+    nueva = saltar(e, b + 30)
+    assert nueva.pedidos == () and nueva.corrimiento == pytest.approx(30.0)
+    pista, d = next(secuencia(nueva, b + 30))
+    assert pista == iba_a_sonar and d == pytest.approx(0.0, abs=0.01)
+
+
+def test_saltar_no_toca_los_pedidos_futuros():
+    b = _borde(E, T0)
+    futuro = Pedido(PEDIDO, b + 500)
+    e = _replace(E, pedidos=(futuro,))
+    nueva = saltar(e, T0)
+    assert nueva.pedidos == (futuro,)
+    assert nueva.corrimiento < 0
+
+
+def test_saltar_pliega_antes_los_pedidos_vencidos():
+    b = _borde(E, T0)
+    e = con_pedido(E, PEDIDO, b)
+    ahora = b + PEDIDO.duracion + 20            # el pedido ya terminó por la agenda; suena un tema de la agenda
+    esperado = _temas(plegar_vencidos(e, ahora), ahora, 2)[1]
+    nueva = saltar(e, ahora)
+    assert nueva.pedidos == () and next(secuencia(nueva, ahora))[0] == esperado

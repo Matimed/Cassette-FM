@@ -1,6 +1,6 @@
 """El servidor de la radio por la red: el audio del bus, el estado y el cambio de emisora, y nada más.
 
-Es un servidor aparte de la API de dueño (que sigue en loopback): expone solo `/status`, `/station/{id}`, `/stream` e
+Es un servidor aparte de la API de dueño (que sigue en loopback): expone solo `/status`, `/station/{id}`, `/saltar`, `/stream` e
 `/icon/{id}` y, con la forma de la API del sitio, `/api/cadenas`, `/api/presencia`, `/api/sintonizar` e
 `/api/icono/<usuario>/<emisora>` (las cadenas de todos y sus emisoras), todas con la clave de oyente
 (`Authorization: Bearer <clave>`)."""
@@ -19,7 +19,7 @@ from cassette_fm import vista_cadenas
 from cassette_fm.ajenas import SIN_SITIO, EmisoraAjenaInexistente, SinSitio, SinSpotify
 from cassette_fm.reproductores import SpotifyNoConfigurado
 from cassette_fm.lan_stream import CodificadorNoDisponible, SinCapacidad
-from cassette_fm.radio import SinEstaciones
+from cassette_fm.radio import RadioApagada, SinEstaciones
 
 _log = logging.getLogger("cassette_fm")
 
@@ -140,6 +140,8 @@ def crear_servidor_lan(radio, difusor, token, host: str, puerto: int, ajenas=Non
                 accion = self._sintonizar
             elif ruta.startswith("/station/"):
                 accion = self._estacion
+            elif ruta == "/saltar":
+                accion = self._saltar
             else:
                 return self._error(404, "ruta desconocida")
             if not self._autorizado():
@@ -250,6 +252,25 @@ def crear_servidor_lan(radio, difusor, token, host: str, puerto: int, ajenas=Non
                 return self._error(500, "error interno")
             estado = radio.estado()
             self._responder(200, status_lan(estado))
+
+        def _saltar(self) -> None:
+            """Corta el tema que suena y pasa al siguiente. Sin cuerpo (si viene, se ignora) y sin `oir_aca`, como
+            `/station/`."""
+            largo = self._largo_del_cuerpo()
+            if largo is None:
+                return
+            if largo:
+                self.rfile.read(min(largo, 65536))
+            try:
+                radio.saltar(oir_aca=False)
+            except RadioApagada as e:
+                return self._error(409, str(e) or "no hay una estación sintonizada")
+            except (SinEstaciones, SpotifyNoConfigurado) as e:
+                return self._error(409, str(e))
+            except Exception:
+                _log.exception("error al saltar el tema desde la red")
+                return self._error(500, "error interno")
+            self._responder(200, status_lan(radio.estado()))
 
         def _icono(self) -> None:
             # el logo sale del mapa que tiene la propia radio, por nombre: el cliente nunca elige una ruta

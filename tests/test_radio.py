@@ -1,4 +1,5 @@
 from dataclasses import replace
+from itertools import islice
 import threading
 import time
 from pathlib import Path
@@ -511,6 +512,9 @@ class LocutorFalso:
     def pista_iniciada(self, pista, nombre, desfase=0.0):
         self.llamadas.append(("pista_iniciada", pista, nombre, desfase))
 
+    def descartar_estacion(self, estacion, desde=None):
+        self.llamadas.append(("descartar_estacion", estacion))
+
     def registrar(self, i):
         if self.fallas:
             self.fallas -= 1
@@ -876,6 +880,7 @@ def _agenda(corrimiento=0.0, pedidos=()):
 class PlanificadorDePedidos:
     def __init__(self):
         self.agendas = []
+        self.agendas_completas = []
         self.encolados = []
         self.desencolados = []
 
@@ -890,6 +895,7 @@ class PlanificadorDePedidos:
 
     def al_cambiar_agenda(self, estacion, nuevo):
         self.agendas.append((estacion.nombre, nuevo))
+        self.agendas_completas.append(estacion)
 
     def al_encolado(self, pista, estacion, fin_actual):
         self.encolados.append((pista, estacion.nombre, fin_actual))
@@ -2014,3 +2020,132 @@ def test_estado_dice_si_la_pc_puede_dar_audio_por_webrtc():
     assert radio.estado()["webrtc"] is False
     radio.webrtc = lambda: True
     assert radio.estado()["webrtc"] is True
+
+
+# --- saltar el tema que suena (etcf) ---
+
+def _con_varios_temas(nombre, fuente="carpeta"):
+    return Estacion(nombre, tuple(Pista(Path(f"/m/{nombre}{i}.mp3"), 100.0 + 10 * i, f"{nombre} {i}", fuente=fuente)
+                                  for i in range(4)), fuente=fuente)
+
+
+def crear_para_saltar(tmp_path, fuente="carpeta", reloj=lambda: EPOCA + 1000, publicada=False, **kw):
+    loc = LocutorFalso()
+    plan = PlanificadorDePedidos()
+    rep = ReproductorFalso()
+    estado = Estado()
+    estaciones = [_con_varios_temas("Rock", fuente), _con_varios_temas("B")]
+    radio = Radio(rep, estaciones, estado, guardar=lambda e: None, escanear=lambda: estaciones, dj=loc,
+                  dir_clips=tmp_path / "clips", configuracion_dj=lambda n: ConfigDJ(activo=True), reloj=reloj,
+                  planificador=plan, **kw)
+    radio.publicada = lambda nombre: publicada
+    loc.llamadas = rep.llamadas
+    return radio, rep, loc, plan, estado
+
+
+def _suena(radio, nombre, instante):
+    return next(secuencia(_estacion(radio, nombre), instante))
+
+
+def test_saltar_apagada_es_un_error(tmp_path):
+    radio, *_ = crear_para_saltar(tmp_path)
+    with pytest.raises(RadioApagada):
+        radio.saltar()
+
+
+def test_saltar_una_propia_avanza_la_agenda_y_re_sintoniza(tmp_path):
+    radio, rep, loc, plan, estado = crear_para_saltar(tmp_path)
+    radio.sintonizar("Rock")
+    ahora = EPOCA + 1000
+    siguiente = list(islice((p for p, _ in secuencia(_estacion(radio, "Rock"), ahora)), 2))[1]
+    cambios = []
+    radio.al_cambiar = lambda: cambios.append(1)
+    rep.llamadas.clear()
+    radio.saltar()
+    pista, desde = _suena(radio, "Rock", ahora)
+    assert pista == siguiente and desde == pytest.approx(0.0, abs=0.01)
+    assert estado.agendas["Rock"]["corrimiento"] < 0                      # se guarda para que sobreviva a un reinicio
+    assert rep.sintonizadas() == ["Rock"] and rep.enviadas[-1] == _estacion(radio, "Rock")
+    assert rep.compartidas[-1] == ("Rock", False, 0.0)
+    assert ("volumen", 50) not in rep.llamadas and ("detener",) not in rep.llamadas   # ni monitor ni volumen
+    assert cambios and radio.encendida and radio.estado()["estacion"] == "Rock"
+    assert plan.agendas[-1][0] == "Rock" and plan.agendas[-1][1] is None            # el DJ descarta lo reservado
+
+
+def test_saltar_una_propia_compartida_se_re_sintoniza_como_compartida(tmp_path):
+    radio, rep, loc, plan, estado = crear_para_saltar(tmp_path, fuente="spotify", publicada=True)
+    radio.sintonizar("Rock")
+    radio.saltar()
+    assert rep.compartidas[-1] == ("Rock", True, 0.0)
+    assert rep.enviadas[-1].corrimiento < 0 and rep.enviadas[-1] == _estacion(radio, "Rock")
+
+
+def test_saltar_una_propia_de_spotify_no_compartida_se_re_sintoniza_sola(tmp_path):
+    radio, rep, loc, plan, estado = crear_para_saltar(tmp_path, fuente="spotify")
+    radio.sintonizar("Rock")
+    radio.saltar()
+    assert rep.compartidas[-1] == ("Rock", False, 0.0) and rep.enviadas[-1].corrimiento < 0
+
+
+def test_saltar_corta_al_dj_si_esta_hablando(tmp_path):
+    radio, rep, loc, plan, estado = crear_para_saltar(tmp_path)
+    radio.sintonizar("Rock")
+    radio.saltar()
+    assert ("descartar_estacion", "Rock") not in loc.llamadas         # en silencio: lo reservado lo descarta el planificador
+    loc.hablando = True
+    radio.saltar()
+    assert ("descartar_estacion", "Rock") in loc.llamadas
+
+
+def test_saltar_con_un_pedido_sonando_lo_pliega(tmp_path):
+    ahora = EPOCA + 1000
+    radio, rep, loc, plan, estado = crear_para_saltar(tmp_path, fuente="spotify")
+    radio.sintonizar("Rock")
+    iba_a_sonar = next(secuencia(_estacion(radio, "Rock"), ahora))[0]
+    rep.al_cambiar_agenda(replace(_estacion(radio, "Rock"), pedidos=(Pedido(PEDIDO, ahora - 30),)),
+                          Pedido(PEDIDO, ahora - 30))
+    assert next(secuencia(_estacion(radio, "Rock"), ahora))[0] == PEDIDO
+    radio.saltar()
+    nueva = _estacion(radio, "Rock")
+    assert nueva.pedidos == () and nueva.corrimiento == pytest.approx(30.0)
+    assert next(secuencia(nueva, ahora))[0] == iba_a_sonar
+    assert rep.enviadas[-1] == nueva
+
+
+def test_saltar_una_ajena_solo_cambia_la_copia_local(tmp_path):
+    ahora = EPOCA + 1000
+    radio, rep, loc, plan, estado = crear_para_saltar(tmp_path, fuente="spotify")
+    radio.sintonizar("B")
+    guardados = dict(estado.agendas)
+    ajena = _con_varios_temas("Rock", "spotify")
+    radio.sintonizar_ajena("juan", ajena, ajuste_reloj=30.0)
+    siguiente = list(islice((p for p, _ in secuencia(ajena, ahora + 30)), 2))[1]
+    avisos = len(plan.agendas)
+    rep.llamadas.clear()
+    radio.saltar()
+    usuario, nueva, ajuste = radio.ajena_sonando()
+    assert usuario == "juan" and ajuste == 30.0
+    pista, desde = next(secuencia(nueva, ahora + 30))
+    assert pista == siguiente and desde == pytest.approx(0.0, abs=0.01)
+    assert rep.compartidas[-1] == ("Rock", True, 30.0) and rep.enviadas[-1] == nueva
+    assert estado.agendas == guardados and estado.estacion == "B"          # nada se guarda ni sale de esta PC
+    assert len(plan.agendas) == avisos and ("descartar_estacion", "Rock") not in loc.llamadas   # sin DJ en las ajenas
+
+
+def test_saltar_una_ajena_sigue_siendo_la_ajena_recordada(tmp_path):
+    radio, rep, loc, plan, estado = crear_para_saltar(tmp_path, fuente="spotify")
+    radio.sintonizar_ajena("juan", _con_varios_temas("Rock", "spotify"), ajuste_reloj=0.0)
+    radio.saltar()
+    assert radio.sintonia() == ("juan", "Rock")
+
+
+def test_saltar_con_la_sintonia_fallida_no_cambia_la_agenda(tmp_path):
+    radio, rep, loc, plan, estado = crear_para_saltar(tmp_path)
+    radio.sintonizar("Rock")
+    antes, agendas = _estacion(radio, "Rock"), dict(estado.agendas)
+    def explota(*a, **k):
+        raise RuntimeError("mpv murió")
+    rep.sintonizar = explota
+    with pytest.raises(RuntimeError):
+        radio.saltar()
+    assert _estacion(radio, "Rock") == antes and estado.agendas == agendas

@@ -52,7 +52,7 @@ from cassette_fm.cuenta import _abrir as _abrir_sin_redireccion, url_puente
 from cassette_fm.emisora_web import E_NO_PUBLICA, E_SIN_CREADOR
 from cassette_fm.lan_server import TIPOS_IMAGEN, estado_publico, version_logo
 from cassette_fm.lan_stream import CodificadorNoDisponible, SinCapacidad
-from cassette_fm.radio import SinEstaciones
+from cassette_fm.radio import RadioApagada, SinEstaciones
 from cassette_fm.webrtc_pc import ErrorWebRTC, SIN_WEBRTC
 
 _log = logging.getLogger("cassette_fm")
@@ -594,7 +594,7 @@ class PuenteSitio:
 
     def _atender(self, ws, mensaje: dict) -> None:
         tipo = mensaje["tipo"]
-        if tipo in ("sintonizar", "siguiente", "anterior", "crear_emisora"):
+        if tipo in ("sintonizar", "siguiente", "anterior", "saltar", "crear_emisora"):
             self._ordenes.put((ws, mensaje))
         elif tipo == "webrtc":
             self._webrtc_ordenes.put((ws, mensaje, self._reloj()))
@@ -886,10 +886,14 @@ class PuenteSitio:
                 self._radio.siguiente(oir_aca=False)
             elif tipo == "anterior":
                 self._radio.anterior(oir_aca=False)
+            elif tipo == "saltar":
+                self._radio.saltar(oir_aca=False)
             else:
                 return None
         except SinEstaciones:
             return {"ok": False, "error": "no hay estaciones"}
+        except RadioApagada as e:
+            return {"ok": False, "error": str(e) or "no hay una estación sintonizada"}
         except EmisoraAjenaInexistente as e:
             return {"ok": False, "error": str(e) or "esa emisora no existe"}      # el texto del sitio, si lo trae
         except SinSitio:

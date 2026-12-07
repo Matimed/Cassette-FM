@@ -50,6 +50,7 @@ class RadioFalsa:
     def sintonizar(self, nombre): self._hacer("sintonizar", nombre)
     def siguiente(self): self._hacer("siguiente")
     def anterior(self): self._hacer("anterior")
+    def saltar(self): self._hacer("saltar")
     def encender(self): self._hacer("encender")
     def apagar(self): self._hacer("apagar")
     def silenciar(self): self._hacer("silenciar")
@@ -107,7 +108,7 @@ def test_post_sintonizar_con_espacios_y_acentos(servidor):
     assert servidor.radio.llamadas == [("sintonizar", ("Música Ñandú 2000",), {})]
 
 
-@pytest.mark.parametrize("ruta", ["siguiente", "anterior", "encender", "alternar", "silenciar", "rescan"])
+@pytest.mark.parametrize("ruta", ["siguiente", "anterior", "saltar", "encender", "alternar", "silenciar", "rescan"])
 def test_post_acciones_simples(servidor, ruta):
     codigo, cuerpo = pedir(servidor, "POST", f"/{ruta}")
     assert codigo == 200 and cuerpo["estacion"] == "A"
@@ -539,3 +540,10 @@ def test_api_icono_con_version_peligrosa_no_inyecta_encabezados(tmp_path):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_saltar_con_la_radio_apagada_409(servidor):
+    from cassette_fm.radio import RadioApagada
+    servidor.radio.error = RadioApagada("no hay una estación sintonizada")
+    codigo, cuerpo = pedir(servidor, "POST", "/saltar")
+    assert codigo == 409 and "encendé la radio" in cuerpo["error"]
