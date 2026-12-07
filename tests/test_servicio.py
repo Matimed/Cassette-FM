@@ -1122,7 +1122,7 @@ class PuenteFalso:
 
     def __init__(self, radio, difusores, sitio, token, publica, dj_de, usuario=None, secreto=None):
         self.radio, self.difusores, self.sitio, self.token = radio, difusores, sitio, token
-        self.publica, self.dj_de, self.usuario, self.secreto = publica, dj_de, usuario, secreto
+        self.publica, self.dj_de, self._usuario, self.secreto = publica, dj_de, usuario, secreto
         self.iniciado = self.cerrado = False
         PuenteFalso.creados.append(self)
 
@@ -1138,6 +1138,7 @@ class PuenteFalso:
     def cerrar(self): self.cerrado = True
     def publica_emisora(self, nombre): return nombre == "Rock"
     def operar(self, op): self.operaciones = getattr(self, "operaciones", []) + [op]
+    def usuario(self): return "ana"
     def pedir_emisora(self, usuario, nombre, timeout=10.0): return {"ok": False, "error": "no"}
     def bajar_icono(self, usuario, nombre, version): return ("image/png", f"{usuario}/{nombre}/{version}".encode())
 
@@ -1173,7 +1174,7 @@ def test_con_cuenta_arranca_el_puente_y_cierra(tmp_path):
                                                   crear_puente=PuenteFalso)
     p = PuenteFalso.creados[0]
     assert p.iniciado and p.radio is radio and p.difusores is difusores and p.dj_de is _dj_de
-    assert (p.sitio, p.token(), p.publica, p.usuario) == ("https://radio.ejemplo.com", "token-de-la-pc", False, "ana")
+    assert (p.sitio, p.token(), p.publica, p._usuario) == ("https://radio.ejemplo.com", "token-de-la-pc", False, "ana")
     assert info() == {"conectado": True, "conectado_hace": 12.0, "error": None, "subiendo": [96], "usuario": "ana",
                       "publica": True, "piezas": True}
     cerrar()
@@ -1257,7 +1258,8 @@ def test_iniciar_sitio_conecta_ajenas(tmp_path):
     assert isinstance(ajenas, Ajenas) and p.ajenas is ajenas and p.al_mensaje == ajenas.al_mensaje
     assert radio.publicada == p.publica_emisora and radio.rotar_ajena == ajenas.rotar
     radio.operar_agenda({"op": "saltar"})                  # la agenda compartida va al sitio por el puente
-    assert p.operaciones == [{"op": "saltar"}] and radio.usuario() == "ana"
+    assert p.operaciones == [{"op": "saltar"}] and radio.usuario == p.usuario and radio.usuario() == "ana"
+    assert radio.desfase_sitio() == 1.5                    # la agenda compartida está en el reloj del sitio
     # propio y desfase salen del puente
     assert ajenas._propio() == "ana" and ajenas._desfase() == 1.5
     cerrar()

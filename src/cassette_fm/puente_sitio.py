@@ -9,10 +9,13 @@ ya tiene y si tiene almacenamiento de piezas) → `cadena` y `agenda` de lo que 
 emisoras MP3 viajan por consultas (`consultar`: se manda un mensaje con `id` y se espera la respuesta con ese `id`) y por
 dos avisos del sitio: `oyentes_mp3` (a quién se le tiene que subir) y `piezas` (una pieza pedida ya está lista).
 
-La agenda de una emisora publicada es del sitio: la PC no manda la agenda entera (solo si el sitio no tiene una) sino
-operaciones (`operar`: `pedido_encolado`, `pedido_sacado`, `pedido_empezo`, `saltar`), que se encolan sin esperar y salen
-por el control (hasta 50 si no hay conexión). El sitio contesta `operacion_hecha {id, ok, error?}`, reparte la agenda nueva y
-se la manda a la PC dueña como `agenda_propia`; al conectar, la PC que publica toma la agenda que el sitio ya tiene.
+La agenda de una emisora publicada es del sitio, y está en su reloj: la PC no manda la agenda entera (solo si el sitio no
+tiene una, y entonces la pasa a su reloj con el desfase de la bienvenida) sino operaciones (`operar`: `pedido_encolado`,
+`pedido_sacado`, `pedido_empezo`, `saltar`), que se encolan sin esperar y salen por el control (hasta 50 si no hay conexión;
+las que esperaron más de 25 s se descartan). El sitio contesta `operacion_hecha {id, ok, error?}`, reparte la agenda nueva y
+se la manda a la PC dueña como `agenda_propia`. Al conectar, la `bienvenida` de la PC que publica trae las agendas completas
+de sus emisoras (`agendas_propias`, Spotify y MP3) y se aplican en el hilo del control, sin pedirlas; una versión que ya se
+aplicó no se aplica de nuevo.
 
 `pedir_piezas {usuario, emisora, ids}` lleva además, cuando el oyente va a tocar en frío la pieza del tema actual mientras se
 baja (ver bajada_piezas.py), `arranque: [id]` (un id de `ids`): son dos GET con `Range` del mismo link y el sitio cuenta una
@@ -86,6 +89,7 @@ _BUFFER_ENVIO_BYTES = 8192     # como en la LAN: que el atraso no se esconda en 
 # lo que el sitio empuja sobre emisoras de otras cadenas y sobre quién escucha: se le pasa a `PuenteSitio.al_mensaje`
 _EMPUJES = ("directorio", "presencia", "agenda_ajena", "agenda_propia", "emisora_quitada")
 _MAX_OPERACIONES = 50          # operaciones sobre la agenda que se guardan sin conexión con el sitio (las más nuevas)
+_EDAD_MAXIMA_OPERACION = 25.0  # s: una operación que esperó más sin conexión ya no vale (describe un momento que pasó)
 # las respuestas a una `consulta` (llevan el `id` del mensaje que contestan); `emisora` y `piezas` sin `id` son empujes
 _RESPUESTAS = ("emisora", "piezas_estado", "reserva", "pieza_verificada", "piezas")
 _REFRESCO_ORIGENES = 300.0     # s: cada cuánto se revisan las carpetas aunque las emisoras no hayan cambiado
@@ -254,7 +258,7 @@ class PuenteSitio:
         self._ultima_respuesta: tuple[tuple, int] | None = None
         # agenda compartida: las operaciones por mandar, las mandadas que el sitio todavía no contestó (por id) y la última
         # versión que se tiene de la agenda de cada emisora propia (bajo `_lock`)
-        self._operaciones: collections.deque = collections.deque(maxlen=_MAX_OPERACIONES)
+        self._operaciones: collections.deque = collections.deque(maxlen=_MAX_OPERACIONES)     # (cuándo se encoló, la operación)
         self._pendientes: collections.OrderedDict[str, dict] = collections.OrderedDict()
         self._agenda_vista: dict[str, str] = {}
 
@@ -308,7 +312,7 @@ class PuenteSitio:
         la emisora, o None si es de esta cuenta) y vuelve enseguida: la manda el hilo del control, y sin conexión espera (se
         guardan las últimas 50). El sitio contesta con `operacion_hecha`; si no la hizo, la radio se entera."""
         with self._lock:
-            self._operaciones.append(dict(op))
+            self._operaciones.append((self._reloj(), dict(op)))
 
     def _al_cambiar(self) -> None:
         self._cambio.set()
@@ -418,7 +422,7 @@ class PuenteSitio:
             self._origenes_firma = self._origenes_enviado = None      # al conectar se vuelve a mandar
             with self._lock:
                 self._pendientes.clear()          # lo mandado por una conexión anterior ya no se va a contestar
-            self._tomar_agendas(ws)
+            self._tomar_agendas_propias(bienvenida)
             self._publicar(ws)                   # antes del estado: el sitio pide los logos de lo que ya tiene
             self._publicar_origenes(ws)
             self._mandar_operaciones(ws)          # después de la agenda: el sitio no acepta operaciones sobre lo que no tiene
@@ -465,13 +469,18 @@ class PuenteSitio:
             pass
 
     def _mandar_operaciones(self, ws) -> None:
-        """Manda las operaciones encoladas (de a una, con un id nuevo y `usuario` de esta cuenta si no traen otro). Si se corta
-        el control en medio, la que no salió vuelve al principio de la cola."""
+        """Manda las operaciones encoladas (de a una, con un id nuevo y `usuario` de esta cuenta si no traen otro), salvo las
+        que esperaron más de `_EDAD_MAXIMA_OPERACION` s (se descartan). Si se corta el control en medio, la que no salió
+        vuelve al principio de la cola."""
         while True:
             with self._lock:
                 if not self._operaciones:
                     return
-                op = self._operaciones.popleft()
+                cuando, op = self._operaciones.popleft()
+                if self._reloj() - cuando > _EDAD_MAXIMA_OPERACION:
+                    _log.debug("puente al sitio: se descarta la operación %r de %r, que esperó %.0f s sin conexión",
+                               op.get("op"), str(op.get("emisora"))[:40], self._reloj() - cuando)
+                    continue
                 propio = self._usuario
                 ident = uuid.uuid4().hex
                 self._pendientes[ident] = op
@@ -484,22 +493,34 @@ class PuenteSitio:
                 with self._lock:
                     self._pendientes.pop(ident, None)
                     if len(self._operaciones) < _MAX_OPERACIONES:
-                        self._operaciones.appendleft(op)
+                        self._operaciones.appendleft((cuando, op))
                 raise
 
-    def _tomar_agendas(self, ws) -> None:
-        """La PC que publica toma la agenda que el sitio ya tiene de sus emisoras de Spotify (la que dejaron los pedidos del
-        público mientras esta PC no estaba): se la pide a una orden aparte, porque la respuesta llega por este mismo hilo.
-        Las versiones que ya se vieron (por `agenda_propia` o por una toma anterior) no se piden de nuevo."""
+    def _tomar_agendas_propias(self, bienvenida: dict) -> None:
+        """La PC que publica toma las agendas completas de sus emisoras que trae la bienvenida (`agendas_propias`: lo que
+        dejaron los pedidos del público mientras esta PC no estaba), en el hilo del control y antes de atender nada más: lo que
+        llegue después es más nuevo."""
         with self._lock:
             if not self._publica:
                 return
-            vistas = dict(self._agenda_vista)
-        nombres = [e.nombre for e in self._radio.estaciones()
-                   if e.fuente == "spotify" and e.publicar and e.nombre in self._sitio_agendas
-                   and self._sitio_agendas[e.nombre] != vistas.get(e.nombre)]
-        if nombres:
-            self._ordenes.put((ws, {"tipo": "tomar_agendas", "emisoras": nombres}))
+        agendas = bienvenida.get("agendas_propias")
+        if not isinstance(agendas, dict):
+            return
+        for nombre, agenda in agendas.items():
+            if isinstance(nombre, str) and isinstance(agenda, dict) and self._agenda_nueva(nombre, agenda):
+                self._llamar("agenda_propia", lambda a, nombre=nombre: self._radio.actualizar_propia(nombre, a), agenda)
+
+    def _agenda_nueva(self, nombre: str, agenda: dict) -> bool:
+        """Si la versión de la agenda de `nombre` es distinta de la última que se aplicó (y la recuerda como la última). Una
+        igual (el eco de lo que ya se tiene, o la de una reconexión sin cambios) no se aplica de nuevo."""
+        version = agenda.get("version")
+        if not isinstance(version, str):
+            return False
+        with self._lock:
+            if self._agenda_vista.get(nombre) == version:
+                return False
+            self._agenda_vista[nombre] = version
+            return True
 
     def _estado(self, seq: int) -> dict:
         with self._lock:
@@ -585,10 +606,23 @@ class PuenteSitio:
             _log.info("puente al sitio: se publicó la cadena (%d emisoras)", len(nombres))
         for nombre, agenda in publicacion.agendas(estaciones, self._secreto_de_piezas()).items():
             if nombre not in self._sitio_agendas:     # la agenda de lo publicado es del sitio: solo se manda si no tiene una
+                agenda = self._al_reloj_del_sitio(agenda)
                 self._mandar(ws, {"tipo": "agenda", "emisora": nombre, **agenda})
                 self._sitio_agendas[nombre] = agenda["version"]
-                self._agenda_vista[nombre] = agenda["version"]
+                with self._lock:
+                    self._agenda_vista[nombre] = agenda["version"]
         return nueva
+
+    def _al_reloj_del_sitio(self, agenda: dict) -> dict:
+        """La agenda de esta PC (`{"version", "corrimiento", "pedidos"}`, en su reloj) en el reloj del sitio, que es el de toda
+        agenda compartida: lo que se corre la hora de acá al sitio (`desfase_reloj`) se suma al corrimiento y a los inicios. Con
+        la versión de lo nuevo."""
+        desfase = self.desfase_reloj
+        if not desfase:
+            return agenda
+        contenido = {"corrimiento": agenda["corrimiento"] + desfase,
+                     "pedidos": [{**p, "inicio": p["inicio"] + desfase} for p in agenda["pedidos"]]}
+        return {"version": publicacion.version(contenido), **contenido}
 
     def _publicar_origenes(self, ws) -> None:
         """Manda `origenes` (qué carpetas y voces se pueden usar para crear una emisora desde la web) si cambió. Solo la PC
@@ -760,9 +794,8 @@ class PuenteSitio:
             agenda = mensaje.get("agenda")
             version = agenda.get("version") if isinstance(agenda, dict) else None
             emisora = mensaje.get("emisora")
-            if isinstance(version, str) and isinstance(emisora, str):
-                with self._lock:
-                    self._agenda_vista[emisora] = version
+            if isinstance(version, str) and isinstance(emisora, str) and not self._agenda_nueva(emisora, agenda):
+                return          # la versión que ya se aplicó (el eco de lo propio o lo que trajo la bienvenida)
         al_mensaje = self.al_mensaje
         if al_mensaje is None:
             return
@@ -911,8 +944,9 @@ class PuenteSitio:
                 return
             ws, mensaje, *llegada = item
             if llegada:
-                if mensaje.get("tipo") == "oyentes_mp3" and ws is not self._ws:
-                    continue            # de una conexión que ya se cayó: `_sin_control` dio por idos a los oyentes
+                if mensaje.get("tipo") in ("oyentes_mp3", "agenda_propia") and ws is not self._ws:
+                    continue            # de una conexión que ya se cayó: `_sin_control` dio por idos a los oyentes, y la
+                    #                     bienvenida de la nueva trae la agenda más nueva
                 self._entregar(mensaje, llegada[0])
                 continue
             respuesta = self._ejecutar(mensaje)
@@ -974,9 +1008,6 @@ class PuenteSitio:
                 if self.ajenas is not None:
                     self.ajenas.resincronizar()
                 return None
-            elif tipo == "tomar_agendas":
-                self._pedir_agendas_propias(mensaje["emisoras"])
-                return None
             elif tipo == "crear_emisora":
                 return self._crear_emisora(mensaje)
             elif tipo == "siguiente":
@@ -1001,25 +1032,6 @@ class PuenteSitio:
             _log.exception("puente al sitio: error al ejecutar %r", tipo)
             return {"ok": False, "error": "error interno"}
         return {"ok": True}
-
-    def _pedir_agendas_propias(self, nombres: list[str]) -> None:
-        """Le pide al sitio la agenda de cada emisora propia de `nombres` y se la da a la radio. Un fallo (sin conexión, la
-        emisora que el sitio ya no tiene) no hace nada: la próxima `agenda_propia` o reconexión la pone al día."""
-        propio = self.usuario()
-        if propio is None:
-            return
-        for nombre in nombres:
-            try:
-                respuesta = self.pedir_emisora(propio, nombre, timeout=_ESPERA_PEDIDO_ORDEN)
-            except SinSitio:
-                return
-            agenda = respuesta.get("agenda")
-            if not respuesta.get("ok") or not isinstance(agenda, dict):
-                continue
-            self._llamar("agenda_propia", lambda a: self._radio.actualizar_propia(nombre, a), agenda)
-            if isinstance(agenda.get("version"), str):
-                with self._lock:
-                    self._agenda_vista[nombre] = agenda["version"]
 
     def _crear_emisora(self, mensaje: dict) -> dict:
         """`crear_emisora` del sitio: solo si esta PC publica (el sitio ya la manda solo a esa, pero acá se verifica) y con

@@ -331,7 +331,7 @@ def test_orden_fijo_no_cambia_la_emisora_local():
 
 # --- saltar el tema que suena (etcf) ---
 
-from cassette_fm.agenda import conservar_inicios, empezar_pedido, saltar  # noqa: E402
+from cassette_fm.agenda import conservar_inicios, empezar_pedido, inicios_por_corregir, saltar  # noqa: E402
 
 
 def _temas(e, instante, n=3):
@@ -443,3 +443,19 @@ def test_conservar_inicios_no_toca_lo_que_todavia_no_empezo_ni_lo_lejano():
     local = _replace(E, pedidos=(Pedido(PEDIDO, T0 + 20.0, "abc", "juan"), Pedido(PEDIDO, T0 - 1000.0, "xyz", "ana")))
     del_sitio = _replace(E, pedidos=(Pedido(PEDIDO, T0 + 30.0, "abc", "juan"), Pedido(PEDIDO, T0 - 500.0, "xyz", "ana")))
     assert conservar_inicios(del_sitio, local, T0).pedidos == del_sitio.pedidos
+
+
+def test_inicios_por_corregir_da_el_pedido_local_sin_id_que_el_sitio_estimo_distinto():
+    local = _replace(E, pedidos=(Pedido(PEDIDO, T0 - 5.0),))
+    del_sitio = _replace(E, pedidos=(Pedido(PEDIDO, T0 - 9.0, "abc", "juan"),))
+    assert inicios_por_corregir(del_sitio, local, T0) == [Pedido(PEDIDO, T0 - 5.0, "abc", "juan")]
+
+
+def test_inicios_por_corregir_ignora_diferencias_de_un_segundo_o_menos_y_lo_que_ya_tiene_id():
+    local = _replace(E, pedidos=(Pedido(PEDIDO, T0 - 5.0),))
+    parecido = _replace(E, pedidos=(Pedido(PEDIDO, T0 - 5.8, "abc", "juan"),))
+    assert inicios_por_corregir(parecido, local, T0) == []
+    con_id = _replace(E, pedidos=(Pedido(PEDIDO, T0 - 5.0, "abc", "juan"),))
+    del_sitio = _replace(E, pedidos=(Pedido(PEDIDO, T0 - 9.0, "abc", "juan"),))
+    assert inicios_por_corregir(del_sitio, con_id, T0) == []          # el sitio ya sabía de él: nada que decirle
+    assert inicios_por_corregir(del_sitio, _replace(E), T0) == []

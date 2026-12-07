@@ -2294,7 +2294,7 @@ OP_ENCOLAR = {"op": "pedido_encolado", "usuario": "juan", "emisora": "Rock", "te
 
 
 @pytest.mark.parametrize("error,motivo", [
-    ("tope", "ya tenés un pedido esperando en esta emisora"),
+    ("tope", 'ya tenés un pedido sonando o en espera en "Rock"'),
     ("largo", "los pedidos del público duran hasta 10 minutos"),
     ("cerrada", "la emisora no acepta peticiones del público")])
 def test_rechazo_tope_largo_o_cerrada_deja_aviso_y_queda_local(tmp_path, error, motivo):
@@ -2383,11 +2383,11 @@ def test_actualizar_propia_de_una_emisora_que_no_suena_solo_la_guarda(tmp_path):
     assert _estacion(radio, "Rock").pedidos[0].id == "a" and rep.reacomodadas == []
 
 
-def test_actualizar_propia_con_una_emisora_que_no_es_de_spotify_o_no_existe_no_hace_nada(tmp_path):
+def test_actualizar_propia_con_una_emisora_que_no_existe_no_cambia_nada(tmp_path):
     radio, rep, plan, estado = compartida(tmp_path)
-    radio.actualizar_propia("B", _agenda_del_sitio([("a", EPOCA + 100, "ana")]))
     radio.actualizar_propia("Nada", _agenda_del_sitio([("a", EPOCA + 100, "ana")]))
-    assert _estacion(radio, "B").pedidos == () and rep.reacomodadas == []
+    assert [e.nombre for e in radio.estaciones()] == ["Rock", "B"] and rep.reacomodadas == []
+    assert all(e.pedidos == () for e in radio.estaciones())
 
 
 def test_actualizar_propia_con_una_agenda_rota_no_la_toma(tmp_path):
@@ -2403,3 +2403,265 @@ def test_el_pedido_guarda_id_y_de_en_el_estado_y_los_lee_al_arrancar():
     assert "id" not in agenda["pedidos"][1] and "de" not in agenda["pedidos"][1]       # lo que no hay, no se escribe
     radio, _, _, _ = crear(estado=Estado(agendas={"B": agenda}), reloj=lambda: ahora)
     assert [(p.id, p.de) for p in _estacion(radio, "B").pedidos] == [("abc", "ana"), (None, None)]
+
+
+# --- los arreglos de la revisión de los pedidos del público ---
+
+def test_pedido_local_del_dueno_sin_id_sigue_sonando_ante_una_agenda_del_sitio_que_no_lo_tiene(tmp_path):
+    """Hecho sin conexión (o rechazado por el sitio): el pedido suena, llega la agenda sin él y no se re-sintoniza."""
+    radio, rep, plan, estado = compartida(tmp_path)
+    base = _estacion(radio, "Rock")
+    local = Pedido(PEDIDO, EPOCA + 5.0)
+    rep.al_cambiar_agenda(replace(base, pedidos=(local,)), local)
+    sintonias = len(rep.sintonizadas())
+    radio.actualizar_propia("Rock", _agenda_del_sitio([], corrimiento=0.0))
+    assert _estacion(radio, "Rock").pedidos == (local,)
+    assert len(rep.sintonizadas()) == sintonias and all(e.pedidos == (local,) for e in rep.reacomodadas)
+    radio.actualizar_propia("Rock", _agenda_del_sitio([("de-otro", EPOCA + 400, "pepe")], corrimiento=0.0))
+    assert [(p.id, p.pista.clave) for p in _estacion(radio, "Rock").pedidos] == [(None, PEDIDO.clave),
+                                                                               ("de-otro", PEDIDO.clave)]
+    assert len(rep.sintonizadas()) == sintonias
+
+
+def test_pedido_local_sin_id_que_ya_termino_no_se_conserva(tmp_path):
+    radio, rep, plan, estado = compartida(tmp_path)
+    base = _estacion(radio, "Rock")
+    viejo = Pedido(PEDIDO, EPOCA - 500.0)                    # terminó hace rato (180 s)
+    rep.al_cambiar_agenda(replace(base, pedidos=(viejo,)), viejo)
+    radio.actualizar_propia("Rock", _agenda_del_sitio([], corrimiento=0.0))
+    assert _estacion(radio, "Rock").pedidos == ()
+
+
+def test_el_pedido_local_que_el_sitio_ya_agendo_no_se_duplica(tmp_path):
+    radio, rep, *_ = compartida(tmp_path)
+    base = _estacion(radio, "Rock")
+    local = Pedido(PEDIDO, EPOCA + 5.0)
+    rep.al_cambiar_agenda(replace(base, pedidos=(local,)), local)
+    radio.actualizar_propia("Rock", _agenda_del_sitio([("mio", EPOCA + 6.0, "ana")]))
+    assert [(p.id, p.inicio) for p in _estacion(radio, "Rock").pedidos] == [("mio", EPOCA + 5.0)]
+
+
+def test_rechazo_de_un_pedido_del_dueno_deja_aviso_y_el_pedido_sigue_local(tmp_path):
+    radio, rep, *_ = compartida(tmp_path)
+    op = {**OP_ENCOLAR, "usuario": None}
+    radio.operacion_rechazada(op, "invalida")
+    aviso = radio.estado()["aviso"]
+    assert aviso["emisora"] == "Rock" and aviso["texto"] == 'Tu pedido en "Rock" no llegó al sitio: suena solo en esta PC'
+    local = Pedido(PEDIDO, EPOCA + 5.0)
+    rep.al_cambiar_agenda(replace(_estacion(radio, "Rock"), pedidos=(local,)), local)
+    radio.actualizar_propia("Rock", _agenda_del_sitio([]))
+    assert _estacion(radio, "Rock").pedidos == (local,)
+
+
+def test_rechazo_de_otra_operacion_del_dueno_no_deja_aviso(tmp_path):
+    radio, *_ = compartida(tmp_path)
+    radio.operacion_rechazada({"op": "saltar", "usuario": None, "emisora": "Rock", "en": EPOCA}, "invalida")
+    assert radio.estado()["aviso"] is None
+
+
+# relojes: la agenda del sitio está en su reloj
+
+def test_las_operaciones_de_una_propia_salen_en_el_reloj_del_sitio(tmp_path):
+    radio, rep, *_ = compartida(tmp_path)
+    radio.desfase_sitio = lambda: 40.0
+    rep.al_encolado(PEDIDO, _estacion(radio, "Rock"), EPOCA + 50.0)
+    base = _estacion(radio, "Rock")
+    rep.al_cambiar_agenda(replace(base, pedidos=(Pedido(PEDIDO, EPOCA + 9.0, "mio", "ana"),)),
+                          Pedido(PEDIDO, EPOCA + 9.0, "mio", "ana"))
+    rep.al_salto(base, EPOCA + 9.5)
+    assert [(o["op"], o.get("inicio"), o.get("en")) for o in radio.operaciones] == [
+        ("pedido_encolado", EPOCA + 90.0, None), ("pedido_empezo", EPOCA + 49.0, None), ("saltar", None, EPOCA + 49.5)]
+    assert _estacion(radio, "Rock").pedidos[0].inicio == EPOCA + 9.0           # la copia local sigue en el reloj de la PC
+
+
+def test_saltar_una_propia_compartida_manda_el_en_en_el_reloj_del_sitio(tmp_path):
+    radio, rep, loc, plan, estado = crear_para_saltar(tmp_path, fuente="spotify", publicada=True)
+    radio.operaciones = []
+    radio.operar_agenda = radio.operaciones.append
+    radio.desfase_sitio = lambda: 40.0
+    radio.sintonizar("Rock")
+    radio.saltar()
+    assert radio.operaciones == [{"op": "saltar", "usuario": None, "emisora": "Rock", "en": EPOCA + 1040}]
+
+
+def test_las_operaciones_de_una_ajena_no_se_convierten_porque_ya_suenan_en_el_reloj_del_sitio(tmp_path):
+    radio, rep, *_ = compartida(tmp_path, ajena=est("Rock", "spotify"))
+    radio.desfase_sitio = lambda: 40.0
+    rep.al_encolado(PEDIDO, est("Rock", "spotify"), EPOCA + 50.0)
+    assert radio.operaciones[0]["inicio"] == EPOCA + 50.0
+
+
+def test_la_agenda_del_sitio_se_pasa_al_reloj_de_la_pc(tmp_path):
+    radio, rep, plan, estado = compartida(tmp_path)
+    radio.desfase_sitio = lambda: 40.0
+    radio.actualizar_propia("Rock", _agenda_del_sitio([("a", EPOCA + 140, "ana")], corrimiento=70.0))
+    rock = _estacion(radio, "Rock")
+    assert rock.corrimiento == 30.0 and rock.pedidos[0].inicio == EPOCA + 100.0
+
+
+def test_la_agenda_del_sitio_con_el_desfase_ya_aplicado_no_cambia_nada_el_eco(tmp_path):
+    radio, rep, plan, estado = compartida(tmp_path)
+    radio.desfase_sitio = lambda: 40.0
+    agenda = _agenda_del_sitio([("a", EPOCA + 140, "ana")], corrimiento=70.0)
+    radio.actualizar_propia("Rock", agenda)
+    reacomodadas = len(rep.reacomodadas)
+    radio.actualizar_propia("Rock", agenda)
+    assert len(rep.reacomodadas) == reacomodadas
+
+
+# cortar un pedido desde la app
+
+def test_cortar_un_pedido_propio_en_una_ajena_manda_saltar(tmp_path):
+    radio, rep, *_ = compartida(tmp_path, ajena=est("Rock", "spotify"))
+    radio.usuario = lambda: "ana"
+    rep.al_corte_de_pedido(est("Rock", "spotify"), Pedido(PEDIDO, EPOCA + 1.0, "mio", "ana"), EPOCA + 40.0)
+    assert radio.operaciones == [{"op": "saltar", "usuario": "juan", "emisora": "Rock", "en": EPOCA + 40.0}]
+
+
+def test_cortar_el_pedido_de_otro_o_uno_sin_id_en_una_ajena_no_manda_nada(tmp_path):
+    radio, rep, *_ = compartida(tmp_path, ajena=est("Rock", "spotify"))
+    radio.usuario = lambda: "ana"
+    rep.al_corte_de_pedido(est("Rock", "spotify"), Pedido(PEDIDO, EPOCA + 1.0, "suyo", "pepe"), EPOCA + 40.0)
+    rep.al_corte_de_pedido(est("Rock", "spotify"), Pedido(PEDIDO, EPOCA + 1.0, None, "ana"), EPOCA + 40.0)
+    rep.al_corte_de_pedido(est("Otra", "spotify"), Pedido(PEDIDO, EPOCA + 1.0, "mio", "ana"), EPOCA + 40.0)
+    assert radio.operaciones == []
+
+
+def test_cortar_un_pedido_en_una_propia_compartida_manda_saltar_y_uno_local_no(tmp_path):
+    radio, rep, *_ = compartida(tmp_path)
+    radio.usuario = lambda: "ana"
+    base = _estacion(radio, "Rock")
+    rep.al_corte_de_pedido(base, Pedido(PEDIDO, EPOCA + 1.0, "de-otro", "pepe"), EPOCA + 40.0)
+    rep.al_corte_de_pedido(base, Pedido(PEDIDO, EPOCA + 1.0), EPOCA + 41.0)
+    assert radio.operaciones == [{"op": "saltar", "usuario": None, "emisora": "Rock", "en": EPOCA + 40.0}]
+
+
+def test_cortar_un_pedido_sin_publicar_o_sin_peticiones_no_manda_nada(tmp_path):
+    sin, rep, *_ = compartida(tmp_path, publicada=False)
+    rep.al_corte_de_pedido(_estacion(sin, "Rock"), Pedido(PEDIDO, EPOCA + 1.0, "mio", "ana"), EPOCA + 40.0)
+    cerrada = replace(est("Rock", "spotify"), peticiones=False)
+    radio, rep2, *_ = compartida(tmp_path, ajena=cerrada)
+    radio.usuario = lambda: "ana"
+    rep2.al_corte_de_pedido(cerrada, Pedido(PEDIDO, EPOCA + 1.0, "mio", "ana"), EPOCA + 40.0)
+    assert sin.operaciones == [] and radio.operaciones == []
+
+
+# sacar de la cola un pedido que el sitio todavía no agendó
+
+def test_pedido_sacado_sin_id_se_manda_cuando_llega_la_agenda_con_su_id(tmp_path):
+    radio, rep, *_ = compartida(tmp_path)
+    radio.usuario = lambda: "ana"
+    rep.al_desencolado(PEDIDO.uri)                                            # el sitio todavía no lo agendó
+    assert radio.operaciones == []
+    radio.actualizar_propia("Rock", _agenda_del_sitio([("ajeno", EPOCA + 100, "pepe")]))
+    assert radio.operaciones == []                                            # otro pedido del mismo tema no es el suyo
+    radio.actualizar_propia("Rock", _agenda_del_sitio([("ajeno", EPOCA + 100, "pepe"), ("mio", EPOCA + 200, "ana")]))
+    assert radio.operaciones == [{"op": "pedido_sacado", "usuario": None, "emisora": "Rock", "id": "mio"}]
+    radio.actualizar_propia("Rock", _agenda_del_sitio([("mio", EPOCA + 200, "ana")], corrimiento=5.0))
+    assert len(radio.operaciones) == 1                                        # una sola vez
+
+
+def test_pedido_sacado_sin_id_en_una_ajena_tambien_espera_a_la_agenda(tmp_path):
+    ajena = est("Rock", "spotify")
+    radio, rep, *_ = compartida(tmp_path, ajena=ajena)
+    radio.usuario = lambda: "ana"
+    rep.al_desencolado(PEDIDO.uri)
+    radio.actualizar_ajena("juan", replace(ajena, pedidos=(Pedido(PEDIDO, EPOCA + 200, "mio", "ana"),)))
+    assert radio.operaciones == [{"op": "pedido_sacado", "usuario": "juan", "emisora": "Rock", "id": "mio"}]
+
+
+def test_el_pedido_sacado_que_nadie_agendo_se_olvida_con_el_tiempo(tmp_path):
+    radio, rep, *_ = compartida(tmp_path)
+    radio.usuario = lambda: "ana"
+    rep.al_desencolado(PEDIDO.uri)
+    radio._reloj = lambda: EPOCA + 10 + 61                                     # pasó más de un minuto
+    radio.actualizar_propia("Rock", _agenda_del_sitio([("mio", EPOCA + 300, "ana")]))
+    assert radio.operaciones == []
+
+
+# el inicio real de un pedido que empezó antes de que el sitio le diera un id
+
+def test_pedido_empezo_tardio_si_el_inicio_real_difiere_en_mas_de_un_segundo(tmp_path):
+    radio, rep, *_ = compartida(tmp_path)
+    base = _estacion(radio, "Rock")
+    local = Pedido(PEDIDO, EPOCA + 5.0)
+    rep.al_cambiar_agenda(replace(base, pedidos=(local,)), local)            # empezó sin id: no sale nada
+    assert radio.operaciones == []
+    radio.actualizar_propia("Rock", _agenda_del_sitio([("mio", EPOCA - 1.0, "ana")]))
+    assert radio.operaciones == [{"op": "pedido_empezo", "usuario": None, "emisora": "Rock", "id": "mio",
+                                  "inicio": EPOCA + 5.0}]
+    assert _estacion(radio, "Rock").pedidos[0].id == "mio"
+
+
+def test_pedido_empezo_tardio_no_sale_si_la_diferencia_es_chica(tmp_path):
+    radio, rep, *_ = compartida(tmp_path)
+    local = Pedido(PEDIDO, EPOCA + 5.0)
+    rep.al_cambiar_agenda(replace(_estacion(radio, "Rock"), pedidos=(local,)), local)
+    radio.actualizar_propia("Rock", _agenda_del_sitio([("mio", EPOCA + 5.6, "ana")]))
+    assert radio.operaciones == []
+
+
+def test_pedido_empezo_tardio_en_una_ajena(tmp_path):
+    ajena = est("Rock", "spotify")
+    radio, rep, *_ = compartida(tmp_path, ajena=ajena)
+    local = Pedido(PEDIDO, EPOCA + 5.0)
+    rep.al_cambiar_agenda(replace(ajena, pedidos=(local,)), local)
+    radio.actualizar_ajena("juan", replace(ajena, pedidos=(Pedido(PEDIDO, EPOCA - 1.0, "mio", "ana"),)))
+    assert radio.operaciones == [{"op": "pedido_empezo", "usuario": "juan", "emisora": "Rock", "id": "mio",
+                                  "inicio": EPOCA + 5.0}]
+
+
+# emisoras de carpetas publicadas
+
+def test_saltar_una_propia_de_carpetas_publicada_manda_saltar(tmp_path):
+    radio, rep, loc, plan, estado = crear_para_saltar(tmp_path, fuente="carpeta", publicada=True)
+    radio.operaciones = []
+    radio.operar_agenda = radio.operaciones.append
+    radio.sintonizar("Rock")
+    radio.saltar()
+    assert radio.operaciones == [{"op": "saltar", "usuario": None, "emisora": "Rock", "en": EPOCA + 1000}]
+
+
+def test_saltar_una_propia_de_carpetas_sin_publicar_o_una_ajena_de_carpetas_no_manda_nada(tmp_path):
+    radio, rep, loc, plan, estado = crear_para_saltar(tmp_path, fuente="carpeta", publicada=False)
+    radio.operaciones = []
+    radio.operar_agenda = radio.operaciones.append
+    radio.sintonizar("Rock")
+    radio.saltar()
+    radio.sintonizar_ajena("juan", _con_varios_temas("Rock", "pieza"))
+    radio.saltar()
+    assert radio.operaciones == []
+
+
+def test_actualizar_propia_toma_la_agenda_de_una_emisora_de_carpetas(tmp_path):
+    radio, rep, plan, estado = compartida(tmp_path)
+    radio.sintonizar("B")                                                      # B es de carpetas
+    rep.reacomodadas.clear()
+    radio.actualizar_propia("B", {"version": "v", "corrimiento": 30.0, "pedidos": []})
+    assert _estacion(radio, "B").corrimiento == 30.0 and estado.agendas["B"]["corrimiento"] == 30.0
+    assert rep.reacomodadas[-1].nombre == "B"
+
+
+# la agenda del sitio que llega antes que la emisora
+
+def test_agenda_del_sitio_de_una_emisora_que_la_radio_todavia_no_tiene_se_aplica_en_el_rescan():
+    nuevas = [est("A")]
+    radio, rep, _, estado = crear(nombres=("A",), escanear=lambda: nuevas, reloj=lambda: EPOCA + 10)
+    radio.actualizar_propia("Rock", _agenda_del_sitio([("a", EPOCA + 100, "ana")], corrimiento=30.0))
+    assert [e.nombre for e in radio.estaciones()] == ["A"]
+    nuevas[:] = [est("A"), est("Rock", "spotify")]
+    radio.rescan()
+    rock = _estacion(radio, "Rock")
+    assert rock.corrimiento == 30.0 and [p.id for p in rock.pedidos] == ["a"]
+    radio.rescan()                                                             # y no se aplica de nuevo
+    assert radio._agendas_pendientes == {}
+
+
+def test_la_ultima_agenda_pendiente_pisa_a_la_anterior():
+    nuevas = [est("A")]
+    radio, rep, _, estado = crear(nombres=("A",), escanear=lambda: nuevas, reloj=lambda: EPOCA + 10)
+    radio.actualizar_propia("Rock", _agenda_del_sitio([], corrimiento=30.0))
+    radio.actualizar_propia("Rock", _agenda_del_sitio([], corrimiento=50.0))
+    nuevas[:] = [est("A"), est("Rock", "spotify")]
+    radio.rescan()
+    assert _estacion(radio, "Rock").corrimiento == 50.0

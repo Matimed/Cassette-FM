@@ -79,7 +79,7 @@ def armar(control=None, soloist=None, reloj=None, uris=100):
     r = ReproductorSpotify(control, soloist, reloj=reloj, uris_por_pedido=uris, espera_sonido_segundos=10.0,
                            temporizador=tempo, en_segundo_plano=lambda f: f())
     r.eventos = {"sonar": 0, "fallas": [], "cambios": [], "linea": [], "agendas": [], "encolados": [],
-                 "desencolados": [], "saltos": []}
+                 "desencolados": [], "saltos": [], "cortes": []}
     r.al_sonar = lambda: r.eventos.__setitem__("sonar", r.eventos["sonar"] + 1)
     r.al_fallar = lambda e, motivo=None: r.eventos["fallas"].append((e.nombre, motivo))
 
@@ -95,6 +95,7 @@ def armar(control=None, soloist=None, reloj=None, uris=100):
     r.al_encolado = lambda p, e, fin: r.eventos["encolados"].append((p, e.nombre, fin))
     r.al_desencolado = lambda clave: r.eventos["desencolados"].append(clave)
     r.al_salto = lambda e, en: r.eventos["saltos"].append((e.nombre, en))
+    r.al_corte_de_pedido = lambda e, p, en: r.eventos["cortes"].append((e.nombre, p, en))
     return r, control, soloist, reloj, tempo
 
 
@@ -1413,3 +1414,150 @@ def test_marcar_compartida_none_con_salteos_en_curso_los_adopta_y_cancela_el_ree
     llamadas = len(control.llamadas)
     reenganche.funcion()
     assert len(control.llamadas) == llamadas
+
+
+# --- Soloist saltea con pedidos futuros de otros en la agenda compartida ---
+
+def test_soloist_saltea_con_un_pedido_futuro_de_otro_manda_saltar_y_no_vuelve_a_pedir_x():
+    """Un pedido de otro oyente dentro de 10 minutos no frena el salteo: sigue siendo un salto de Soloist (X -> Y) que el
+    sitio tiene que saber, y la radio no vuelve a pedirle X a Spotify."""
+    r, control, reloj, e, tempo = en_marcha_compartida()
+    borde, x, y, z = _x_y_z(e, reloj)
+    futuro = Pedido(pista(99, 150.0), borde + 600.0, "p1", "otro")
+    r.reacomodar(replace(e, pedidos=(futuro,)))
+    assert len(control.llamadas) == 1
+    reloj.t = borde
+    r.manejar_evento(cambio(x.uri))
+    reloj.t = borde + 0.5
+    r.manejar_evento(cambio(y.uri))
+    assert r.eventos["saltos"] == [("Sing", reloj())]
+    assert len(control.llamadas) == 1 and r.pista_actual == y                 # sin bucle de re-sintonías
+    assert r.eventos["agendas"] == []                                          # lo compartido no se toca acá
+    assert [p.id for p in r._estacion.pedidos] == ["p1"]                       # y el pedido futuro sigue en la lista
+
+
+def test_soloist_saltea_y_un_pedido_empieza_antes_que_el_tema_al_que_salto_no_corre_la_agenda():
+    r, control, reloj, e, tempo = en_marcha_compartida()
+    borde, x, y, z = _x_y_z(e, reloj)
+    antes_de_y = Pedido(pista(99, 150.0), borde + x.duracion - 1.0, "p1", "otro")
+    r.reacomodar(replace(e, pedidos=(antes_de_y,)))
+    r.manejar_evento(cola(item(antes_de_y.pista.uri)))      # lo que Spotify tiene en la cola, como en la app
+    reloj.t = borde
+    r.manejar_evento(cambio(x.uri))
+    reloj.t = borde + 0.5
+    r.manejar_evento(cambio(y.uri))
+    assert r.eventos["saltos"] == []
+
+
+def test_saltear_hasta_corta_con_un_pedido_sonando():
+    r, control, reloj, e = en_marcha()
+    borde, x, y, _ = _x_y_z(e, reloj)
+    sonando_ahora = Pedido(pista(99, 150.0), borde - 10.0, "p1", "otro")
+    assert r._saltear_hasta(replace(e, pedidos=(sonando_ahora,)), y, borde + 0.5) is None
+    futuro = Pedido(pista(99, 150.0), borde + 900.0, "p1", "otro")
+    assert r._saltear_hasta(replace(e, pedidos=(futuro,)), y, borde + 0.5) is not None
+
+
+# --- el corte de un pedido desde la app de Spotify ---
+
+def _pedido_sonando(r, reloj, e, id="p1", de="ana"):
+    """Un pedido de `de` agendado por el sitio que empieza en el borde y suena."""
+    _, borde = proximo(e, reloj())
+    agendado = Pedido(pista(99, 150.0), borde + 1.0, id, de)
+    r.reacomodar(replace(e, pedidos=(agendado,)))
+    r.manejar_evento(cola(item(agendado.pista.uri, "Pedido", 150000)))
+    reloj.t = borde + 1.0
+    r.manejar_evento(cambio(agendado.pista.uri, "Pedido", 150000))
+    return agendado, borde + 1.0
+
+
+def test_cortar_un_pedido_desde_la_app_avisa_el_corte():
+    r, control, reloj, e, tempo = en_marcha_compartida()
+    agendado, inicio = _pedido_sonando(r, reloj, e)
+    siguiente, _ = proximo(r._estacion, reloj() + 0.1)
+    reloj.t = inicio + 40.0                                  # lo saltearon desde la app a los 40 s de 150
+    r.manejar_evento(cambio(siguiente.uri))
+    [(nombre, pedido, en)] = r.eventos["cortes"]
+    assert nombre == "Sing" and pedido.id == "p1" and pedido.de == "ana" and en == reloj()
+
+
+def test_un_pedido_que_termina_solo_o_casi_no_es_un_corte():
+    r, control, reloj, e, tempo = en_marcha_compartida()
+    agendado, inicio = _pedido_sonando(r, reloj, e)
+    siguiente, _ = proximo(r._estacion, reloj() + 0.1)
+    reloj.t = inicio + 150.0 - 3.0                           # a menos de 5 s del final
+    r.manejar_evento(cambio(siguiente.uri))
+    assert r.eventos["cortes"] == []
+
+
+def test_un_pedido_que_no_carga_y_Soloist_saltea_enseguida_no_es_un_corte():
+    r, control, reloj, e, tempo = en_marcha_compartida()
+    agendado, inicio = _pedido_sonando(r, reloj, e)
+    siguiente, _ = proximo(r._estacion, reloj() + 0.1)
+    reloj.t = inicio + 0.5
+    r.manejar_evento(cambio(siguiente.uri))
+    assert r.eventos["cortes"] == []
+
+
+def test_cortar_un_pedido_en_una_emisora_no_compartida_no_avisa_nada():
+    r, control, reloj, e = en_marcha()
+    siguiente, fin = proximo(e, reloj())
+    r.manejar_evento(cola(item(AJENO)))
+    reloj.t = fin
+    r.manejar_evento(cambio(AJENO, "Encolado", 150000))
+    r.manejar_evento(cola())
+    reloj.t = fin + 40
+    r.manejar_evento(cambio(siguiente.uri))
+    assert r.eventos["cortes"] == []
+
+
+# --- una agenda que cambia lo que sigue al tema que suena ---
+
+def test_pedido_ajeno_que_llega_para_el_proximo_corte_se_vuelve_a_sintonizar_en_el_corte():
+    """Spotify ya tiene en su lista el tema que seguía: si el sitio agenda un pedido de otro antes de ese tema, en el
+    corte se vuelve a mandar la lista (el pedido en la posición 0) y no suena el tema equivocado."""
+    r, control, reloj, e, tempo = en_marcha_compartida()
+    _, corte = proximo(e, reloj())
+    ajeno = Pedido(pista(99, 150.0), corte, "p1", "otro")
+    llamadas = len(control.llamadas)
+    r.reacomodar(replace(e, pedidos=(ajeno,)))
+    assert len(control.llamadas) == llamadas                   # el tema que suena sigue: no se corta ahora
+    programado = tempo.pendientes[-1]
+    assert not programado.cancelado and programado.segundos == pytest.approx(corte - reloj())
+    reloj.t = corte
+    programado.funcion()
+    assert len(control.llamadas) == llamadas + 1
+    uris, posicion = control.llamadas[-1]
+    assert uris[0] == ajeno.pista.uri and posicion == 0
+    assert uris[1] == next(transiciones(replace(e, pedidos=(ajeno,)), corte + 1.0))[0].uri
+
+
+def test_pedido_que_se_saca_del_proximo_corte_tambien_vuelve_a_sintonizar_en_el_corte():
+    r, control, reloj, e, tempo = en_marcha_compartida()
+    _, corte = proximo(e, reloj())
+    ajeno = Pedido(pista(99, 150.0), corte, "p1", "otro")
+    r.reacomodar(replace(e, pedidos=(ajeno,)))
+    r.reacomodar(e)                                            # lo sacaron: Spotify ya recibió una lista con el pedido
+    llamadas = len(control.llamadas)
+    reloj.t = corte
+    tempo.pendientes[-1].funcion()
+    assert len(control.llamadas) == llamadas + 1 and control.llamadas[-1][0][0] == proximo(e, corte - 1.0)[0].uri
+
+
+def test_agenda_que_no_cambia_el_proximo_tema_no_programa_nada():
+    r, control, reloj, e, tempo = en_marcha_compartida()
+    antes = len(tempo.pendientes)
+    lejano = Pedido(pista(99, 150.0), reloj() + 5000.0, "p1", "otro")
+    r.reacomodar(replace(e, pedidos=(lejano,)))
+    assert len(tempo.pendientes) == antes and len(control.llamadas) == 1
+
+
+def test_el_pedido_que_el_oyente_encolo_en_la_app_no_se_vuelve_a_sintonizar():
+    """Si el pedido que el sitio agendó es justo el encolado en la app, Spotify lo toca solo: re-sintonizar lo repetiría."""
+    r, control, reloj, e, tempo = en_marcha_compartida()
+    _, corte = proximo(e, reloj())
+    propio = Pedido(pista(99, 150.0), corte, "p1", "yo")
+    r.manejar_evento(cola(item(propio.pista.uri, "Pedido", 150000)))
+    antes = len(tempo.pendientes)
+    r.reacomodar(replace(e, pedidos=(propio,)))
+    assert len(tempo.pendientes) == antes

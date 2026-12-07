@@ -6,6 +6,7 @@ import queue
 import socket
 import threading
 import time
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -2149,56 +2150,135 @@ def test_la_agenda_de_una_emisora_nueva_sale_una_sola_vez(relay, armar):
     assert "agenda" not in _tipos_pendientes(c)
 
 
-def test_al_conectar_la_pc_que_publica_toma_la_agenda_que_el_sitio_tiene(relay, armar):
-    relay.bienvenida.update(publica=True, agendas={"Rock": "v7"})
+# --- las agendas propias llegan en la bienvenida ---
+
+def _agenda_propia(version="v7", corrimiento=3.0):
+    return {"version": version, "corrimiento": corrimiento, "pedidos": [
+        {"id": "p1", "inicio": 50.0, "de": "juan", "tema": {"uri": "spotify:track:" + "b" * 22}}]}
+
+
+def test_la_bienvenida_trae_las_agendas_propias_y_la_pc_que_publica_las_toma_sin_pedirlas(relay, armar):
+    relay.bienvenida.update(publica=True, agendas={"Rock": "v7"},
+                            agendas_propias={"Rock": _agenda_propia(), "Carpeta": _agenda_propia("c1", 9.0)})
     radio = RadioCompartida()
     armar(radio, publica=True)
     c = relay.control()
-    pedido = relay.recibir_tipo(c, "pedir_emisora")
-    assert (pedido["usuario"], pedido["emisora"]) == ("ana", "Rock")
-    agenda = {"version": "v7", "corrimiento": 3.0, "pedidos": [{"id": "p1", "inicio": 50.0, "de": "juan",
-                                                                 "tema": {"uri": "spotify:track:" + "b" * 22}}]}
-    relay.mandar(c, {"tipo": "emisora", "id": pedido["id"], "ok": True, "usuario": "ana", "emisora": "Rock",
-                     "catalogo": {"dj": {}, "temas": []}, "agenda": agenda, "desfase_dueno": None})
-    assert esperar(lambda: radio.tomadas) and radio.tomadas == [("Rock", agenda)]
-
-
-def test_una_pc_que_no_publica_no_toma_la_agenda_del_sitio(relay, armar):
-    relay.bienvenida.update(publica=False, agendas={"Rock": "v7"})
-    armar(RadioCompartida(), publica=False)
-    c = relay.control()
     relay.recibir_tipo(c, "estado")
-    with pytest.raises(AssertionError):
-        relay.recibir_tipo(c, "pedir_emisora", timeout=0.4)
+    assert esperar(lambda: len(radio.tomadas) == 2)
+    assert dict(radio.tomadas) == {"Rock": _agenda_propia(), "Carpeta": _agenda_propia("c1", 9.0)}
+    assert "pedir_emisora" not in _tipos_pendientes(c)
 
 
-def test_las_emisoras_mp3_no_toman_agenda(relay, armar):
-    relay.bienvenida.update(publica=True, piezas=True, agendas={"Rock": "v7"})
-    radio = RadioFalsa()
-    radio.estaciones = lambda: [_rock_mp3("a")]
-    armar(radio, publica=True, secreto=b"s" * 32)
-    c = relay.control()
-    relay.recibir_tipo(c, "estado")
-    with pytest.raises(AssertionError):
-        relay.recibir_tipo(c, "pedir_emisora", timeout=0.4)
+def test_las_agendas_propias_se_toman_en_el_hilo_del_control_antes_de_atender_nada_mas(relay, armar):
+    hilos = []
+
+    class Radio(RadioCompartida):
+        def actualizar_propia(self, nombre, agenda):
+            hilos.append(threading.current_thread().name)
+            super().actualizar_propia(nombre, agenda)
+    relay.bienvenida.update(publica=True, agendas={"Rock": "v7"}, agendas_propias={"Rock": _agenda_propia()})
+    radio = Radio()
+    armar(radio, publica=True)
+    assert esperar(lambda: radio.tomadas) and hilos == ["sitio-control"]
 
 
-def test_no_vuelve_a_tomar_la_version_que_ya_llego_por_agenda_propia(relay, armar):
-    relay.bienvenida.update(publica=True, agendas={"Rock": "v7"})
+def test_una_pc_que_no_publica_no_toma_agendas_propias(relay, armar):
+    relay.bienvenida.update(publica=False, agendas={"Rock": "v7"}, agendas_propias={"Rock": _agenda_propia()})
     radio = RadioCompartida()
-    p = armar(radio, publica=True)
+    armar(radio, publica=False)
+    relay.recibir_tipo(relay.control(), "estado")
+    time.sleep(0.3)
+    assert radio.tomadas == []
+
+
+def test_las_agendas_propias_de_emisoras_mp3_tambien_se_toman(relay, armar):
+    relay.bienvenida.update(publica=True, piezas=True, agendas={"Rock": "m1"},
+                            agendas_propias={"Rock": {"version": "m1", "corrimiento": 12.0, "pedidos": []}})
+    radio = RadioCompartida([_rock_mp3("a")])
+    armar(radio, publica=True, secreto=b"s" * 32)
+    assert esperar(lambda: radio.tomadas) and radio.tomadas[0][0] == "Rock" and radio.tomadas[0][1]["corrimiento"] == 12.0
+
+
+def test_no_vuelve_a_aplicar_la_version_que_ya_tiene(relay, armar):
+    relay.bienvenida.update(publica=True, agendas={"Rock": "v7"}, agendas_propias={"Rock": _agenda_propia()})
+    radio = RadioCompartida()
+    armar(radio, publica=True)
     c = relay.control()
-    pedido = relay.recibir_tipo(c, "pedir_emisora")
-    relay.mandar(c, {"tipo": "emisora", "id": pedido["id"], "ok": True, "usuario": "ana", "emisora": "Rock",
-                     "catalogo": {}, "agenda": {"version": "v7", "corrimiento": 0.0, "pedidos": []},
-                     "desfase_dueno": None})
     assert esperar(lambda: radio.tomadas)
     c.ws.close()                                              # reconecta y el sitio sigue en v7
     assert esperar(lambda: len([x for x in relay.conexiones if x.ruta == "/casa/control"]) >= 2)
-    c2 = relay.control()
-    relay.recibir_tipo(c2, "estado")
-    with pytest.raises(AssertionError):
-        relay.recibir_tipo(c2, "pedir_emisora", timeout=0.4)
+    relay.recibir_tipo(relay.control(), "estado")
+    time.sleep(0.3)
+    assert len(radio.tomadas) == 1
+    relay.bienvenida["agendas_propias"] = {"Rock": _agenda_propia("v8", 4.0)}      # y una versión nueva sí
+    relay.control().ws.close()
+    assert esperar(lambda: len(radio.tomadas) == 2) and radio.tomadas[-1][1]["version"] == "v8"
+
+
+def test_agenda_propia_de_la_version_ya_aplicada_no_llega_de_nuevo_y_una_nueva_si(relay, armar):
+    recibidos = queue.Queue()
+    relay.bienvenida.update(publica=True, agendas={"Rock": "v7"}, agendas_propias={"Rock": _agenda_propia()})
+    radio = RadioCompartida()
+    p = armar(radio, publica=True)
+    p.al_mensaje = recibidos.put
+    c = relay.control()
+    relay.recibir_tipo(c, "estado")
+    assert esperar(lambda: radio.tomadas)
+    vieja = {"tipo": "agenda_propia", "emisora": "Rock", "agenda": _agenda_propia("v7")}
+    nueva = {"tipo": "agenda_propia", "emisora": "Rock", "agenda": _agenda_propia("v8", 6.0)}
+    relay.mandar(c, vieja)
+    relay.mandar(c, nueva)
+    assert recibidos.get(timeout=3) == nueva                  # la v7 ya estaba aplicada: no se entregó
+    assert recibidos.empty()
+
+
+def test_agenda_propia_de_una_conexion_que_ya_se_cayo_no_se_entrega(relay, armar):
+    recibidos = queue.Queue()
+    p = armar(RadioCompartida(), publica=True)
+    p.al_mensaje = recibidos.put
+    relay.recibir_tipo(relay.control(), "estado")
+    vieja = object()                                          # el socket de una conexión anterior
+    p._ordenes.put((vieja, {"tipo": "agenda_propia", "emisora": "Rock", "agenda": _agenda_propia("v1")}, 1))
+    p._ordenes.put((p._ws, {"tipo": "agenda_propia", "emisora": "Rock", "agenda": _agenda_propia("v2")}, 2))
+    assert recibidos.get(timeout=3)["agenda"]["version"] == "v2" and recibidos.empty()
+
+
+# --- operaciones viejas, relojes y agenda entera en el reloj del sitio ---
+
+def test_las_operaciones_que_esperaron_mas_de_25_segundos_sin_conexion_se_descartan(relay, caplog):
+    caplog.set_level(logging.DEBUG, logger="cassette_fm")
+    adelanto = [0.0]
+    p = PuenteSitio(RadioFalsa(), None, relay.sitio, lambda: CLAVE, False, lambda n: ConfigDJ(), espera=EsperaCorta(),
+                    reloj=lambda: time.monotonic() + adelanto[0])
+    p.operar(_operacion(en=1.0))
+    adelanto[0] = 26.0
+    p.operar(_operacion(en=2.0))                       # esta espera 0 s: sale
+    adelanto[0] = 30.0
+    p.operar(_operacion(en=3.0))
+    p.iniciar()
+    try:
+        c = relay.control()
+        assert relay.recibir_tipo(c, "operacion")["en"] == 2.0
+        assert relay.recibir_tipo(c, "operacion")["en"] == 3.0
+        with pytest.raises(AssertionError):
+            relay.recibir_tipo(c, "operacion", timeout=0.3)
+    finally:
+        p.cerrar()
+    assert "se descarta la operación 'saltar'" in caplog.text
+
+
+def test_la_agenda_entera_de_la_migracion_va_en_el_reloj_del_sitio(relay, armar):
+    from cassette_fm.biblioteca import Pedido
+    relay.bienvenida.update(publica=True, agendas={}, hora=time.time() + 40.0)
+    base = _rock_spotify()
+    pedido = Pedido(base.pistas[0], 1000.0)
+    radio = RadioCompartida([replace(base, corrimiento=12.0, pedidos=(pedido,))])
+    armar(radio, publica=True)
+    agenda = relay.recibir_tipo(relay.control(), "agenda")
+    assert agenda["corrimiento"] == pytest.approx(52.0, abs=1.0)
+    assert agenda["pedidos"][0]["inicio"] == pytest.approx(1040.0, abs=1.0)
+    from cassette_fm.publicacion import version
+    assert agenda["version"] == version({"corrimiento": agenda["corrimiento"], "pedidos": agenda["pedidos"]})
 
 
 def test_la_cadena_del_puente_se_rearma_si_cambia_aceptar_peticiones():

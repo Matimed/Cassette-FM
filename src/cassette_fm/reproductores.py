@@ -98,15 +98,15 @@ class Reproductores:
                 self._spotify.actualizar(estacion)
 
     def reacomodar(self, estacion: Estacion, ajuste_reloj: float | None = None) -> None:
-        """La emisora compartida que suena cambió de agenda o catálogo (solo le importa a Spotify), y quizá el ajuste de
-        su reloj."""
+        """La emisora compartida que suena cambió de agenda o catálogo (a Spotify o al mpv: una MP3 ajena o propia
+        publicada), y quizá el ajuste de su reloj."""
         with self._lock:
             if self._activo is self._spotify:
                 if ajuste_reloj is None:
                     self._spotify.reacomodar(estacion)
                 else:
                     self._spotify.reacomodar(estacion, ajuste_reloj=ajuste_reloj)
-            elif estacion.fuente == "pieza":
+            elif estacion.fuente in ("pieza", "carpeta"):       # una MP3 ajena, o una propia publicada que cambió de agenda
                 self._local.reacomodar(estacion, ajuste_reloj=ajuste_reloj)
 
     def pieza_lista(self) -> None:

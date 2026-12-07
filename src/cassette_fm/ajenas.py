@@ -274,13 +274,13 @@ class Ajenas:
         return None
 
     def _de_la_respuesta(self, usuario: str, nombre: str, respuesta: dict) -> tuple[Estacion, float]:
-        """La emisora y el ajuste del reloj (para sonar según la hora del dueño: el desfase de esta PC menos el suyo) de
-        una respuesta `emisora` con `ok`."""
+        """La emisora y el ajuste del reloj de una respuesta `emisora` con `ok`: la agenda es del sitio y está en su reloj (el
+        dueño también la toma así: `Radio.actualizar_propia`), así que se suena con el desfase de esta PC respecto del sitio,
+        sin tener en cuenta el de la PC del dueño."""
         try:
             estacion = estacion_de(nombre, respuesta.get("catalogo"), respuesta.get("agenda"), self._carpeta_piezas,
                                    usuario)
-            dueno = respuesta.get("desfase_dueno")
-            ajuste = _numero(self._desfase() or 0.0) - (_numero(dueno) if dueno is not None else 0.0)
+            ajuste = _numero(self._desfase() or 0.0)
         except (ValueError, KeyError, TypeError) as e:
             _log.warning("el sitio mandó la emisora %r de %s y no se entiende (%s)", nombre, usuario, e)
             raise EmisoraAjenaInexistente("esa emisora no tiene temas que se puedan escuchar") from None

@@ -150,13 +150,14 @@ def test_publica_cadena_y_agendas_al_conectar(relay, puente):
     assert rock.catalogo["dj"]["voz"] == "ef_dora" and rock.catalogo["dj"]["idioma"] == "es"
     assert rock.catalogo["dj"]["frecuencia"] == {"modo": "temas", "min": 2.0, "max": 3.0}      # lo que decide el dueño
     assert rock.catalogo["dj"]["ubicacion"] is None
-    assert rock.agenda["corrimiento"] == 12.5
+    assert rock.agenda["corrimiento"] == pytest.approx(12.5, abs=1.0)           # más el desfase del reloj
     # el sitio le pone id nuevo a cada pedido y no sabe quién lo pidió (la PC no lo dice)
-    assert [(p["inicio"], p["de"], len(p["id"])) for p in rock.agenda["pedidos"]] == [(1_800_000_000.0, None, 16)]
+    [pedido] = rock.agenda["pedidos"]            # en el reloj del sitio: el de la PC más el desfase que midió la bienvenida
+    assert pedido["inicio"] == pytest.approx(1_800_000_000.0, abs=1.0) and (pedido["de"], len(pedido["id"])) == (None, 16)
     assert rock.agenda["pedidos"][0]["tema"] == {
         "uri": tema(9).uri, "duracion": 209.0, "titulo": "Artista - Tema 9", "artista": "Artista", "cancion": "Tema 9",
         "album": "Disco", "isrc": None}
-    assert jazz.agenda == {"corrimiento": 0.0, "pedidos": []}
+    assert jazz.agenda["pedidos"] == [] and jazz.agenda["corrimiento"] == pytest.approx(0.0, abs=1.0)
     assert _con_estado(relay, token) and _receptor(relay, token).estado["oyentes"] == 2
     assert p.info()["usuario"] == "ana" and p.info()["publica"] is True and p.info()["conectado"]
 
@@ -205,6 +206,50 @@ def test_el_cambio_de_agenda_de_la_pc_no_pisa_la_del_sitio(relay, puente):
     radio.cambiar(pista="otro tema")                # empezó un pedido: cambia el tema y la agenda
     time.sleep(0.6)                                  # lo que tarda la PC en publicarla (intervalo de prueba: 0,1 s)
     assert _emisoras(relay, cuenta_id)[1].agenda == antes
+
+
+class RadioQueTomaAgendas(RadioFalsa):
+    def __init__(self):
+        super().__init__()
+        self.tomadas, self.rechazadas = {}, []
+
+    def actualizar_propia(self, nombre, agenda):
+        self.tomadas[nombre] = agenda
+
+    def operacion_rechazada(self, op, error):
+        self.rechazadas.append((op["op"], error))
+
+
+def test_la_bienvenida_le_da_a_la_pc_que_publica_las_agendas_de_sus_emisoras_sin_pedirlas(relay, puente):
+    token = registrar(relay, "ana")
+    cuenta_id = _cuenta_id(relay, token)
+    p = puente(token)
+    assert _publicadas(relay, cuenta_id, 2)
+    p.cerrar()
+    asegurado = relay.en_loop(lambda: {e.nombre: e.agenda_version for e in relay.app[CADENAS].emisoras_de(cuenta_id)})
+    radio = RadioQueTomaAgendas()
+    radio.lista = [radio.lista[0], radio.lista[2]]
+    otra = puente(token, radio)
+    assert esperar(lambda: set(radio.tomadas) == {"Rock", "Más Jazz"})
+    assert {n: a["version"] for n, a in radio.tomadas.items()} == asegurado
+    assert otra.info()["conectado"]
+
+
+def test_el_sitio_acepta_las_operaciones_aunque_el_reloj_de_la_pc_atrase_40_segundos(relay, puente):
+    """La PC manda `en` en el reloj del sitio (el suyo más el desfase de la bienvenida): con 40 s de atraso, el sitio lo acepta."""
+    token = registrar(relay, "ana")
+    cuenta_id = _cuenta_id(relay, token)
+    radio = RadioQueTomaAgendas()
+    p = puente(token, radio, hora=lambda: time.time() - 40.0)
+    assert _publicadas(relay, cuenta_id, 2)
+    assert esperar(lambda: p.desfase_reloj is not None and 39.0 < p.desfase_reloj < 41.0)
+    antes = relay.en_loop(lambda: relay.app[CADENAS].agenda_de(cuenta_id, "Rock"))
+    reloj_pc = time.time() - 40.0
+    p.operar({"op": "saltar", "usuario": None, "emisora": "Rock", "en": reloj_pc + p.desfase_reloj})
+    assert esperar(lambda: relay.en_loop(lambda: relay.app[CADENAS].agenda_de(cuenta_id, "Rock")) != antes)
+    assert radio.rechazadas == []
+    p.operar({"op": "saltar", "usuario": None, "emisora": "Rock", "en": reloj_pc})      # sin convertir: 40 s afuera
+    assert esperar(lambda: radio.rechazadas == [("saltar", "invalida")])
 
 
 def test_pc_que_no_publica_no_manda_cadena(relay, puente, caplog):

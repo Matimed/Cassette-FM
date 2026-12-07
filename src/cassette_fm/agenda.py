@@ -112,6 +112,21 @@ def empezar_pedido(estacion: Estacion, pista: Pista, inicio: float, previo: Pedi
     return replace(plegada, pedidos=plegada.pedidos + (Pedido(pista, inicio, previo.id, previo.de),))
 
 
+def _emparejar(nueva: Estacion, local: Estacion, ahora: float) -> list[tuple[Pedido, Pedido | None]]:
+    """Cada pedido de la agenda del sitio (`nueva`) con el de `local` que esta PC ya vio empezar y es el mismo (por su `id`,
+    o por su tema si el de `local` todavía no tiene `id`), o None."""
+    usados: set[int] = set()
+    pares = []
+    for p in nueva.pedidos:
+        q = next((q for i, q in enumerate(local.pedidos)
+                  if i not in usados and q.inicio <= ahora and abs(q.inicio - p.inicio) <= CORRECCION_PEDIDO_SEGUNDOS
+                  and ((p.id is not None and q.id == p.id) or (q.id is None and q.pista.clave == p.pista.clave))), None)
+        if q is not None:
+            usados.add(next(i for i, x in enumerate(local.pedidos) if x is q))
+        pares.append((p, q))
+    return pares
+
+
 def conservar_inicios(nueva: Estacion, local: Estacion, ahora: float) -> Estacion:
     """La agenda que mandó el sitio (`nueva`) puede traer un inicio estimado para un pedido que esta PC ya vio empezar
     (`local`): ese inicio real vale más, y se queda (si no, la agenda correría al tema que suena y lo re-sintonizaría dos
@@ -119,18 +134,18 @@ def conservar_inicios(nueva: Estacion, local: Estacion, ahora: float) -> Estacio
     llegara la agenda del sitio) se reconoce por su tema y toma el `id` del sitio."""
     if not nueva.pedidos or not local.pedidos:
         return nueva
-    usados: set[int] = set()
-    pedidos = []
-    for p in nueva.pedidos:
-        q = next((q for i, q in enumerate(local.pedidos)
-                  if i not in usados and q.inicio <= ahora and abs(q.inicio - p.inicio) <= CORRECCION_PEDIDO_SEGUNDOS
-                  and ((p.id is not None and q.id == p.id) or (q.id is None and q.pista.clave == p.pista.clave))), None)
-        if q is None:
-            pedidos.append(p)
-            continue
-        usados.add(next(i for i, x in enumerate(local.pedidos) if x is q))
-        pedidos.append(replace(p, inicio=q.inicio, id=p.id or q.id, de=p.de or q.de))
-    return replace(nueva, pedidos=tuple(pedidos))
+    return replace(nueva, pedidos=tuple(p if q is None else replace(p, inicio=q.inicio, id=p.id or q.id, de=p.de or q.de)
+                                        for p, q in _emparejar(nueva, local, ahora)))
+
+
+def inicios_por_corregir(nueva: Estacion, local: Estacion, ahora: float) -> list[Pedido]:
+    """Los pedidos que `conservar_inicios` va a reconocer por su tema (el de `local` empezó sin `id`: el sitio todavía no lo
+    tenía) y cuyo inicio real se aparta más de 1 s del que estimó el sitio: el sitio tiene que enterarse (`pedido_empezo`).
+    Vuelven con el `id` del sitio y el inicio real."""
+    if not nueva.pedidos or not local.pedidos:
+        return []
+    return [replace(p, inicio=q.inicio, de=p.de or q.de) for p, q in _emparejar(nueva, local, ahora)
+            if q is not None and q.id is None and p.id is not None and abs(q.inicio - p.inicio) > 1.0]
 
 
 def plegar(estacion: Estacion, hasta: float) -> Estacion:

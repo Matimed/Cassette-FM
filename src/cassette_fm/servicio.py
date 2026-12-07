@@ -194,7 +194,8 @@ def iniciar_sitio(config: Config, rutas: Rutas, radio, router, difusores, dj_de:
                                       if config.dj.url else None)       # el clima de las voces compartidas
     radio.publicada = puente.publica_emisora
     radio.operar_agenda = puente.operar          # la agenda de lo compartido la lleva el sitio
-    radio.usuario = lambda: puente.info()["usuario"]
+    radio.usuario = puente.usuario
+    radio.desfase_sitio = lambda: puente.desfase_reloj      # la agenda compartida está en el reloj del sitio
     radio.rotar_ajena = ajenas.rotar
     ventana = None
     if secreto is not None:

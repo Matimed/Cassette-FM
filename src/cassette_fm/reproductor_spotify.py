@@ -64,6 +64,7 @@ class ReproductorSpotify:
     PASO_RAMPA = 0.05
     AVISO_REPETIDO_SEGUNDOS = 5.0     # Soloist a veces avisa dos veces el mismo comienzo, con milisegundos de diferencia
     SALTEO_SEGUNDOS = 2.0             # otro tema antes de esto: Soloist no pudo cargar el anterior (o lo saltearon)
+    CORTE_DE_PEDIDO_SEGUNDOS = 5.0    # un pedido que cambia de tema más de esto antes de su final nominal lo cortó el usuario
     CORREGIR_SEGUNDOS = 1.0           # la Web API tardó más que esto: su play atrasó el tema local lo que se oye
     REINTENTOS_DE_PLAY = 1            # si no suena en `espera_sonido_segundos`, el play se vuelve a pedir tantas veces antes de fallar
 
@@ -75,6 +76,8 @@ class ReproductorSpotify:
     al_encolado: Callable[[Pista, Estacion, float], None] | None = None          # (pista, emisora, fin del actual)
     al_desencolado: Callable[[str], None] | None = None   # sacaron de la cola el encolado avisado (su clave)
     al_salto: Callable[[Estacion, float], None] | None = None   # Soloist saltó un tema que no cargó, en una compartida (emisora, instante)
+    # cortaron desde la app un pedido que sonaba, en una compartida: (emisora, el pedido, instante)
+    al_corte_de_pedido: Callable[[Estacion, Pedido, float], None] | None = None
 
     def __init__(self, control, soloist, reloj: Callable[[], float] = time.time, uris_por_pedido: int = 100,
                  espera_sonido_segundos: float = 10.0, temporizador=_temporizar,
@@ -317,7 +320,7 @@ class ReproductorSpotify:
         if tipo == "error":          # p. ej. no reconoce una orden (set_shuffle…): sin esto el fallo sería mudo
             _log.warning("Soloist rechazó una orden: %s", evento.get("message") or "sin detalle")
             return
-        avisar = sonar = perdido = agenda = encolado = desencolado = salto = None
+        avisar = sonar = perdido = agenda = encolado = desencolado = salto = corte = None
         resintonizar = False
         with self._lock:
             estacion = self._estacion
@@ -374,8 +377,12 @@ class ReproductorSpotify:
                     agenda = (self._compartir(lambda e: empezar_pedido(e, pedida, ahora, previo), estacion),
                               Pedido(pedida, ahora, previo.id if previo else None, previo.de if previo else None))
                     self._anunciado = self._por_anunciar = None
-                elif not retomado and estacion.pedidos and pista.clave in self._por_clave:
+                elif (not retomado and pista.clave in self._por_clave
+                      and any(p.inicio <= self._ahora() for p in estacion.pedidos)):    # alguno ya empezó (los futuros no)
                     ahora = self._ahora()
+                    cortado = None if rapido else self._pedido_cortado(estacion, ahora)
+                    if cortado is not None and self._compartida is not None:
+                        corte = (self._compartida, cortado, ahora)
                     estacion = plegar(estacion, ahora)    # antes de medir el desfase
                     agenda = (self._compartir(lambda e: plegar(e, ahora), estacion), None)
                 elif (rapido and not retomado and not self._primero_pendiente and pista.clave in self._por_clave
@@ -451,6 +458,8 @@ class ReproductorSpotify:
             self.al_cambiar_pista(*avisar)
         if salto is not None and self.al_salto is not None:
             self.al_salto(*salto)
+        if corte is not None and self.al_corte_de_pedido is not None:
+            self.al_corte_de_pedido(*corte)
         if desencolado is not None and self.al_desencolado is not None:
             self.al_desencolado(desencolado)
         if encolado is not None and self.al_encolado is not None:
@@ -498,17 +507,34 @@ class ReproductorSpotify:
             if self._compartida is None or self._estacion is None or self._estacion.nombre != estacion.nombre:
                 return
             self._cancelar_reenganche()
+            vieja = self._estacion
             if ajuste_reloj is not None:
                 self._ajuste = ajuste_reloj
             self._compartida = self._estacion = estacion
             self._por_clave = {p.clave: p for p in estacion.pistas}
-            actual, desde = next(secuencia(estacion, self._ahora()))
+            ahora = self._ahora()
+            actual, desde = next(secuencia(estacion, ahora))
             real = self.posicion()
             sigue = (self.pista_actual is not None and actual.clave == self.pista_actual.clave
                      and (real is None or abs(desde - real) <= self._tolerancia))
+            if sigue and self._cambia_el_proximo(vieja, estacion, ahora):
+                # Spotify ya tiene en su lista el tema que seguía: en el corte se vuelve a mandar la lista con lo nuevo (el
+                # pedido, en la posición 0), en vez de esperar a que toque el tema viejo
+                _log.info("la agenda de %r cambió lo que sigue al tema que suena: se vuelve a sintonizar en el corte",
+                          estacion.nombre)
+                self._programar_reenganche()
         if not sigue:
             _log.info("la emisora compartida %r cambió: se vuelve a sintonizar", estacion.nombre)
             self._resintonizar()
+
+    def _cambia_el_proximo(self, vieja: Estacion, nueva: Estacion, ahora: float) -> bool:
+        """Con el lock tomado: si el tema que sigue al actual no es el que ya tiene Spotify en su lista (`vieja`), salvo que sea
+        un encolado de la app (que Spotify toca solo)."""
+        antes = next(transiciones(vieja, ahora), None)
+        despues = next(transiciones(nueva, ahora), None)
+        if antes is None or despues is None or antes[0].clave == despues[0].clave:
+            return False
+        return despues[0].clave not in self._encolados
 
     def marcar_compartida(self, estacion: Estacion | None) -> None:
         """La emisora que suena pasó a ser publicada (`estacion`: su agenda de ahora) o dejó de serlo (None), sin cortar
@@ -531,15 +557,32 @@ class ReproductorSpotify:
             self.al_cambiar_agenda(*agenda)
 
     def _saltear_hasta(self, estacion: Estacion, pista: Pista, ahora: float) -> Estacion | None:
-        """La emisora con el corrimiento que hace empezar `pista` ahora (si está entre las próximas de la agenda)."""
-        if estacion.pedidos:
-            return None
+        """La emisora con el corrimiento que hace empezar `pista` ahora (si está entre las próximas de la agenda). No si hay
+        un pedido sonando o que empieza antes que `pista`: los pedidos van anclados por su inicio y correr el corrimiento no
+        los resuelve. Un pedido futuro (después de `pista`) no lo frena."""
+        tope = float("inf")
+        for pedido in estacion.pedidos:
+            if pedido.inicio <= ahora < pedido.inicio + pedido.pista.duracion:
+                return None
+            if pedido.inicio + pedido.pista.duracion > ahora:
+                tope = min(tope, pedido.inicio)
         for n, (p, inicio) in enumerate(transiciones(estacion, ahora - self.SALTEO_SEGUNDOS)):
-            if n >= 30:
+            if n >= 30 or inicio >= tope:
                 return None
             if p.clave == pista.clave:
                 return replace(estacion, corrimiento=estacion.corrimiento - (inicio - ahora))
         return None
+
+    def _pedido_cortado(self, estacion: Estacion, ahora: float) -> Pedido | None:
+        """Con el lock tomado: el pedido que sonaba hasta ahora si el cambio de tema lo cortó antes de su final nominal (más
+        que `CORTE_DE_PEDIDO_SEGUNDOS`); None si terminó solo."""
+        actual = self.pista_actual
+        if actual is None:
+            return None
+        pedido = next((p for p in estacion.pedidos if p.pista.clave == actual.clave and p.inicio <= ahora), None)
+        if pedido is None or ahora >= pedido.inicio + pedido.pista.duracion - self.CORTE_DE_PEDIDO_SEGUNDOS:
+            return None
+        return pedido
 
     def _version_del_esperado(self, pista: Pista, estacion: Estacion) -> Pista | None:
         """Soloist a veces toca otra versión del tema pedido (otra URI, mismo nombre con un agregado): es ese tema."""

@@ -242,3 +242,11 @@ def test_los_cortes_de_piezas_en_frio_llegan_al_mpv_y_solo_si_es_el_activo():
     r.corte_listo("pista", Path("/f"), 4.5)                 # ya no es el activo
     r.corte_fallido("pista", Path("/f"))
     assert reg == []
+
+
+def test_reacomodar_una_propia_de_carpetas_publicada_llega_al_mpv():
+    r, mpv, spot, reg = armar()
+    r.sintonizar(est("Local", "carpeta"), compartida=True)
+    reg.clear()
+    r.reacomodar(est("Local", "carpeta"))
+    assert reg == [("mpv", "reacomodar", "Local")]

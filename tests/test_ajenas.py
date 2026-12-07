@@ -124,7 +124,7 @@ def test_sintonizar_ajena_con_ajuste_de_reloj():
     ajenas.sintonizar("juan", "Rock", oir_aca=False)
     assert sitio.pedidos == [("juan", "Rock")]
     (_, usuario, estacion, ajuste, oir_aca), = radio.llamadas
-    assert (usuario, estacion.nombre, ajuste, oir_aca) == ("juan", "Rock", 3.0, False)
+    assert (usuario, estacion.nombre, ajuste, oir_aca) == ("juan", "Rock", 2.0, False)    # el reloj del sitio, no el del dueño
     assert estacion.corrimiento == 12.5
 
 
@@ -542,7 +542,7 @@ def test_resincronizar_aplica_la_agenda_y_el_ajuste_nuevos():
     ajenas._pedir.respuestas.append(respuesta(agenda=nueva, desfase_dueno=0.5))
     ajenas.resincronizar()
     (_, usuario, estacion, ajuste), = radio.llamadas
-    assert usuario == "juan" and estacion.corrimiento == 99.0 and ajuste == 1.5
+    assert usuario == "juan" and estacion.corrimiento == 99.0 and ajuste == 2.0
 
 
 def test_resincronizar_con_la_emisora_borrada_la_quita():
@@ -615,7 +615,7 @@ def test_sintonizar_mp3_sin_spotify_anda(tmp_path):
     ajenas = Ajenas(RadioFalsa(), sitio, lambda: "ana", lambda: 5.0, carpeta_piezas=tmp_path)
     ajenas.sintonizar("juan", "Rock")
     llamada = ajenas._radio.llamadas[0]
-    assert llamada[0] == "sintonizar_ajena" and llamada[2].fuente == "pieza" and llamada[3] == 3.0
+    assert llamada[0] == "sintonizar_ajena" and llamada[2].fuente == "pieza" and llamada[3] == 5.0
 
 
 class RadioConCambios(RadioFalsa):

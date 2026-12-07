@@ -146,7 +146,7 @@ def test_b_escucha_la_emisora_de_a(mundo):
     assert esperar(lambda: radio_beto.de("sintonizar_ajena"))
     _, usuario, estacion, _ = radio_beto.de("sintonizar_ajena")[0]
     assert usuario == "ana" and estacion.nombre == "Rock"
-    assert [t.uri for t in estacion.pistas] == [tema(1).uri, tema(2).uri] and estacion.corrimiento == 12.5
+    assert [t.uri for t in estacion.pistas] == [tema(1).uri, tema(2).uri] and estacion.corrimiento == pytest.approx(12.5, abs=1.0)
     assert radio_beto.sintonia() == ("ana", "Rock")
     assert radio_ana.llamadas == [] and radio_ana.ordenes == []            # la radio de Ana ni se enteró
     # el sitio ve a Beto sintonizado en la emisora de Ana
@@ -166,7 +166,7 @@ def test_cambio_de_agenda_de_a_llega_a_b(mundo):
     assert isinstance(hecha, dict)
     assert esperar(lambda: radio_beto.de("actualizar_ajena"), timeout=2.0)
     _, usuario, estacion = radio_beto.de("actualizar_ajena")[-1]
-    assert usuario == "ana" and estacion.corrimiento == 12.5
+    assert usuario == "ana" and estacion.corrimiento == pytest.approx(12.5, abs=1.0)
     assert [(p.pista.uri, p.inicio) for p in estacion.pedidos] == [(tema(9).uri, inicio)]
     assert [t.uri for t in estacion.pistas] == [tema(1).uri, tema(2).uri]     # el catálogo no cambió
 
