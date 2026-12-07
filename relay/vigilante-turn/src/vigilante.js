@@ -193,7 +193,7 @@ export async function revisar(env, ahora, fetch) {
   // El aviso de configuración va al final: nada puede demorar el corte.
   if (resultado.problemaConfig) {
     console.error(`vigilante-turn: ${resultado.problemaConfig}`);
-    await avisarSiToca(env, fetch, ahora, "Vigilante TURN: configuración mala", resultado.problemaConfig);
+    await avisarSiToca(env, fetch, ahora, "Vigilante TURN: configuracion mala", resultado.problemaConfig);
   }
   const { problemaConfig, ...publico } = resultado;
   return publico;

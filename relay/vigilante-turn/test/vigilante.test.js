@@ -399,3 +399,24 @@ test("scheduled corre revisar con waitUntil", async () => {
     globalThis.fetch = original;
   }
 });
+
+test("los encabezados de todos los avisos son ASCII (un Worker puede rechazar o romper los que no)", async () => {
+  const casos = [
+    // corte
+    [entorno(), falso({ graphql: respuestaGraphql(350 * GB), borrado: json({ success: true, result: {} }) })],
+    // configuración mala (TOPE_GB roto)
+    [entorno({ TOPE_GB: "abc" }), falso({ graphql: respuestaGraphql(1 * GB) })],
+    // problemas al consultar
+    [entorno(), falso({ graphql: json({}, 500) })],
+  ];
+  for (const [env, f] of casos) {
+    await revisar(env, ahora("2026-12-07T10:00:00Z"), f);
+    const avisos = f.de("ntfy.sh");
+    assert.ok(avisos.length > 0);
+    for (const aviso of avisos) {
+      for (const [nombre, valor] of Object.entries(aviso.headers)) {
+        assert.match(String(valor), /^[\x20-\x7e]*$/, `${nombre}: ${valor}`);
+      }
+    }
+  }
+});
