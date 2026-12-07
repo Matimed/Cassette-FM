@@ -637,3 +637,13 @@ def test_al_sintonizar_none_no_habla(mundo):
     assert len(mundo.voz.cargas()) == 1                # nada más: no habla hasta la próxima sintonía
     mundo.locutor.al_sintonizar("E")
     assert len(mundo.voz.cargas()) == 2
+
+
+def test_descartar_estacion_deja_las_voces_del_dj_compartido(mundo):
+    propia = mundo.iv(T0 + 100, estacion="E")
+    compartida = replace(mundo.iv(T0 + 300, estacion="E"), id="voz-0123456789abcdef")
+    mundo.locutor.registrar(propia)
+    mundo.locutor.registrar(compartida)
+    mundo.locutor.descartar_estacion("E")
+    assert mundo.registro.todas() == [compartida]
+    assert mundo.locutor.audios_registrados() == {compartida.audio}

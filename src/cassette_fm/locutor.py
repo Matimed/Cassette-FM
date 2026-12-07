@@ -91,10 +91,11 @@ class Locutor:
 
     def descartar_estacion(self, estacion: str, desde: float | None = None) -> None:
         """La agenda de la estación cambió: sus intervenciones ya no valen (y la voz en curso tampoco), salvo las
-        que anuncian una petición: están ancladas a su tema, que sigue valiendo. Con `desde` (encolaron un pedido
+        que anuncian una petición: están ancladas a su tema, que sigue valiendo, y las voces del DJ compartido (de eso se ocupa
+        él; esto es del planificador). Con `desde` (encolaron un pedido
         que empieza ahí) solo cambia lo que viene: la voz y el anclaje del tema actual siguen."""
         with self._lock:
-            self._registro.quitar_estacion(estacion, salvo_peticiones=True, desde=desde)
+            self._registro.quitar_estacion(estacion, salvo_peticiones=True, desde=desde, salvo_compartidas=True)
             if desde is not None:
                 return
             self._cancelar_anclajes(estacion, salvo_peticiones=True)
@@ -117,6 +118,11 @@ class Locutor:
                 self._anclajes = quedan
                 if self._hablando and self._en_voz is i:
                     self._cortar()
+
+    def audios_registrados(self) -> set:
+        """Los archivos de las intervenciones registradas (el DJ compartido no borra los que todavía suenan por venir)."""
+        with self._lock:
+            return {i.audio for i in self._registro.todas()}
 
     def pista_iniciada(self, pista: Pista, estacion: str, desfase: float = 0.0) -> None:
         """Empezó `pista` (de verdad, no por el reloj). `desfase`: cuánto va la música respecto del reloj de la agenda

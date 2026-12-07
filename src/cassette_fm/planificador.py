@@ -16,7 +16,7 @@ from cassette_fm.agenda import corrimiento_total, secuencia, transiciones
 from cassette_fm.biblioteca import Estacion, Pedido, Pista
 from cassette_fm.cliente_dj import ClienteDJ, ErrorDJ
 from cassette_fm.config import ConfigDJ, Frecuencia
-from cassette_fm.intervenciones import Intervencion, RegistroIntervenciones
+from cassette_fm.intervenciones import PREFIJO_VOZ, Intervencion, RegistroIntervenciones
 from cassette_fm.planificacion import Hueco, Ultima, armar_pedido, elegir_hueco, inicio_de_la_voz, sortear_posicion
 from cassette_fm.posiciones import POSICIONES
 
@@ -139,6 +139,25 @@ class Planificador:
         with self._lock:
             self._estacion = None
 
+    def ceder(self, nombre: str) -> None:
+        """El DJ compartido toma la emisora propia `nombre` (se publicó, o se conectó el sitio): lo que el planificador tenía en
+        marcha para ella ya no vale. Cancela su trabajo en curso (también en el servicio DJ) y de lo reservado en el locutor
+        quita solo lo suyo: las voces del DJ compartido (ids `voz-...`) quedan."""
+        with self._lock:
+            self._estacion = None
+            self._epoca[nombre] = self._epoca.get(nombre, 0) + 1       # un pedido a medio mandar se cancela al volver el POST
+            t = self._trabajo
+            if t is not None and t.estacion == nombre:
+                self._a_cancelar.append(t.id)
+                self._trabajo = None
+            self._pendientes = [p for p in self._pendientes if p.estacion != nombre]
+            self._ultima.pop(nombre, None)
+            self._ultima_peticion.discard(nombre)
+            self._guardar()
+        propias = {i.id for i in self._registro.todas() if i.estacion == nombre and not i.id.startswith(PREFIJO_VOZ)}
+        if propias:
+            self._locutor.quitar(nombre, propias)
+
     def al_rescan(self, estaciones: Sequence[Estacion]) -> None:
         with self._lock:
             cambiadas = []
@@ -211,7 +230,8 @@ class Planificador:
             self._pendientes = [p for p in self._pendientes if not (p.modo == "antes" and p.pedido == clave)]
             cfg = self._configuracion(estacion.nombre)
             for i in self._registro.todas():
-                if i.estacion != estacion.nombre or i.peticion != "antes" or i.pista_destino != clave:
+                if (i.estacion != estacion.nombre or i.peticion != "antes" or i.pista_destino != clave
+                        or i.id.startswith(PREFIJO_VOZ)):
                     continue
                 if abs(i.corte_estimado(cfg.retraso_voz_segundos) - nuevo.inicio) <= cfg.tolerancia_desfase_segundos:
                     return                     # el "antes" ya está reservado: va a sonar
@@ -235,6 +255,7 @@ class Planificador:
         retraso = self._configuracion(estacion).retraso_voz_segundos
         t = self._trabajo
         return (any(i.estacion == estacion and i.peticion == "antes" and i.pista_destino == clave
+                    and not i.id.startswith(PREFIJO_VOZ)
                     and abs(i.corte_estimado(retraso) - inicio_tema) <= tolerancia for i in self._registro.todas())
                 or (t is not None and t.estacion == estacion and t.peticion == "antes" and t.pista_destino == clave))
 
@@ -244,7 +265,7 @@ class Planificador:
         self._pendientes = [p for p in self._pendientes
                             if not (p.modo == modo and cual(p.estacion, p.pista.clave, p.inicio_tema))]
         for i in self._registro.todas():
-            if i.peticion == modo and cual(i.estacion, i.pista_destino,
+            if i.peticion == modo and not i.id.startswith(PREFIJO_VOZ) and cual(i.estacion, i.pista_destino,
                                            i.corte_estimado(self._configuracion(i.estacion).retraso_voz_segundos)):
                 self._registro.quitar(i)
         t = self._trabajo
@@ -329,7 +350,8 @@ class Planificador:
             for nombre in sorted({i.estacion for i in self._registro.todas()}):
                 self._locutor.descartar_estacion(nombre)
             for i in self._registro.todas():
-                self._registro.quitar(i)
+                if not i.id.startswith(PREFIJO_VOZ):          # las voces del DJ compartido no son suyas
+                    self._registro.quitar(i)
 
     # --- la vuelta ---
 
@@ -532,7 +554,7 @@ class Planificador:
                 return
             ahora = self._reloj()
             cfg = self._configuracion(estacion.nombre)
-            vigentes = self._registro.de_la_estacion(estacion.nombre)
+            vigentes = [i for i in self._registro.de_la_estacion(estacion.nombre) if not i.id.startswith(PREFIJO_VOZ)]
             if vigentes:
                 return
             hueco = elegir_hueco(estacion, ahora, cfg, self._ultima.get(estacion.nombre), self._azar, [])

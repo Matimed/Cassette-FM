@@ -94,7 +94,12 @@ class LocutorFalso:
 
     def descartar_estacion(self, nombre, desde=None):
         self.descartadas.append(nombre)
-        self.registro.quitar_estacion(nombre, desde=desde)
+        self.registro.quitar_estacion(nombre, desde=desde, salvo_compartidas=True)
+
+    def quitar(self, estacion, ids):
+        self.quitadas = getattr(self, "quitadas", []) + [(estacion, set(ids))]
+        for i in [i for i in self.registro.todas() if i.estacion == estacion and i.id in ids]:
+            self.registro.quitar(i)
 
 
 CFG = ConfigDJ(margen_minutos=0.0, frecuencia=Frecuencia("temas", 1, 1), retraso_voz_segundos=1.0,
@@ -1250,3 +1255,80 @@ def test_pedir_ahora_con_tiempo_respeta_la_posicion_configurada(mundo):
     mundo.p.al_sintonizar(estacion())
     mundo.p.pedir_ahora(60)               # el corte queda a 60 s o más: sobra tiempo
     assert mundo.cliente.enviados[-1]["posicion"] == "final"
+
+
+# --- convivencia con el DJ compartido (sus voces tienen ids `voz-...` y el planificador no las toca) ---
+
+def _voz_compartida(mundo, nombre="E", inicio=T0 + 5000.0, id_="voz-0123456789abcdef"):
+    from cassette_fm.intervenciones import Intervencion
+    audio = mundo.clips.parent / "voces" / f"{id_}.opus"
+    audio.parent.mkdir(exist_ok=True)
+    audio.write_bytes(b"x")
+    i = Intervencion(id_, nombre, inicio, 5.0, audio, "(voz compartida)", "destino")
+    mundo.registro.agregar(i)
+    return i
+
+
+def test_al_cambiar_la_agenda_el_planificador_no_descarta_las_voces_compartidas(mundo):
+    est = estacion()
+    mundo.p.al_sintonizar(est)
+    voz = _voz_compartida(mundo)
+    mundo.p.al_sintonizar(replace(est, corrimiento=33.0))             # la agenda cambió: descarta lo suyo
+    assert voz in mundo.registro.todas()
+
+
+def test_ceder_la_emisora_al_compartido_cancela_su_trabajo_y_quita_solo_lo_suyo(mundo):
+    est, pedido = sintonizar_y_pedir(mundo)                           # trabajo en curso
+    propia = Intervencion_propia = None
+    from cassette_fm.intervenciones import Intervencion
+    audio = mundo.clips / "propia.wav"
+    audio.write_bytes(b"x")
+    propia = Intervencion("a" * 32, "E", T0 + 3000.0, 3.0, audio, "Hola.", "d", peticion="antes")
+    mundo.registro.agregar(propia)
+    voz = _voz_compartida(mundo)
+    mundo.p.ceder("E")
+    assert mundo.locutor.quitadas == [("E", {propia.id})]
+    assert mundo.registro.todas() == [voz]                            # las compartidas quedan
+    mundo.p.paso()
+    assert mundo.cliente.cancelados == [pedido["id"]]                 # también en el servicio DJ
+    assert mundo.p.estado()["en_curso"] is None and mundo.p.estado()["estacion"] is None
+    mundo.p.paso()
+    assert len(mundo.cliente.enviados) == 1                           # y no pide nada más para esa emisora
+
+
+def test_ceder_no_toca_el_trabajo_de_otra_emisora(mundo):
+    est, pedido = sintonizar_y_pedir(mundo, "E")
+    mundo.p.ceder("OTRA")
+    assert mundo.p.estado()["en_curso"] is not None
+
+
+def test_ceder_con_un_pedido_a_medio_mandar_lo_cancela_al_volver_el_post(mundo):
+    est = estacion()
+    mundo.p.al_sintonizar(est)
+    original = mundo.cliente.enviar
+
+    def enviar(pedido):
+        mundo.p.ceder("E")                                            # el compartido toma la emisora durante el POST
+        return original(pedido)
+
+    mundo.cliente.enviar = enviar
+    mundo.p.paso()
+    assert mundo.p.estado()["en_curso"] is None
+    mundo.p.paso()
+    assert mundo.cliente.cancelados == [mundo.cliente.enviados[0]["id"]]
+
+
+def test_apagar_el_dj_no_quita_las_voces_compartidas(mundo):
+    est = estacion()
+    mundo.p.al_sintonizar(est)
+    voz = _voz_compartida(mundo)
+    mundo.p.modo("apagado")
+    assert mundo.registro.todas() == [voz]
+
+
+def test_el_planificador_ignora_las_voces_compartidas_al_decidir_si_ya_hay_una_vigente(mundo):
+    est = estacion()
+    mundo.p.al_sintonizar(est)
+    _voz_compartida(mundo, inicio=T0 + 100.0)
+    mundo.p.paso()
+    assert len(mundo.cliente.enviados) == 1

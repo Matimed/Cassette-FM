@@ -221,3 +221,14 @@ def test_los_campos_nuevos_no_cambian_inicio_fin_ni_el_solape(entorno):
     assert a.fin == 1110 and r.activa("A", 1109.9) == a and r.activa("A", 1110) is None
     with pytest.raises(ValueError):
         r.agregar(replace(iv("A", 1105, 10), corte=1110.0, posicion="inicio"))
+
+
+def test_quitar_estacion_salvo_compartidas_deja_las_voces_del_dj_compartido(entorno):
+    nuevo, iv, _, _, _ = entorno
+    r = nuevo()
+    propia = iv("E", 2000.0, 5.0)
+    compartida = replace(iv("E", 3000.0, 5.0, nombre="voz.wav"), id="voz-0123456789abcdef")
+    r.agregar(propia)
+    r.agregar(compartida)
+    assert r.quitar_estacion("E", salvo_compartidas=True) == [propia]
+    assert r.todas() == [compartida]
