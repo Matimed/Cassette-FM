@@ -2314,3 +2314,121 @@ def test_la_cadena_del_puente_lleva_el_dj_y_la_ubicacion_y_se_rearma_si_cambian(
     dj["personalidad"] = "serio"
     assert p._cadena([rock])["emisoras"][0]["dj"]["personalidad"] == "serio"
     assert p._cadena([rock]) is p._cadena([rock])
+
+
+# --- voces compartidas (reservar_corte, subir_voz, voz_lista, soltar_corte y el empuje voz) ---
+
+CORTE = "a1" * 8
+
+
+def _en_hilo(funcion, *args, **kw):
+    resultado = {}
+
+    def correr():
+        try:
+            resultado["r"] = funcion(*args, **kw)
+        except Exception as e:
+            resultado["e"] = e
+
+    hilo = threading.Thread(target=correr, daemon=True)
+    hilo.start()
+    return hilo, resultado
+
+
+def test_reservar_corte_ida_y_vuelta(relay, armar):
+    p = armar()
+    c = relay.control()
+    relay.recibir_tipo(c, "estado")
+    hilo, resultado = _en_hilo(p.reservar_corte, "juan", "Rock", CORTE, 1234.5)
+    pedido = relay.recibir_tipo(c, "reservar_corte")
+    assert pedido["usuario"] == "juan" and pedido["emisora"] == "Rock" and isinstance(pedido["id"], str)
+    assert pedido["corte"] == {"id": CORTE, "inicio_tema": 1234.5}            # sin `extra` si no lo es
+    relay.mandar(c, {"tipo": "corte_reservado", "id": pedido["id"], "ok": True, "recientes": ["a"], "vence": 1300.0})
+    hilo.join(3)
+    assert resultado["r"]["ok"] is True and resultado["r"]["recientes"] == ["a"] and resultado["r"]["vence"] == 1300.0
+
+
+def test_reservar_corte_extra_lleva_extra_true(relay, armar):
+    p = armar()
+    c = relay.control()
+    relay.recibir_tipo(c, "estado")
+    _en_hilo(p.reservar_corte, "ana", "Rock", CORTE, 10.0, extra=True)
+    assert relay.recibir_tipo(c, "reservar_corte")["corte"] == {"id": CORTE, "inicio_tema": 10.0, "extra": True}
+
+
+def test_reservar_corte_rechazado_devuelve_el_estado(relay, armar):
+    p = armar()
+    c = relay.control()
+    relay.recibir_tipo(c, "estado")
+    hilo, resultado = _en_hilo(p.reservar_corte, "juan", "Rock", CORTE, 10.0)
+    pedido = relay.recibir_tipo(c, "reservar_corte")
+    relay.mandar(c, {"tipo": "corte_reservado", "id": pedido["id"], "ok": False, "estado": "ocupado", "hasta": 99.0})
+    hilo.join(3)
+    assert resultado["r"] == {"tipo": "corte_reservado", "id": pedido["id"], "ok": False, "estado": "ocupado",
+                              "hasta": 99.0}
+
+
+def test_subir_voz_pide_el_link_con_el_tamano(relay, armar):
+    p = armar()
+    c = relay.control()
+    relay.recibir_tipo(c, "estado")
+    hilo, resultado = _en_hilo(p.subir_voz, "juan", "Rock", CORTE, 4321)
+    pedido = relay.recibir_tipo(c, "subir_voz")
+    assert (pedido["usuario"], pedido["emisora"], pedido["corte"], pedido["tamano"]) == ("juan", "Rock", CORTE, 4321)
+    relay.mandar(c, {"tipo": "voz_subida", "id": pedido["id"], "ok": True,
+                     "subida": {"url": "http://x/y", "encabezados": {"Content-Length": "4321"}}})
+    hilo.join(3)
+    assert resultado["r"]["subida"]["encabezados"] == {"Content-Length": "4321"}
+
+
+def test_voz_lista_manda_los_campos_y_espera_voz_registrada(relay, armar):
+    p = armar()
+    c = relay.control()
+    relay.recibir_tipo(c, "estado")
+    hilo, resultado = _en_hilo(p.voz_lista, "juan", "Rock", CORTE, 1000.0, 7.5, ["uno", "dos"])
+    pedido = relay.recibir_tipo(c, "voz_lista")
+    assert {k: pedido[k] for k in ("usuario", "emisora", "corte", "inicio_voz", "duracion", "usados")} == {
+        "usuario": "juan", "emisora": "Rock", "corte": CORTE, "inicio_voz": 1000.0, "duracion": 7.5,
+        "usados": ["uno", "dos"]}
+    relay.mandar(c, {"tipo": "voz_registrada", "id": pedido["id"], "ok": True, "estado": "ok"})
+    hilo.join(3)
+    assert resultado["r"]["estado"] == "ok"
+
+
+def test_soltar_corte_manda_y_no_espera(relay, armar):
+    p = armar()
+    c = relay.control()
+    relay.recibir_tipo(c, "estado")
+    p.soltar_corte("juan", "Rock", CORTE)
+    m = relay.recibir_tipo(c, "soltar_corte")
+    assert (m["usuario"], m["emisora"], m["corte"]) == ("juan", "Rock", CORTE) and "id" not in m
+
+
+def test_soltar_corte_sin_control_no_falla(relay):
+    p = PuenteSitio(RadioFalsa(), None, relay.sitio, lambda: CLAVE, False, lambda n: ConfigDJ())     # sin iniciar
+    p.soltar_corte("juan", "Rock", CORTE)                         # no hay a quién soltárselo: el sitio ya lo suelta solo
+    with pytest.raises(SinSitio):
+        p.reservar_corte("juan", "Rock", CORTE, 10.0)
+
+
+def test_el_empuje_voz_llega_a_al_mensaje(relay, armar):
+    recibidos = []
+    p = armar()
+    p.al_mensaje = recibidos.append
+    c = relay.control()
+    relay.recibir_tipo(c, "estado")
+    voz = {"tipo": "voz", "usuario": "juan", "emisora": "Rock", "corte": CORTE, "inicio_tema": 10.0,
+           "inicio_voz": 11.0, "duracion": 5.0, "destino": "spotify:track:1", "url": "http://x/y"}
+    relay.mandar(c, voz)
+    assert esperar(lambda: voz in recibidos)
+
+
+def test_al_conexion_avisa_cuando_se_corta_y_cuando_vuelve(relay, armar):
+    avisos = []
+    p = armar()
+    relay.control()
+    assert esperar(p.conectado)
+    p.al_conexion = avisos.append
+    p.reconectar()
+    assert esperar(lambda: avisos[-2:] == [False, True])
+    assert p.conectado()

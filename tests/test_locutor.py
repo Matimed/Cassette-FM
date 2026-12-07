@@ -344,6 +344,33 @@ def test_descartar_estacion_corta_la_voz_si_es_de_esa_estacion(mundo):
     assert mundo.registro.todas() == []
 
 
+def test_quitar_saca_solo_las_ids_pedidas_incluso_un_anuncio_de_pedido(mundo):
+    a = mundo.iv(T0 + 100, peticion="antes")
+    b = mundo.iv(T0 + 300)
+    mundo.locutor.registrar(a)
+    mundo.locutor.registrar(b)
+    mundo.locutor.quitar("E", {a.id})
+    assert mundo.registro.todas() == [b]
+
+
+def test_quitar_corta_la_voz_si_es_una_de_esas(mundo):
+    mundo.locutor.al_sintonizar("E")
+    i = mundo.iv(T0 - 2)
+    mundo.locutor.registrar(i)
+    assert mundo.locutor.hablando
+    mundo.locutor.quitar("E", {i.id})
+    assert not mundo.locutor.hablando and (("stop",), {}) in mundo.voz.comandos
+
+
+def test_quitar_no_corta_otra_voz_ni_toca_otra_estacion(mundo):
+    mundo.locutor.al_sintonizar("E")
+    habla, otra = mundo.iv(T0 - 2), mundo.iv(T0 + 100, estacion="B")
+    mundo.locutor.registrar(habla)
+    mundo.locutor.registrar(otra)
+    mundo.locutor.quitar("E", {otra.id})                 # es de otra estación: no se toca
+    assert mundo.locutor.hablando and otra in mundo.registro.todas()
+
+
 def test_descartar_otra_estacion_no_corta_la_voz(mundo):
     mundo.locutor.al_sintonizar("E")
     mundo.locutor.registrar(mundo.iv(T0 - 2))

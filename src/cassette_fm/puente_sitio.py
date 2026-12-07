@@ -87,11 +87,12 @@ _VUELTA_LECTURA = 0.05         # cada cuánto el control mira si hay un estado p
 _VUELTA_AUDIO = 0.2            # cada cuánto una conexión de audio mira si sigue pedida
 _BUFFER_ENVIO_BYTES = 8192     # como en la LAN: que el atraso no se esconda en el kernel
 # lo que el sitio empuja sobre emisoras de otras cadenas y sobre quién escucha: se le pasa a `PuenteSitio.al_mensaje`
-_EMPUJES = ("directorio", "presencia", "agenda_ajena", "agenda_propia", "emisora_quitada")
+_EMPUJES = ("directorio", "presencia", "agenda_ajena", "agenda_propia", "emisora_quitada", "voz")
 _MAX_OPERACIONES = 50          # operaciones sobre la agenda que se guardan sin conexión con el sitio (las más nuevas)
 _EDAD_MAXIMA_OPERACION = 25.0  # s: una operación que esperó más sin conexión ya no vale (describe un momento que pasó)
 # las respuestas a una `consulta` (llevan el `id` del mensaje que contestan); `emisora` y `piezas` sin `id` son empujes
-_RESPUESTAS = ("emisora", "piezas_estado", "reserva", "pieza_verificada", "piezas")
+_RESPUESTAS = ("emisora", "piezas_estado", "reserva", "pieza_verificada", "piezas", "corte_reservado", "voz_subida",
+               "voz_registrada")
 _REFRESCO_ORIGENES = 300.0     # s: cada cuánto se revisan las carpetas aunque las emisoras no hayan cambiado
 
 
@@ -238,6 +239,9 @@ class PuenteSitio:
         self.ubicacion: Callable[[], tuple[float, float] | None] | None = None   # la del servicio DJ (`UbicacionDelDJ`)
         self.zona: Callable[[], str | None] | None = None        # la zona horaria de esta PC (`dj_publicado.zona_local`)
         self.ajenas = None                                       # `Ajenas`: las órdenes de sintonizar emisoras de otros
+        # se conectó (True, con la bienvenida y lo publicado) o se cortó (False) el control: lo conecta el servicio para que la
+        # radio elija entre el DJ de siempre y el compartido; corre en el hilo del control, sin demorarlo
+        self.al_conexion: Callable[[bool], None] | None = None
         # piezas (los conecta el servicio): a quién le tiene que subir (las emisoras MP3 propias con oyentes en otra PC) y
         # las piezas pedidas que el sitio dice que ya están listas; los dos corren en el hilo de las órdenes
         self.al_oyentes_mp3: Callable[[frozenset[str]], None] | None = None
@@ -302,6 +306,11 @@ class PuenteSitio:
             return {"conectado": self._ws is not None, "conectado_hace": hace, "error": self._error,
                     "subiendo": subiendo, "usuario": self._usuario, "publica": self._publica,
                     "piezas": self.hay_piezas}
+
+    def conectado(self) -> bool:
+        """Hay control con el sitio y ya llegó su bienvenida: se le puede pedir cosas."""
+        with self._lock:
+            return self._ws_sesion is not None
 
     def usuario(self) -> str | None:
         """El usuario de la cuenta de esta PC (el de la bienvenida, o el de la cuenta hasta entonces)."""
@@ -385,7 +394,12 @@ class PuenteSitio:
             if not self._despertar.is_set():
                 self._esperar(self._espera.siguiente())
 
+    def _avisar_conexion(self, conectado: bool) -> None:
+        if self.al_conexion is not None:
+            self._llamar("conexión", self.al_conexion, conectado)
+
     def _sin_control(self) -> None:
+        self._avisar_conexion(False)
         self._entregar_oyentes_mp3(frozenset())        # el sitio no repite una lista vacía al reconectar: se da por idos
         ajenas = self.ajenas
         if ajenas is not None:
@@ -425,6 +439,7 @@ class PuenteSitio:
                 self._pendientes.clear()          # lo mandado por una conexión anterior ya no se va a contestar
             self._tomar_agendas_propias(bienvenida)
             self._publicar(ws)                   # antes del estado: el sitio pide los logos de lo que ya tiene
+            self._avisar_conexion(True)
             self._publicar_origenes(ws)
             self._mandar_operaciones(ws)          # después de la agenda: el sitio no acepta operaciones sobre lo que no tiene
             seq += 1
@@ -759,8 +774,48 @@ class PuenteSitio:
             with self._lock:
                 self._esperas.pop(ident, None)
 
+    # --- las voces compartidas (todo lo que se le dice al sitio de ellas está en esta sección) ---
+    #
+    # `usuario` es el dueño de la emisora. Los instantes van en hora del sitio. Los tres pedidos con respuesta esperan
+    # `timeout` s y lanzan `SinSitio` sin control o sin respuesta a tiempo; no se llaman desde el hilo del control.
+
+    def reservar_corte(self, usuario: str, emisora: str, corte: str, inicio_tema: float, extra: bool = False,
+                       timeout: float = 10.0) -> dict:
+        """`corte_reservado`: `{ok: true, recientes, vence}` al que gana el corte, o `{ok: false, estado, hasta?}`. `extra`:
+        el corte de `cassette dj ahora` (solo el dueño)."""
+        datos = {"id": corte, "inicio_tema": inicio_tema, **({"extra": True} if extra else {})}
+        return self.consultar({"tipo": "reservar_corte", "usuario": usuario, "emisora": emisora, "corte": datos},
+                              "corte_reservado", timeout)
+
+    def subir_voz(self, usuario: str, emisora: str, corte: str, tamano: int, timeout: float = 10.0) -> dict:
+        """`voz_subida`: `{ok: true, subida: {url, encabezados}}` (el PUT lleva exactamente esos encabezados y `tamano`
+        bytes; el link dura 60 s) o `{ok: false, estado}`."""
+        return self.consultar({"tipo": "subir_voz", "usuario": usuario, "emisora": emisora, "corte": corte,
+                               "tamano": tamano}, "voz_subida", timeout)
+
+    def voz_lista(self, usuario: str, emisora: str, corte: str, inicio_voz: float, duracion: float,
+                  usados: list[str], timeout: float = 10.0) -> dict:
+        """`voz_registrada`: `{ok, estado}` con `estado` en `ok`, `no_llego` (el clip todavía no se ve: se reintenta en 2 s),
+        `vencida`, `invalida` o `tope`."""
+        return self.consultar({"tipo": "voz_lista", "usuario": usuario, "emisora": emisora, "corte": corte,
+                               "inicio_voz": inicio_voz, "duracion": duracion, "usados": list(usados)},
+                              "voz_registrada", timeout)
+
+    def soltar_corte(self, usuario: str, emisora: str, corte: str) -> None:
+        """Avisa que no se va a entregar la voz de un corte reservado (así lo puede tomar otro). Sin respuesta, y sin falla
+        si no hay conexión: el sitio ya suelta solo las reservas de una PC que se desconecta."""
+        with self._lock:
+            ws = self._ws_sesion
+        if ws is None:
+            return
+        try:
+            self._mandar(ws, {"tipo": "soltar_corte", "usuario": usuario, "emisora": emisora, "corte": corte})
+        except (ConnectionClosed, OSError):
+            pass
+
     def _respuesta(self, ws, mensaje: dict) -> None:
-        """`emisora`, `piezas_estado`, `reserva`, `pieza_verificada` y `piezas`: con `id` son la respuesta a una consulta
+        """`emisora`, `piezas_estado`, `reserva`, `pieza_verificada`, `piezas` y las de las voces (`corte_reservado`,
+        `voz_subida` y `voz_registrada`): con `id` son la respuesta a una consulta
         (quien espera la recibe; si nadie, o es de otro tipo del que espera, se ignora); sin `id`, un empuje del sitio:
         la emisora sintonizada que cambió de catálogo, o piezas pedidas que ya están listas."""
         ident, tipo = mensaje.get("id"), mensaje["tipo"]

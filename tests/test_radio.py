@@ -2665,3 +2665,199 @@ def test_la_ultima_agenda_pendiente_pisa_a_la_anterior():
     nuevas[:] = [est("A"), est("Rock", "spotify")]
     radio.rescan()
     assert _estacion(radio, "Rock").corrimiento == 50.0
+
+
+# --- el DJ compartido (voces de una sola fábrica para todos los oyentes de una emisora publicada) ---
+
+class DJCompartidoFalso:
+    def __init__(self):
+        self.llamadas = []
+        self.agendas = []
+        self.distinta = None
+        self.pedidos = []
+
+    def al_sintonizar(self, usuario, estacion, dj_publicado, propia):
+        self.llamadas.append(("al_sintonizar", usuario, estacion.nombre, dj_publicado, propia))
+        self.estacion = estacion
+
+    def al_apagar(self):
+        self.llamadas.append(("al_apagar",))
+
+    def al_cambiar_agenda(self, estacion, usuario=None):
+        self.agendas.append((estacion, usuario))
+
+    def al_rescan(self, estaciones):
+        self.llamadas.append(("al_rescan", [e.nombre for e in estaciones]))
+
+    def agenda_local_distinta(self, valor):
+        self.llamadas.append(("distinta", valor))
+        self.distinta = valor
+
+    def pedir_ahora(self, en_segundos):
+        self.pedidos.append(en_segundos)
+        return {"id": "extra", "estacion": "Rock", "inicio": 1.0, "en_segundos": en_segundos, "tema": "t"}
+
+    def estado(self):
+        return {"emisora": "Rock", "en_curso": None}
+
+    def tipos(self):
+        return [l[0] for l in self.llamadas]
+
+
+DJ_PUBLICADO = {"voz": "af_heart", "idioma": "es"}
+
+
+def con_compartido(tmp_path, publicada=True, conectado=True, ajena=None, dj=DJ_PUBLICADO, **kw):
+    comp = DJCompartidoFalso()
+    radio, rep, loc, plan, guardados, estado = crear_con_ajenas(tmp_path, fuentes={"Rock": "spotify"},
+                                                                dj_compartido=comp, **kw)
+    radio.publicada = lambda nombre: publicada and nombre == "Rock"
+    radio.sitio_conectado = lambda: conectado
+    radio.usuario = lambda: "ana"
+    radio.dj_publicado = lambda usuario, nombre: dj
+    radio.operaciones = []
+    radio.operar_agenda = radio.operaciones.append
+    plan.sintonizados, plan.apagados = [], []
+    plan.estado = lambda: {"estacion": None}
+    plan.al_sintonizar = lambda estacion: plan.sintonizados.append(estacion.nombre)
+    plan.al_apagar = lambda: plan.apagados.append(True)
+    if ajena is None:
+        radio.sintonizar("Rock")
+    else:
+        radio.sintonizar_ajena("juan", ajena, ajuste_reloj=3.0)
+    return radio, rep, loc, plan, comp
+
+
+def test_propia_publicada_con_el_sitio_conectado_usa_el_dj_compartido(tmp_path):
+    radio, rep, loc, plan, comp = con_compartido(tmp_path)
+    assert comp.llamadas[0] == ("al_sintonizar", "ana", "Rock", DJ_PUBLICADO, True)
+    assert plan.sintonizados == [] and plan.apagados == [True]                 # los dos nunca planifican la misma emisora
+    assert ("al_sintonizar", "Rock") in loc.llamadas
+
+
+def test_el_dueno_desconectado_usa_el_planificador_y_vuelve_al_compartido(tmp_path):
+    """Con el dueño desconectado del sitio su propia vuelve al `Planificador`; al reconectar, al compartido."""
+    estado = {"conectado": False}
+    radio, rep, loc, plan, comp = con_compartido(tmp_path, conectado=False)
+    assert plan.sintonizados == ["Rock"] and "al_sintonizar" not in comp.tipos()
+    radio.sitio_conectado = lambda: True
+    radio.reelegir_dj()
+    assert comp.tipos().count("al_sintonizar") == 1 and plan.apagados == [True]
+    radio.sitio_conectado = lambda: False
+    radio.reelegir_dj()
+    assert plan.sintonizados == ["Rock", "Rock"] and comp.tipos()[-1] == "al_apagar"
+    del estado
+
+
+def test_reelegir_no_resintoniza_al_locutor(tmp_path):
+    radio, rep, loc, plan, comp = con_compartido(tmp_path, conectado=False)
+    antes = [l for l in loc.llamadas if l[0] == "al_sintonizar"]
+    radio.sitio_conectado = lambda: True
+    radio.reelegir_dj()
+    assert [l for l in loc.llamadas if l[0] == "al_sintonizar"] == antes        # no corta la voz que esté sonando
+
+
+def test_una_propia_no_publicada_o_sin_dj_publicado_usa_el_planificador(tmp_path):
+    radio, rep, loc, plan, comp = con_compartido(tmp_path, publicada=False)
+    assert plan.sintonizados == ["Rock"] and "al_sintonizar" not in comp.tipos()
+    radio2, _, _, plan2, comp2 = con_compartido(tmp_path, dj=None)
+    assert plan2.sintonizados == ["Rock"] and "al_sintonizar" not in comp2.tipos()
+
+
+def test_una_ajena_con_dj_publicado_habla_con_su_clave_y_a_la_hora_del_sitio(tmp_path):
+    radio, rep, loc, plan, comp = con_compartido(tmp_path, ajena=est("Rock", "spotify"))
+    assert comp.llamadas[0] == ("al_sintonizar", "juan", "Rock", DJ_PUBLICADO, False)
+    assert ("al_sintonizar", "juan/Rock") in loc.llamadas and plan.apagados
+    pista = est("Rock", "spotify").pistas[0]
+    rep.al_cambiar_pista(pista, est("Rock", "spotify"))
+    iniciada = [l for l in loc.llamadas if l[0] == "pista_iniciada"]
+    assert iniciada and iniciada[-1][2] == "juan/Rock"
+
+
+def test_una_ajena_sin_dj_publicado_sigue_sin_voces(tmp_path):
+    radio, rep, loc, plan, comp = con_compartido(tmp_path, ajena=est("Rock", "spotify"), dj=None)
+    assert ("al_sintonizar", None) in loc.llamadas and "al_sintonizar" not in comp.tipos()
+
+
+def test_la_agenda_cruda_de_una_ajena_llega_al_dj_compartido_antes_de_plegar(tmp_path):
+    radio, rep, loc, plan, comp = con_compartido(tmp_path)
+    cruda = replace(est("Rock", "spotify"), corrimiento=77.0, pedidos=(Pedido(PEDIDO, EPOCA - 900.0, "p", "juan"),))
+    radio.sintonizar_ajena("juan", cruda, ajuste_reloj=3.0)
+    assert comp.agendas[0] == (cruda, "juan")                                       # tal como llegó, sin plegar_vencidos
+    nueva = replace(cruda, corrimiento=80.0)
+    radio.actualizar_ajena("juan", nueva)
+    assert comp.agendas[-1] == (nueva, "juan")
+
+
+def test_la_agenda_de_una_propia_llega_cruda_y_en_la_hora_del_sitio(tmp_path):
+    radio, rep, loc, plan, comp = con_compartido(tmp_path)
+    radio.desfase_sitio = lambda: 5.0
+    radio.actualizar_propia("Rock", _agenda_del_sitio([("a", EPOCA + 100, "ana")], corrimiento=30.0))
+    cruda, usuario = comp.agendas[-1]
+    assert usuario is None and cruda.nombre == "Rock" and cruda.corrimiento == 30.0
+    assert [(p.id, p.inicio) for p in cruda.pedidos] == [("a", EPOCA + 100)]           # sin restarle el desfase
+
+
+def test_sin_agenda_del_sitio_la_propia_se_cuenta_a_la_hora_del_sitio(tmp_path):
+    radio, rep, loc, plan, comp = con_compartido(tmp_path)
+    radio.desfase_sitio = lambda: 5.0
+    radio.sintonizar("Rock")
+    estacion = comp.estacion
+    assert estacion.corrimiento == 5.0                                                  # la local, pasada a la hora del sitio
+
+
+def test_un_pedido_local_sin_id_marca_la_agenda_como_distinta_y_al_terminar_vuelve(tmp_path):
+    """Foco 4: un pedido propio que el sitio no aceptó: ni se reserva ni se toca hasta que la copia vuelva a coincidir."""
+    tiempo = [EPOCA + 10.0]
+    radio, rep, loc, plan, comp = con_compartido(tmp_path, ajena=est("Rock", "spotify"))
+    radio._reloj = lambda: tiempo[0]
+    solo_mio = Pedido(PEDIDO, EPOCA + 20.0)
+    rep.al_cambiar_agenda(replace(radio.ajena_sonando()[1], pedidos=(solo_mio,)), solo_mio)
+    assert comp.distinta is True
+    tiempo[0] = EPOCA + 20.0 + PEDIDO.duracion + 100
+    radio.actualizar_ajena("juan", est("Rock", "spotify"))
+    assert comp.distinta is False
+
+
+def test_saltar_en_una_ajena_marca_la_agenda_como_distinta_hasta_la_proxima_del_sitio(tmp_path):
+    radio, rep, loc, plan, comp = con_compartido(tmp_path, ajena=est("Rock", "spotify"))
+    radio.saltar()
+    assert comp.distinta is True
+    radio.actualizar_ajena("juan", est("Rock", "spotify"))
+    assert comp.distinta is False
+
+
+def test_los_eventos_de_pedidos_no_van_al_planificador_si_habla_el_compartido(tmp_path):
+    radio, rep, loc, plan, comp = con_compartido(tmp_path)
+    rep.al_encolado(PEDIDO, _estacion(radio, "Rock"), EPOCA + 50.0)
+    rep.al_desencolado(PEDIDO.clave)
+    assert plan.encolados == [] and plan.desencolados == [] and plan.agendas == []
+    radio.rescan()
+    assert "al_rescan" in comp.tipos()
+
+
+def test_apagar_avisa_al_dj_compartido(tmp_path):
+    radio, rep, loc, plan, comp = con_compartido(tmp_path)
+    radio.apagar()
+    assert comp.tipos()[-1] == "al_apagar"
+    radio.reelegir_dj()                                                   # apagada: no hace nada
+    assert comp.tipos().count("al_sintonizar") == 1
+
+
+def test_dj_pedir_en_una_compartida_delega_en_el_compartido(tmp_path):
+    radio, rep, loc, plan, comp = con_compartido(tmp_path)
+    assert radio.dj_pedir(en_segundos=30.0)["id"] == "extra" and comp.pedidos == [30.0]
+
+
+def test_dj_pedir_en_una_ajena_compartida_da_el_error_claro(tmp_path):
+    radio, rep, loc, plan, comp = con_compartido(tmp_path, ajena=est("Rock", "spotify"))
+    with pytest.raises(DJInactivo, match="En una emisora ajena el DJ habla solo en sus cortes"):
+        radio.dj_pedir()
+    assert comp.pedidos == []
+
+
+def test_dj_estado_incluye_el_compartido(tmp_path):
+    radio, rep, loc, plan, comp = con_compartido(tmp_path)
+    assert radio.dj_estado()["compartido"] == comp.estado()
+    sin = crear_con_planificador(tmp_path)[0]
+    assert "compartido" not in sin.dj_estado()

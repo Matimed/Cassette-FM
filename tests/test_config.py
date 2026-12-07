@@ -99,6 +99,13 @@ def test_dj_por_defecto():
             d.margen_seguridad_voz_segundos) == (15.0, 1.0, 0.6, 0.4, 1.0, 1.5, 60.0, 5.0, 2.0)
 
 
+def test_dj_fabricar_para_otros_por_defecto_y_se_lee(tmp_path):
+    assert ConfigDJ().fabricar_para_otros is True
+    archivo = tmp_path / "config.toml"
+    archivo.write_text("[dj]\nfabricar_para_otros = false\n")
+    assert cargar_config(archivo).dj.fabricar_para_otros is False
+
+
 def test_dj_lee_la_tabla_y_acepta_enteros(tmp_path):
     archivo = tmp_path / "config.toml"
     archivo.write_text("[dj]\nactivo = true\nduracion_maxima_segundos = 20\nnivel_musica_con_voz = 0.5\n")
@@ -188,7 +195,7 @@ def test_rutas_planificador(tmp_path):
     "[dj]\nduracion_maxima_segundos = -3",
     "[dj]\nrampa_bajada_segundos = -1",
     '[dj]\nretraso_voz_segundos = "uno"',
-    '[dj]\nactivo = "si"',
+    '[dj]\nactivo = "si"', '[dj]\nfabricar_para_otros = "no"',
     "[dj]\nestaciones = 5",
     "[dj.estaciones]\nLentos = 3",
     "[dj]\nretraso_voz_segundos = true",

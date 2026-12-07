@@ -25,6 +25,7 @@ class Frecuencia:
 class ConfigDJ:
     """Parámetros del DJ; todos se pueden pisar por estación (`[dj.estaciones."X"]`)."""
     activo: bool = False
+    fabricar_para_otros: bool = True   # false: esta PC solo fabrica las voces de sus emisoras propias (las ajenas las oye igual)
     duracion_maxima_segundos: float = 15.0
     retraso_voz_segundos: float = 1.0
     nivel_musica_con_voz: float = 0.6   # en la escala del volumen de mpv (cúbica): 0.6 ≈ 13 dB más bajo
@@ -395,7 +396,7 @@ def campos_dj(archivo: Path, tabla: dict, donde: str, base: ConfigDJ) -> dict:
     campos = {}
     for clave, valor in tabla.items():
         nombre = f"{donde}{clave}"
-        if clave == "activo":
+        if clave in ("activo", "fabricar_para_otros"):
             if not isinstance(valor, bool):
                 raise ErrorConfig(f"{archivo}: '{nombre}' tiene que ser true o false")
             campos[clave] = valor

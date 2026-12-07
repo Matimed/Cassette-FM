@@ -1,0 +1,820 @@
+"""El DJ de las emisoras compartidas (publicadas, o de otra cadena): cada corte entre dos temas tiene una sola voz, que fabrica
+el primer oyente que la reserva en el sitio y oyen todos. El plan de cortes (`plan_de_cortes`) sale igual en todas las PCs;
+el sitio solo reparte quién fabrica cada uno y por dónde viaja el clip (R2, con links firmados). Ver
+docs/superpowers/specs/2026-12-06-dj-compartido-design.md.
+
+Reglas para que todas las PCs coincidan:
+- El plan se calcula con la agenda cruda del sitio (`al_cambiar_agenda`: el corrimiento y los pedidos tal como llegaron, sin
+  plegar ni retocar con lo local) y en la hora del sitio. Los instantes se pasan a la hora de esta PC (`- desfase_reloj`)
+  recién al registrar la voz en el locutor.
+- El dueño de una emisora de carpetas identifica los temas por el id que publica (`publicacion.clave_publica`); el oyente y
+  Spotify, por `Pista.clave`.
+- Una voz ajena se toca en `inicio_voz - inicio_tema` (del mensaje) sobre el corte propio, no en el `inicio_voz` absoluto.
+
+Cada `paso` (el hilo corre uno cada 5 s) hace, de a una cosa por vez y sin trabar nunca a la radio ni al control del sitio
+(las consultas al sitio llevan timeout y el servicio DJ local se consulta con el cliente de siempre):
+bajar las voces que llegaron, y reservar el corte que toca o avanzar el que se reservó (pedir el clip al servicio DJ,
+recodificarlo a Opus mono 48 kbps, pedir el link de subida al sitio, subirlo y avisar `voz_lista`). Si algo falla, el corte
+se suelta (`soltar_corte`) para que lo tome otra PC: no se reintenta.
+
+Nada de lo que sale de acá (ni lo que se loguea) lleva links firmados."""
+import logging
+import math
+import os
+import re
+import threading
+import time
+import urllib.error
+import urllib.request
+import uuid
+from collections import OrderedDict
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
+from itertools import islice
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from cassette_fm.agenda import transiciones
+from cassette_fm.ajenas import SinSitio
+from cassette_fm.bajada_piezas import _abridor
+from cassette_fm.biblioteca import Estacion
+from cassette_fm.cliente_dj import ErrorDJ
+from cassette_fm.config import ConfigDJ
+from cassette_fm.dj_publicado import config_de, ubicacion_de, zona_de
+from cassette_fm.intervenciones import Intervencion
+from cassette_fm.plan_de_cortes import Corte, _id, _origen, plan_de_cortes, semilla
+from cassette_fm.planificacion import Hueco, _tiene_nombre, armar_pedido, inicio_de_la_voz
+from cassette_fm.subida_piezas import ErrorPieza, recodificar
+
+_log = logging.getLogger("cassette_fm")
+
+MAX_BYTES = 512 * 1024            # lo más que pesa el clip de una voz (el sitio lo verifica)
+MAX_DURACION = 120.0              # lo más que dura una voz que llega del sitio
+PASO_SEGUNDOS = 5.0
+ANTICIPO_MINIMO = 25.0            # s: un corte que empieza antes de esto ya no da tiempo a fabricar su voz
+MARGEN_ENTREGA = 4.0              # s: lo que se calcula que tarda subir el clip y avisar
+VIGENCIA_VOCES = 60.0             # s: cuánto vale la lista de voces de `GET /salud`
+VIGENCIA_VOCES_ERROR = 10.0       # s: si el servicio DJ no contestó, se vuelve a preguntar antes (y no se descarta nada)
+EDAD_ARCHIVOS = 900.0             # s: los archivos de voces sin uso más viejos que esto se borran
+VIDA_VOZ = 600.0                  # s después de que termina una voz: se olvida
+ESPERA_NO_LLEGO = 2.0             # s entre dos `voz_lista` si el sitio todavía no ve el clip
+INTENTOS_VOZ_LISTA = 3
+ESPERA_FALLO = 30.0               # s hasta volver a probar un corte en el que algo falló
+MAX_FALLOS = 3
+RESERVAS_POR_PASO = 3             # cuántos cortes se prueban a reservar en un solo paso (si los primeros están ocupados)
+MAX_RECIENTES = 20
+MAX_USADO = 40
+MAX_DE = 50
+AJENA = "En una emisora ajena el DJ habla solo en sus cortes"
+
+_CORTE_ID = re.compile(r"[0-9a-f]{16}")
+# qué hacer con cada rechazo de `reservar_corte`: segundos hasta volver a probar, o None si ese corte ya no se prueba
+_ESPERA_ESTADO: dict[str, float | None] = {"lista": None, "tarde": None, "invalido": None, "no_existe": None,
+                                           "solo_dueno": None, "cortado": 60.0, "limite": 300.0, "muchas": 60.0,
+                                           "no_sintonizado": 15.0, "sin_dj": 300.0, "sin_voces": 300.0}
+# los rechazos que valen para toda la PC o todo el sitio (el tope por minuto, el sitio sin almacenamiento): no se prueba otro corte
+_RECHAZOS_GLOBALES = ("muchas", "sin_voces")
+
+
+def clave_de_voz(usuario: str | None, nombre: str) -> str:
+    """Con qué nombre conoce el locutor a una emisora compartida: el de siempre en una propia (`usuario` None) y
+    `usuario/emisora` en una de otra cadena (dos cadenas pueden tener una «Rock»)."""
+    return nombre if usuario is None else f"{usuario}/{nombre}"
+
+
+class _ErrorVoz(Exception):
+    """Una voz que no se pudo bajar o subir; el mensaje no trae links ni rutas."""
+
+
+def _numero(valor) -> bool:
+    return isinstance(valor, (int, float)) and not isinstance(valor, bool) and math.isfinite(valor)
+
+
+def _bajar_http(url: str, destino: Path, limite: int) -> None:
+    """Baja `url` (un GET simple) a `destino`, sin pasar de `limite` bytes; deja el archivo entero o nada."""
+    if urlsplit(url).scheme not in ("http", "https"):
+        raise _ErrorVoz("el link de bajada no es http(s)")
+    tmp = destino.with_name(destino.name + ".tmp")
+    try:
+        destino.parent.mkdir(parents=True, exist_ok=True)
+        total = 0
+        with _abridor().open(urllib.request.Request(url), timeout=30) as r, open(tmp, "wb") as f:
+            while bloque := r.read(16 * 1024):
+                total += len(bloque)
+                if total > limite:
+                    raise _ErrorVoz("la voz pesa más de lo permitido")
+                f.write(bloque)
+        if total == 0:
+            raise _ErrorVoz("la voz llegó vacía")
+        os.replace(tmp, destino)
+    except _ErrorVoz:
+        raise
+    except urllib.error.HTTPError as e:
+        e.close()
+        raise _ErrorVoz(f"el almacenamiento contestó {e.code} a la bajada") from None
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        raise _ErrorVoz(f"no se pudo bajar la voz ({type(getattr(e, 'reason', e)).__name__})") from None
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _subir_http(url: str, encabezados: dict, datos: bytes) -> None:
+    """PUT de `datos` a `url` con exactamente los `encabezados` que dio el sitio (el `Content-Length` y el `Content-Type` van
+    firmados)."""
+    if urlsplit(url).scheme not in ("http", "https"):
+        raise _ErrorVoz("el link de subida no es http(s)")
+    largo = next((v for k, v in encabezados.items() if k.lower() == "content-length"), None)
+    if largo is not None and str(largo) != str(len(datos)):
+        raise _ErrorVoz("el link de subida es de otro tamaño")
+    pedido = urllib.request.Request(url, data=datos, method="PUT", headers=dict(encabezados))
+    try:
+        with _abridor().open(pedido, timeout=30) as r:
+            if r.status != 200:
+                raise _ErrorVoz(f"el almacenamiento contestó {r.status} a la subida")
+    except _ErrorVoz:
+        raise
+    except urllib.error.HTTPError as e:
+        e.close()
+        raise _ErrorVoz(f"el almacenamiento contestó {e.code} a la subida") from None
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        raise _ErrorVoz(f"no se pudo subir la voz ({type(getattr(e, 'reason', e)).__name__})") from None
+
+
+@dataclass
+class _Voz:
+    """Una voz que esta PC tiene: la fabricó o la bajó. Los instantes, en hora del sitio."""
+    corte: Corte
+    inicio_voz: float
+    duracion: float
+    audio: Path
+    posicion: str
+    extra: bool = False
+    registrada: bool = False        # está en el locutor
+
+    @property
+    def fin(self) -> float:
+        return self.inicio_voz + self.duracion
+
+
+@dataclass
+class _Emisora:
+    usuario: str                    # el dueño
+    clave: str
+    propia: bool                    # es de esta PC (no la de otra cadena)
+    estacion: Estacion              # con la agenda cruda del sitio
+    dj: dict                        # el `dj` publicado
+    voces: dict[str, _Voz]
+    distinta: bool = False          # la agenda local no coincide con la del sitio: ni se reserva ni se tocan voces
+
+
+@dataclass
+class _Trabajo:
+    em: _Emisora
+    corte: Corte
+    id: str                         # el del pedido al servicio DJ
+    cfg: ConfigDJ
+    enviado_en: float
+    extra: bool
+
+
+@dataclass(frozen=True)
+class _PorBajar:
+    em: _Emisora
+    corte: Corte
+    inicio_voz: float
+    duracion: float
+    url: str = field(repr=False)    # nunca se muestra ni se loguea
+    extra: bool
+
+
+class DJCompartido:
+    """`cliente`: el `ClienteDJ` de esta PC, o None sin servicio DJ (igual se oyen las voces de otros). `puente`: el del sitio
+    (`reservar_corte`, `subir_voz`, `voz_lista`, `soltar_corte` y `desfase_reloj`). `cfg_local(clave)`: la config del DJ de
+    esta PC para esa emisora (lo de quien escucha). `rutas.runtime / "voces"` es donde se guardan los clips."""
+
+    def __init__(self, cliente, locutor, puente, cfg_local: Callable[[str], ConfigDJ], rutas,
+                 reloj: Callable[[], float] = time.time, fabricar_para_otros: bool = True,
+                 secreto: bytes | None = None, recodificar_a=recodificar, bajar=_bajar_http, subir=_subir_http,
+                 dormir: Callable[[float], None] = time.sleep, intervalo_segundos: float = PASO_SEGUNDOS):
+        self._cliente = cliente
+        self._locutor = locutor
+        self._puente = puente
+        self._cfg_local = cfg_local
+        self._carpeta = Path(rutas.runtime) / "voces"
+        self._reloj = reloj
+        self._fabricar_para_otros = fabricar_para_otros
+        self._secreto = secreto
+        self._recodificar = recodificar_a
+        self._bajar = bajar
+        self._subir = subir
+        self._dormir = dormir
+        self._intervalo = intervalo_segundos
+        self._lock = threading.RLock()        # el estado (secciones cortas, sin red)
+        self._turno = threading.Lock()        # un `paso` a la vez (el hilo y los tests)
+        self._activa: _Emisora | None = None
+        self._djs: OrderedDict[str, dict] = OrderedDict()                 # clave -> `dj` publicado (para `config`)
+        self._crudas: OrderedDict[str, Estacion] = OrderedDict()          # clave -> la última agenda cruda del sitio
+        self._voces: dict[str, dict[str, _Voz]] = {}                      # clave -> corte -> voz
+        self._trabajo: _Trabajo | None = None
+        self._extra: Corte | None = None                                  # el corte de `cassette dj ahora` por reservar
+        self._por_bajar: list[_PorBajar] = []
+        self._a_soltar: list[tuple[str, str, str]] = []                   # (usuario, emisora, corte) por soltar en el sitio
+        self._a_cancelar: list[str] = []                                  # pedidos al servicio DJ por cancelar
+        self._proximo: dict[str, float] = {}                              # corte -> hasta cuándo no se prueba (hora de esta PC)
+        self._cerrados: set[str] = set()                                  # cortes que no se prueban más
+        self._fallos: dict[str, int] = {}
+        self._voces_dj: set[str] | None = None                            # las voces del servicio DJ (`/salud`)
+        self._voces_dj_vence = 0.0
+        self._error: str | None = None
+        self._parar = threading.Event()
+        self._despertar = threading.Event()
+        self._hilo: threading.Thread | None = None
+
+    def conectar_puente(self, puente, secreto: bytes | None = None) -> None:
+        """El puente se crea después (en `iniciar_sitio`): hasta entonces `puente` es None y no se reserva nada."""
+        with self._lock:
+            self._puente = puente
+            self._secreto = secreto
+        self._despertar.set()
+
+    def _sitio(self):
+        puente = self._puente
+        if puente is None:
+            raise SinSitio("esta PC no tiene puente al sitio")
+        return puente
+
+    def _soltar(self, usuario: str, emisora: str, corte: str) -> None:
+        puente = self._puente
+        if puente is not None:
+            puente.soltar_corte(usuario, emisora, corte)
+
+    # --- el hilo ---
+
+    def iniciar(self) -> None:
+        if self._hilo is not None:
+            return
+        self._parar.clear()
+        self._hilo = threading.Thread(target=self._correr, daemon=True, name="dj-compartido")
+        self._hilo.start()
+
+    def cerrar(self) -> None:
+        self._parar.set()
+        self._despertar.set()
+        if self._hilo is not None:
+            self._hilo.join(timeout=15)
+            self._hilo = None
+
+    def _correr(self) -> None:
+        while not self._parar.is_set():
+            self._despertar.wait(self._intervalo)
+            self._despertar.clear()
+            if self._parar.is_set():
+                break
+            try:
+                self.paso()
+            except Exception:
+                _log.exception("error inesperado en el DJ compartido")
+
+    # --- lo que la radio le cuenta ---
+
+    def al_sintonizar(self, usuario: str, estacion: Estacion, dj_publicado: dict, propia: bool) -> None:
+        """Suena `estacion` (en hora del sitio) de la cadena de `usuario`; `dj_publicado` es su `dj` de la cadena y `propia`
+        que es una emisora de esta PC. Con la misma emisora de antes solo se refresca lo que cambió. No toca la red."""
+        clave = clave_de_voz(None if propia else usuario, estacion.nombre)
+        with self._lock:
+            self._djs.pop(clave, None)
+            self._djs[clave] = dj_publicado if isinstance(dj_publicado, dict) else {}
+            while len(self._djs) > 16:
+                del self._djs[next(iter(self._djs))]
+            cruda = self._crudas.get(clave)
+            previa = self._activa
+            if previa is not None and previa.clave == clave:
+                previa.usuario, previa.propia, previa.dj = usuario, propia, self._djs[clave]
+                previa.estacion = (replace(estacion, corrimiento=cruda.corrimiento, pedidos=cruda.pedidos)
+                                   if cruda is not None else replace(previa.estacion, pistas=estacion.pistas,
+                                                                      fuente=estacion.fuente))
+                self._revisar_voces()
+                return
+            self._soltar_lo_de_antes()
+            base = replace(estacion, corrimiento=cruda.corrimiento, pedidos=cruda.pedidos) if cruda is not None else estacion
+            self._activa = _Emisora(usuario, clave, propia, base, self._djs[clave], self._voces.setdefault(clave, {}))
+        self._despertar.set()
+
+    def al_cambiar_agenda(self, estacion: Estacion, usuario: str | None = None) -> None:
+        """El sitio mandó la agenda de `estacion` (en su reloj, tal como llegó: sin plegar ni retocar). `usuario`: el dueño si
+        es de otra cadena; None si es de esta PC."""
+        clave = clave_de_voz(usuario, estacion.nombre)
+        with self._lock:
+            self._crudas.pop(clave, None)
+            self._crudas[clave] = estacion
+            while len(self._crudas) > 16:
+                del self._crudas[next(iter(self._crudas))]
+            em = self._activa
+            if em is None or em.clave != clave:
+                return
+            em.estacion = estacion
+            self._revisar_voces()
+        self._despertar.set()
+
+    def al_rescan(self, estaciones) -> None:
+        """Las emisoras de esta PC se volvieron a leer: la que suena toma sus temas nuevos (la agenda sigue siendo la del
+        sitio)."""
+        with self._lock:
+            em = self._activa
+            if em is None or not em.propia:
+                return
+            nueva = next((e for e in estaciones if e.nombre == em.estacion.nombre), None)
+            if nueva is None:
+                return
+            em.estacion = replace(em.estacion, pistas=nueva.pistas, fuente=nueva.fuente, orden_fijo=nueva.orden_fijo)
+            if em.clave in self._crudas:
+                self._crudas[em.clave] = replace(self._crudas[em.clave], pistas=nueva.pistas, fuente=nueva.fuente,
+                                                  orden_fijo=nueva.orden_fijo)
+            self._revisar_voces()
+
+    def agenda_local_distinta(self, valor: bool) -> None:
+        """La agenda local de la emisora que suena no coincide con la del sitio (un pedido propio que el sitio rechazó, una
+        emisora sin peticiones con un pedido local, un salto solo de esta PC): ni se reservan cortes ni se tocan voces de esa
+        emisora hasta que vuelva a coincidir."""
+        with self._lock:
+            em = self._activa
+            if em is None or em.distinta == bool(valor):
+                return
+            em.distinta = bool(valor)
+            if valor:
+                self._soltar_trabajo()
+                self._sacar_del_locutor(em, [v for v in em.voces.values() if v.registrada])
+            else:
+                self._registrar_las_que_valen(em)
+        self._despertar.set()
+
+    def al_apagar(self) -> None:
+        """Ya no suena una emisora compartida (otra emisora, la radio apagada, o vuelve el DJ de siempre)."""
+        with self._lock:
+            self._soltar_lo_de_antes()
+            self._activa = None
+
+    def al_voz(self, mensaje: dict) -> None:
+        """Llegó `voz` del sitio (`usuario`, `emisora`, `corte`, `inicio_tema`, `inicio_voz`, `duracion`, `url`): si es de la
+        emisora que suena, su corte está en el plan de esta PC y todavía no pasó su momento, se baja (en el hilo del DJ, no acá)
+        y se toca. Todo lo demás se ignora."""
+        corte_id, usuario, emisora = mensaje.get("corte"), mensaje.get("usuario"), mensaje.get("emisora")
+        inicio_tema, inicio_voz, duracion, url = (mensaje.get(c) for c in ("inicio_tema", "inicio_voz", "duracion", "url"))
+        if (not isinstance(corte_id, str) or not _CORTE_ID.fullmatch(corte_id) or not isinstance(url, str) or not url
+                or not isinstance(usuario, str) or not isinstance(emisora, str)
+                or not all(_numero(x) for x in (inicio_tema, inicio_voz, duracion)) or not 0 < duracion <= MAX_DURACION):
+            _log.warning("el sitio mandó una voz que no se entiende; se ignora")
+            return
+        with self._lock:
+            em = self._activa
+            if (em is None or em.distinta or (em.usuario, em.estacion.nombre) != (usuario, emisora)
+                    or corte_id in em.voces or any(p.corte.id == corte_id for p in self._por_bajar)):
+                return
+            corte = self._corte_del_plan(em, corte_id, float(inicio_tema))
+            if corte is None:
+                _log.info("llegó la voz de un corte que no está en el plan de %r: se ignora", emisora[:40])
+                return
+            cfg = self._cfg(em)
+            propio_inicio = corte.inicio_tema + (float(inicio_voz) - float(inicio_tema))
+            if propio_inicio + cfg.minimo_restante_segundos <= self._ahora_sitio() or duracion > cfg.duracion_maxima_segundos:
+                _log.info("llegó la voz de un corte de %r que ya pasó o es muy larga: no se toca", emisora[:40])
+                return
+            self._por_bajar.append(_PorBajar(em, corte, propio_inicio, float(duracion), url, False))
+        self._despertar.set()
+
+    def al_voces(self, usuario: str, emisora: str, voces) -> None:
+        """Las voces vigentes que trae la respuesta `emisora` al sintonizar (cada una igual a un empuje `voz` sin los campos de
+        la emisora)."""
+        if not isinstance(voces, list):
+            return
+        for v in voces[:50]:
+            if isinstance(v, dict):
+                self.al_voz({**v, "usuario": usuario, "emisora": emisora})
+
+    def pedir_ahora(self, en_segundos: float) -> dict:
+        """`cassette dj ahora` en una emisora compartida propia: un corte extra en el primer tema con nombre que empiece dentro
+        de `en_segundos` o más (como mínimo lo que hace falta para fabricarlo), reservado con `extra`. ValueError con el
+        motivo si no se puede (en una ajena, el DJ habla solo en sus cortes)."""
+        with self._lock:
+            em = self._activa
+            if em is None:
+                raise ValueError("no hay ninguna emisora compartida sintonizada")
+            if not em.propia:
+                raise ValueError(AJENA)
+            if self._cliente is None:
+                raise ValueError("el DJ no tiene servicio: poné `url` en la sección [dj] del config.toml")
+            if em.distinta:
+                raise ValueError("la agenda de esta PC difiere de la compartida: el DJ no habla hasta que vuelva a coincidir")
+            if self._trabajo is not None or self._extra is not None:
+                raise ValueError("ya hay un pedido en curso: esperá a que termine")
+            ahora_s = self._ahora_sitio()
+            for pista, inicio in islice(transiciones(em.estacion, ahora_s + max(float(en_segundos), ANTICIPO_MINIMO)), 50):
+                if not _tiene_nombre(pista):
+                    continue
+                corte = self._corte_extra(em, pista, inicio)
+                if corte.id in em.voces:
+                    continue
+                self._extra = corte
+                self._despertar.set()
+                return {"id": corte.id, "estacion": em.estacion.nombre, "inicio": inicio - self._desfase(),
+                        "en_segundos": inicio - ahora_s, "tema": pista.titulo}
+        raise ValueError("no hay un tema con artista y título para dedicarle una intervención")
+
+    def config(self, clave: str) -> ConfigDJ:
+        """La config con la que se habla en esa emisora (la publicada pisando a la local): la usa el locutor."""
+        dj = self._djs.get(clave)
+        return config_de(dj, self._cfg_local(clave)) if dj is not None else self._cfg_local(clave)
+
+    def estado(self) -> dict:
+        with self._lock:
+            em, t = self._activa, self._trabajo
+            ahora_s = self._ahora_sitio()
+            return {"emisora": em.clave if em else None, "propia": em.propia if em else None,
+                    "distinta": em.distinta if em else None,
+                    "en_curso": ({"corte": t.corte.id, "en_segundos": t.corte.inicio_tema - ahora_s} if t else None),
+                    "voces": len([v for v in em.voces.values() if v.registrada]) if em else 0,
+                    "error": self._error}
+
+    # --- la vuelta ---
+
+    def paso(self) -> None:
+        with self._turno:
+            ahora = self._reloj()
+            self._vaciar_pendientes()
+            self._limpiar(ahora)
+            self._bajar_voces()
+            with self._lock:
+                em, trabajo = self._activa, self._trabajo
+            if em is None or em.distinta:
+                return
+            if trabajo is not None:
+                self._avanzar(trabajo)
+            else:
+                self._iniciar(em)
+
+    # --- internos: el estado (con el lock tomado) ---
+
+    def _desfase(self) -> float:
+        valor = getattr(self._puente, "desfase_reloj", None)
+        return float(valor) if _numero(valor) else 0.0
+
+    def _ahora_sitio(self) -> float:
+        return self._reloj() + self._desfase()
+
+    def _cfg(self, em: _Emisora) -> ConfigDJ:
+        return config_de(em.dj, self._cfg_local(em.clave))
+
+    def _clave_de(self, em: _Emisora):
+        from cassette_fm.publicacion import clave_publica      # acá: `publicacion` importa la radio, que importa este módulo
+        return clave_publica(em.estacion, self._secreto) if em.propia else None
+
+    def _corte_extra(self, em: _Emisora, pista, inicio: float) -> Corte:
+        clave = (self._clave_de(em) or (lambda p: p.clave))(pista)
+        return Corte(_id(em.estacion.nombre, "extra", round(inicio, 1), clave), inicio, pista,
+                     _origen(em.estacion, inicio), "inicio")
+
+    def _corte_del_plan(self, em: _Emisora, corte_id: str, inicio_tema: float) -> Corte | None:
+        """El corte `corte_id` si está en el plan de esta PC cerca de `inicio_tema`, o si es un corte extra (`cassette dj
+        ahora`: no está en el plan, pero su id se puede comprobar con la agenda)."""
+        for c in plan_de_cortes(em.estacion, self._cfg(em), inicio_tema - 1.0, inicio_tema + 1.0, self._clave_de(em)):
+            if c.id == corte_id:
+                return c
+        for pista, inicio in islice(transiciones(em.estacion, inicio_tema - 1.0), 3):
+            if abs(inicio - inicio_tema) <= 1.0 and _tiene_nombre(pista):
+                extra = self._corte_extra(em, pista, inicio_tema)
+                if extra.id == corte_id:
+                    return replace(extra, inicio_tema=inicio)
+        return None
+
+    def _soltar_trabajo(self) -> None:
+        """Con el lock tomado: deja el trabajo en curso (suelta su corte y cancela su pedido)."""
+        t, self._trabajo, self._extra = self._trabajo, None, None
+        if t is not None:
+            self._a_soltar.append((t.em.usuario, t.em.estacion.nombre, t.corte.id))
+            self._a_cancelar.append(t.id)
+
+    def _soltar_lo_de_antes(self) -> None:
+        self._soltar_trabajo()
+        self._por_bajar = []
+
+    def _revisar_voces(self) -> None:
+        """Con el lock tomado: la agenda cambió. Las voces cuyo corte ya no está en el plan se descartan (del locutor y de acá) y
+        el trabajo en curso se suelta si su corte ya no está."""
+        em = self._activa
+        if em is None:
+            return
+        no_valen = [v for v in em.voces.values() if self._corte_del_plan(em, v.corte.id, v.corte.inicio_tema) is None]
+        self._sacar_del_locutor(em, no_valen)
+        for v in no_valen:
+            del em.voces[v.corte.id]
+        t = self._trabajo
+        if t is not None and t.em is em and self._corte_del_plan(em, t.corte.id, t.corte.inicio_tema) is None:
+            self._soltar_trabajo()
+        self._por_bajar = [p for p in self._por_bajar
+                           if p.em is not em or self._corte_del_plan(em, p.corte.id, p.corte.inicio_tema) is not None]
+
+    def _sacar_del_locutor(self, em: _Emisora, voces: list[_Voz]) -> None:
+        ids = {f"voz-{v.corte.id}" for v in voces if v.registrada}
+        if ids:
+            self._locutor.quitar(em.clave, ids)
+        for v in voces:
+            v.registrada = False
+
+    def _registrar(self, em: _Emisora, v: _Voz) -> None:
+        """Con el lock tomado: le entrega la voz al locutor, en la hora de esta PC."""
+        d = self._desfase()
+        i = Intervencion(f"voz-{v.corte.id}", em.clave, v.inicio_voz - d, v.duracion, v.audio, "(voz compartida)",
+                         v.corte.destino.clave, v.corte.peticion, corte=v.corte.inicio_tema - d,
+                         pista_origen=v.corte.origen.clave, posicion=v.posicion)
+        try:
+            self._locutor.registrar(i)
+            v.registrada = True
+        except ValueError as e:
+            _log.warning("no se pudo reservar la voz de un corte de %r: %s", em.estacion.nombre[:40], e)
+
+    def _registrar_las_que_valen(self, em: _Emisora) -> None:
+        ahora_s = self._ahora_sitio()
+        for v in list(em.voces.values()):
+            if v.registrada or v.fin <= ahora_s:
+                continue
+            if self._corte_del_plan(em, v.corte.id, v.corte.inicio_tema) is None:
+                del em.voces[v.corte.id]
+                continue
+            self._registrar(em, v)
+
+    # --- internos: la red y los archivos (sin el lock) ---
+
+    def _vaciar_pendientes(self) -> None:
+        with self._lock:
+            soltar, self._a_soltar = self._a_soltar, []
+            cancelar, self._a_cancelar = self._a_cancelar, []
+        for usuario, emisora, corte in soltar:
+            self._soltar(usuario, emisora, corte)
+        for id_ in cancelar:
+            if self._cliente is None:
+                break
+            try:
+                self._cliente.cancelar(id_)
+            except (ErrorDJ, ValueError) as e:
+                _log.info("no se pudo cancelar el pedido %s en el servicio DJ: %s", id_, e)
+
+    def _limpiar(self, ahora: float) -> None:
+        """Olvida las voces que ya sonaron y borra los archivos viejos que ninguna voz vigente usa."""
+        ahora_s = ahora + self._desfase()
+        with self._lock:
+            for voces in self._voces.values():
+                for id_ in [i for i, v in voces.items() if v.fin + VIDA_VOZ < ahora_s]:
+                    del voces[id_]
+            en_uso = {v.audio for voces in self._voces.values() for v in voces.values()}
+            if len(self._cerrados) > 500:
+                self._cerrados.clear()
+            for tabla in (self._proximo, self._fallos):
+                if len(tabla) > 500:
+                    tabla.clear()
+        try:
+            archivos = list(self._carpeta.iterdir()) if self._carpeta.is_dir() else []
+        except OSError:
+            return
+        for a in archivos:
+            try:
+                if a not in en_uso and ahora - a.stat().st_mtime > EDAD_ARCHIVOS:
+                    a.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    def _bajar_voces(self) -> None:
+        with self._lock:
+            pendientes, self._por_bajar = self._por_bajar, []
+        for p in pendientes:
+            with self._lock:
+                em = self._activa
+                valida = em is p.em and not em.distinta and p.corte.id not in em.voces
+            if not valida:
+                continue
+            destino = self._carpeta / f"{p.corte.id}.opus"
+            try:
+                self._bajar(p.url, destino, MAX_BYTES)
+            except _ErrorVoz as e:
+                _log.warning("no se pudo bajar una voz de %r: %s", p.em.estacion.nombre[:40], e)
+                continue
+            with self._lock:
+                cfg = self._cfg(p.em)
+                if (self._activa is not p.em or p.em.distinta or p.corte.id in p.em.voces
+                        or p.inicio_voz + cfg.minimo_restante_segundos <= self._ahora_sitio()):
+                    destino.unlink(missing_ok=True)       # mientras se bajaba cambió todo o se hizo tarde
+                    continue
+                v = _Voz(p.corte, p.inicio_voz, p.duracion, destino, p.corte.posicion, p.extra)
+                p.em.voces[p.corte.id] = v
+                self._registrar(p.em, v)
+
+    def _voz_disponible(self, cfg: ConfigDJ, ahora: float) -> bool | None:
+        """¿El servicio DJ de esta PC tiene la voz de `cfg`? None si no se sabe (no contestó y no hay nada guardado): un
+        timeout no es «no tengo la voz»."""
+        if self._voces_dj is None or ahora >= self._voces_dj_vence:
+            try:
+                voces = self._cliente.salud().get("voces")
+            except ErrorDJ:
+                self._voces_dj_vence = ahora + VIGENCIA_VOCES_ERROR
+            else:
+                if isinstance(voces, list):
+                    self._voces_dj = {v for v in voces if isinstance(v, str)}
+                    self._voces_dj_vence = ahora + VIGENCIA_VOCES
+                else:
+                    self._voces_dj_vence = ahora + VIGENCIA_VOCES_ERROR
+        return None if self._voces_dj is None else cfg.voz in self._voces_dj
+
+    def _iniciar(self, em: _Emisora) -> None:
+        """Reserva el próximo corte sin voz que esta PC puede fabricar (hasta `RESERVAS_POR_PASO` pruebas por paso)."""
+        if self._cliente is None or not (em.propia or self._fabricar_para_otros):
+            return
+        ahora = self._reloj()
+        with self._lock:
+            ahora_s = self._ahora_sitio()
+            cfg = self._cfg(em)
+            extra, self._extra = self._extra, None
+            candidatos = [(extra, True)] if extra is not None else []
+            desde, hasta = ahora_s + ANTICIPO_MINIMO, ahora_s + cfg.margen_minutos * 60
+            candidatos += [(c, False) for c in plan_de_cortes(em.estacion, cfg, desde, hasta, self._clave_de(em))
+                           if c.id not in em.voces and c.id not in self._cerrados
+                           and self._proximo.get(c.id, 0.0) <= ahora]
+        if not candidatos:
+            return
+        disponible = self._voz_disponible(cfg, ahora)
+        if not disponible:
+            if disponible is not None:
+                _log.debug("el servicio DJ de esta PC no tiene la voz %r: no se fabrica", cfg.voz)
+            return
+        for corte, es_extra in candidatos[:RESERVAS_POR_PASO]:
+            try:
+                r = self._sitio().reservar_corte(em.usuario, em.estacion.nombre, corte.id, corte.inicio_tema, extra=es_extra)
+            except SinSitio:
+                self._proximo[corte.id] = ahora + 10.0
+                return
+            if r.get("ok") is True:
+                self._fabricar(em, corte, cfg, es_extra, r.get("recientes"))
+                return
+            self._rechazado(corte, r, ahora)
+            if r.get("estado") in _RECHAZOS_GLOBALES:
+                for otro, _ in candidatos:
+                    self._proximo[otro.id] = self._proximo[corte.id]
+                return
+
+    def _rechazado(self, corte: Corte, r: dict, ahora: float) -> None:
+        estado = r.get("estado")
+        if estado == "ocupado":
+            hasta = r.get("hasta")
+            self._proximo[corte.id] = (hasta - self._desfase() if _numero(hasta) else ahora + ESPERA_FALLO) + 1.0
+        elif estado in _ESPERA_ESTADO and _ESPERA_ESTADO[estado] is None:
+            self._cerrados.add(corte.id)
+        else:
+            self._proximo[corte.id] = ahora + _ESPERA_ESTADO.get(estado, 60.0)
+        _log.debug("el sitio no dio un corte de voz: %s", str(estado)[:20])
+
+    def _fallo(self, corte: Corte, ahora: float) -> None:
+        """Algo falló con un corte reservado (ya soltado): se vuelve a probar un par de veces, no más."""
+        self._fallos[corte.id] = self._fallos.get(corte.id, 0) + 1
+        if self._fallos[corte.id] >= MAX_FALLOS:
+            self._cerrados.add(corte.id)
+        else:
+            self._proximo[corte.id] = ahora + ESPERA_FALLO
+
+    def _fabricar(self, em: _Emisora, corte: Corte, cfg: ConfigDJ, extra: bool, recientes) -> None:
+        """Con el corte reservado: le pide el clip al servicio DJ (`armar_pedido` con la config publicada, lo dicho hace poco que
+        trajo el sitio, la ubicación del dueño y quién pidió)."""
+        recientes = [x for x in recientes if isinstance(x, str)] if isinstance(recientes, list) else []
+        id_ = uuid.uuid4().hex
+        hueco = Hueco(corte.destino, corte.inicio_tema, corte.inicio_tema + cfg.retraso_voz_segundos, corte.origen,
+                      corte.posicion, corte.origen)
+        pedido = armar_pedido(id_, em.estacion.nombre, hueco, cfg, recientes, peticion=corte.peticion,
+                              ubicacion=ubicacion_de(em.dj), de=(corte.de or "")[:MAX_DE] or None, zona=zona_de(em.dj))
+        try:
+            if self._cliente.enviar(pedido) != id_:
+                raise ErrorDJ("el servicio DJ contestó otro id")
+        except (ErrorDJ, ValueError) as e:
+            _log.warning("el servicio DJ no aceptó el pedido de una voz compartida: %s", e)
+            self._soltar(em.usuario, em.estacion.nombre, corte.id)
+            self._fallo(corte, self._reloj())
+            return
+        with self._lock:
+            if self._activa is not em or em.distinta:                  # mientras tanto cambió la emisora
+                self._a_soltar.append((em.usuario, em.estacion.nombre, corte.id))
+                self._a_cancelar.append(id_)
+            else:
+                self._trabajo = _Trabajo(em, corte, id_, cfg, self._reloj(), extra)
+        self._vaciar_pendientes()
+
+    def _vigente(self, t: _Trabajo) -> bool:
+        with self._lock:
+            return self._trabajo is t
+
+    def _abandonar(self, t: _Trabajo, motivo: str, cancelar: bool = True) -> None:
+        with self._lock:
+            if self._trabajo is t:
+                self._trabajo = None
+                self._a_soltar.append((t.em.usuario, t.em.estacion.nombre, t.corte.id))
+                if cancelar:
+                    self._a_cancelar.append(t.id)
+                self._fallo(t.corte, self._reloj())
+        _log.info("la voz de un corte de %r no se entrega: %s", t.em.estacion.nombre[:40], motivo)
+        self._vaciar_pendientes()
+
+    def _avanzar(self, t: _Trabajo) -> None:
+        ahora, ahora_s = self._reloj(), self._ahora_sitio()
+        cfg = t.cfg
+        if ahora_s > t.corte.inicio_tema + cfg.retraso_voz_segundos:
+            return self._abandonar(t, "llegó tarde: su corte ya pasó")
+        if ahora - t.enviado_en > cfg.espera_trabajo_maxima_segundos:
+            return self._abandonar(t, "el servicio DJ tarda demasiado")
+        try:
+            estado = self._cliente.estado(t.id)
+        except ErrorDJ as e:
+            with self._lock:
+                self._error = str(e)
+            return
+        with self._lock:
+            self._error = None
+        if estado is None:
+            return self._abandonar(t, "el servicio DJ ya no conoce el pedido", cancelar=False)
+        situacion = estado.get("estado")
+        if situacion in ("cancelado", "error"):
+            return self._abandonar(t, "el servicio DJ no lo pudo preparar", cancelar=False)
+        if situacion == "listo":
+            self._entregar(t, estado)
+
+    def _entregar(self, t: _Trabajo, estado: dict) -> None:
+        """El clip está listo: lo baja del servicio DJ, lo recodifica a Opus, pide el link de subida, lo sube, avisa `voz_lista` y,
+        con el sitio de acuerdo, toca su copia local. Cualquier falla suelta el corte (no se reintenta)."""
+        em, corte, cfg = t.em, t.corte, t.cfg
+        usuario, nombre = em.usuario, em.estacion.nombre
+        duracion = estado.get("duracion")
+        if not _numero(duracion) or not 0 < duracion <= cfg.duracion_maxima_segundos:
+            return self._abandonar(t, "el servicio DJ mandó una duración inválida")
+        wav, opus = self._carpeta / f"{corte.id}.wav", self._carpeta / f"{corte.id}.opus"
+        try:
+            self._cliente.descargar_audio(t.id, wav)
+            tamano = self._recodificar(wav, opus, canales=1, kbps=48, timeout=60)
+        except (ErrorDJ, ErrorPieza) as e:
+            wav.unlink(missing_ok=True)
+            return self._abandonar(t, f"no se pudo preparar el clip ({e})", cancelar=False)
+        if tamano > MAX_BYTES:
+            opus.unlink(missing_ok=True)
+            return self._abandonar(t, "el clip pesa más de lo permitido", cancelar=False)
+        ahora_s = self._ahora_sitio()
+        posicion = corte.posicion
+        inicio = inicio_de_la_voz(posicion, corte.inicio_tema, float(duracion), cfg,
+                                  semilla(nombre, "voz", corte.id), corte.origen.duracion)
+        if posicion != "inicio" and inicio < ahora_s + MARGEN_ENTREGA:
+            posicion, inicio = "inicio", corte.inicio_tema + cfg.retraso_voz_segundos      # ya no llega antes del corte
+        if inicio + duracion - cfg.minimo_restante_segundos <= ahora_s + MARGEN_ENTREGA:
+            opus.unlink(missing_ok=True)
+            return self._abandonar(t, "llegó tarde: la voz ya no se alcanza a tocar", cancelar=False)
+        if not self._vigente(t):
+            return
+        try:
+            subida = self._sitio().subir_voz(usuario, nombre, corte.id, tamano)
+        except SinSitio:
+            return self._abandonar(t, "sin conexión con el sitio", cancelar=False)
+        datos = subida.get("subida") if subida.get("ok") is True else None
+        if not isinstance(datos, dict) or not isinstance(datos.get("url"), str) or not isinstance(datos.get("encabezados"), dict):
+            return self._abandonar(t, f"el sitio no dio el link de subida ({str(subida.get('estado'))[:20]})", cancelar=False)
+        try:
+            self._subir(datos["url"], datos["encabezados"], opus.read_bytes())
+        except (_ErrorVoz, OSError) as e:
+            return self._abandonar(t, f"no se pudo subir el clip ({e})", cancelar=False)
+        usados = [u for u in estado.get("ingredientes") or [] if isinstance(u, str) and 1 <= len(u) <= MAX_USADO]
+        if self._avisar_lista(t, inicio, float(duracion), usados[:MAX_RECIENTES]):
+            with self._lock:
+                if self._trabajo is t:
+                    self._trabajo = None
+                    v = _Voz(corte, inicio, float(duracion), wav, posicion, t.extra)
+                    em.voces[corte.id] = v
+                    self._fallos.pop(corte.id, None)
+                    if self._activa is em and not em.distinta:
+                        self._registrar(em, v)
+
+    def _avisar_lista(self, t: _Trabajo, inicio: float, duracion: float, usados: list[str]) -> bool:
+        """`voz_lista` y su respuesta: `no_llego` (el sitio todavía no ve el clip) se repite en 2 s, hasta 3 veces. True si el
+        sitio la registró."""
+        em, corte = t.em, t.corte
+        estado = None
+        for intento in range(INTENTOS_VOZ_LISTA):
+            if intento:
+                self._dormir(ESPERA_NO_LLEGO)
+            try:
+                r = self._sitio().voz_lista(em.usuario, em.estacion.nombre, corte.id, inicio, duracion, usados)
+            except SinSitio:
+                estado = "sin_conexion"
+                continue
+            estado = r.get("estado")
+            if estado != "no_llego":
+                break
+        if estado == "ok":
+            return True
+        with self._lock:
+            if self._trabajo is t:
+                self._trabajo = None
+                self._fallo(corte, self._reloj())
+        if estado in ("no_llego", "sin_conexion", *_RECHAZOS_GLOBALES):
+            self._soltar(em.usuario, em.estacion.nombre, corte.id)
+        _log.info("el sitio no registró la voz de un corte de %r (%s)", em.estacion.nombre[:40], str(estado)[:20])
+        return False

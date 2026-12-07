@@ -705,3 +705,49 @@ def test_ajenas_dj_publicado_ignora_un_dj_roto():
     ajenas, _, _ = armar(sitio=Sitio(respuesta(catalogo={**CATALOGO, "dj": "roto"})))
     ajenas.sintonizar("juan", "Rock")
     assert ajenas.dj_publicado("juan", "Rock") is None
+
+
+# --- voces compartidas ---
+
+VOZ = {"tipo": "voz", "usuario": "juan", "emisora": "Rock", "corte": "ab" * 8, "inicio_tema": 10.0, "inicio_voz": 11.0,
+       "duracion": 5.0, "destino": URI_1, "url": "https://x/y"}
+UNA_VOZ = {"corte": "ab" * 8, "inicio_tema": 10.0, "inicio_voz": 11.0, "duracion": 5.0, "destino": URI_1, "url": "https://x/y"}
+
+
+def test_el_empuje_voz_va_al_dj_compartido():
+    ajenas, radio, _ = armar()
+    recibidas = []
+    ajenas.al_voz = recibidas.append
+    ajenas.al_mensaje(VOZ)
+    assert recibidas == [VOZ]
+
+
+def test_el_empuje_voz_sin_dj_compartido_se_ignora():
+    ajenas, radio, _ = armar()
+    ajenas.al_mensaje(VOZ)                                  # sin enchufar: no falla
+    assert radio.llamadas == []
+
+
+def test_sintonizar_una_ajena_pasa_sus_voces_vigentes_despues_de_sintonizar():
+    ajenas, radio, _ = armar(sitio=Sitio(respuesta(voces=[UNA_VOZ])))
+    pasadas = []
+    ajenas.al_voces = lambda usuario, nombre, voces: pasadas.append((usuario, nombre, voces, len(radio.llamadas)))
+    ajenas.sintonizar("juan", "Rock")
+    assert pasadas == [("juan", "Rock", [UNA_VOZ], 1)]      # después de sintonizar en la radio, que ya tiene la emisora
+
+
+def test_resincronizar_pasa_las_voces_de_la_respuesta():
+    ajenas, radio = sintonizada()
+    pasadas = []
+    ajenas.al_voces = lambda usuario, nombre, voces: pasadas.append((usuario, nombre, voces))
+    ajenas._pedir.respuestas.append(respuesta(voces=[UNA_VOZ]))
+    ajenas.resincronizar()
+    assert pasadas == [("juan", "Rock", [UNA_VOZ])]
+
+
+def test_una_respuesta_sin_voces_no_pasa_nada():
+    ajenas, radio, _ = armar(sitio=Sitio(respuesta()))
+    pasadas = []
+    ajenas.al_voces = lambda *a: pasadas.append(a)
+    ajenas.sintonizar("juan", "Rock")
+    assert pasadas == []

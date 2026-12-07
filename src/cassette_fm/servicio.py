@@ -11,7 +11,8 @@ from cassette_fm.avisos import Notificador
 from cassette_fm.bajada_piezas import BajadaPiezas
 from cassette_fm.capacidad_spotify import CapacidadSpotify
 from cassette_fm.cliente_dj import ClienteDJ
-from cassette_fm.dj_publicado import UbicacionDelDJ, zona_local
+from cassette_fm.dj_compartido import DJCompartido
+from cassette_fm.dj_publicado import UbicacionDelDJ, publicar_dj, zona_local
 from cassette_fm.config import Config, ConfigDJ, Rutas, cargar_estado, guardar_estado
 from cassette_fm.emisora_web import CreadorWeb
 from cassette_fm.emisoras import Catalogo
@@ -144,9 +145,10 @@ def iniciar_lan(config: Config, rutas: Rutas, radio, router, difusores: Difusore
 
 
 def iniciar_sitio(config: Config, rutas: Rutas, radio, router, difusores, dj_de: Callable[[str], ConfigDJ],
-                  crear_puente=None, webrtc=None) -> tuple[Callable[[], None], Callable[[], dict], Ajenas] | None:
+                  crear_puente=None, webrtc=None, compartido=None) -> tuple[Callable[[], None], Callable[[], dict], Ajenas] | None:
     """Conecta con el sitio central si esta PC tiene cuenta (`cassette registrar`). Devuelve (cerrar, info, ajenas), o
-    None si no corresponde (sin cuenta, con la cuenta rota o sin bus de audio). Una cuenta nueva o borrada rige al reiniciar."""
+    None si no corresponde (sin cuenta, con la cuenta rota o sin bus de audio). Una cuenta nueva o borrada rige al reiniciar.
+    `compartido`: el `DJCompartido` (voces compartidas en las emisoras publicadas) a conectar con este puente; None sin DJ."""
     try:
         leida = cuenta.leer(rutas)
     except cuenta.ErrorCuenta as e:
@@ -198,6 +200,16 @@ def iniciar_sitio(config: Config, rutas: Rutas, radio, router, difusores, dj_de:
     radio.usuario = puente.usuario
     radio.desfase_sitio = lambda: puente.desfase_reloj      # la agenda compartida está en el reloj del sitio
     radio.rotar_ajena = ajenas.rotar
+    # quién habla: el DJ compartido en lo publicado (con el puente conectado) y el planificador en el resto
+    radio.sitio_conectado = puente.conectado
+    radio.dj_publicado = lambda usuario, nombre: (
+        publicar_dj(dj_de(nombre), puente.ubicacion() if puente.ubicacion else None, puente.zona() if puente.zona else None)
+        if usuario is None else ajenas.dj_publicado(usuario, nombre))
+    puente.al_conexion = lambda conectado: radio.reelegir_dj()
+    if compartido is not None:
+        compartido.conectar_puente(puente, secreto)
+        ajenas.al_voz = compartido.al_voz
+        ajenas.al_voces = compartido.al_voces
     ventana = None
     if secreto is not None:
         # sube los próximos temas de las emisoras de carpetas mientras otra PC las escucha; si esta PC no publica (o el
@@ -288,15 +300,21 @@ def servir(config: Config, rutas: Rutas, avisar: Callable[[str, str], None] | No
                                 spotify, estatica if cliente is not None else None)
     locutor = None
     planificador = None
+    compartido = None
     extra_radio = {}
     if config.dj.activo:
         # el segundo mpv (la voz) no arranca hasta el primer clip y no lleva el filtro de volumen
         voz = ClienteMpv(rutas.runtime / "voz.sock", extra_args=argumentos_voz(config.dj, extra_args_mpv), env=env_audio)
         registro = RegistroIntervenciones(rutas.intervenciones, rutas.clips,
                                           gracia_segundos=config.dj.tolerancia_desfase_segundos)
-        locutor = Locutor(voz, reproductor, registro, catalogo.configuracion_dj)
+        # en las emisoras publicadas habla el DJ compartido, con la config que publicó el dueño (el locutor la pide a él)
+        locutor = Locutor(voz, reproductor, registro,
+                          lambda clave: compartido.config(clave) if compartido is not None else catalogo.configuracion_dj(clave))
+        compartido = DJCompartido(ClienteDJ(config.dj.url, config.dj.timeout_http_segundos) if config.dj.url else None,
+                                  locutor, None, catalogo.configuracion_dj, rutas,
+                                  fabricar_para_otros=config.dj.fabricar_para_otros)
         extra_radio = dict(dj=locutor, configuracion_dj=catalogo.configuracion_dj,
-                           dir_clips=rutas.clips)
+                           dir_clips=rutas.clips, dj_compartido=compartido)
         if config.dj.url:
             # sin `url` la radio no intenta conectarse a ningún servicio DJ (solo clips de prueba)
             planificador = Planificador(ClienteDJ(config.dj.url, config.dj.timeout_http_segundos), locutor,
@@ -340,10 +358,13 @@ def servir(config: Config, rutas: Rutas, avisar: Callable[[str, str], None] | No
     if difusores is not None:
         radio.oyentes_red = lambda: difusores.total_oyentes() + (webrtc.cantidad_oyentes() if webrtc is not None else 0)
     try:
-        sitio = iniciar_sitio(config, rutas, radio, router, difusores, catalogo.configuracion_dj, webrtc=webrtc)
+        sitio = iniciar_sitio(config, rutas, radio, router, difusores, catalogo.configuracion_dj, webrtc=webrtc,
+                              **({"compartido": compartido} if compartido is not None else {}))
     except Exception:
         _log.exception("el puente al sitio central no arrancó; la radio local sigue andando")
         sitio = None
+    if compartido is not None and sitio is not None:
+        compartido.iniciar()
     ajenas = sitio[2] if sitio is not None else None
     propio = (lambda: sitio[1]()["usuario"]) if sitio is not None else None
     iconos_ajenos = IconosAjenos(rutas.cache.parent / "iconos-ajenos", ajenas.bajar_icono) if ajenas is not None else None
@@ -388,6 +409,8 @@ def servir(config: Config, rutas: Rutas, avisar: Callable[[str, str], None] | No
         pasos += [servidor.shutdown, servidor.server_close] + ([mpris.cerrar] if mpris else [])
         if vigilante is not None:
             pasos.append(vigilante.cerrar)        # antes de apagar la radio: que no la duerma él mientras se cierra
+        if compartido is not None and sitio is not None:
+            pasos.append(compartido.cerrar)       # antes de apagar la radio y de cerrar el locutor y mpv
         if planificador is not None:
             pasos.append(planificador.cerrar)     # antes de apagar la radio y de cerrar el locutor y mpv
         pasos.append(radio.apagar)

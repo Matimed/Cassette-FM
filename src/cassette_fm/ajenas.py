@@ -139,6 +139,10 @@ class Ajenas:
         # los catálogos de las ajenas sintonizadas (por (usuario, emisora), los últimos pocos): la agenda que el sitio
         # empuja no lo trae. Por clave: el aviso de una emisora que ya no suena no pisa el de la que se sintoniza.
         self._catalogos: dict[tuple[str, str], dict] = {}
+        # las voces compartidas (las enchufa el servicio al `DJCompartido`): un empuje `voz` del sitio y las voces vigentes que
+        # trae la respuesta `emisora` al sintonizar o resincronizar
+        self.al_voz: Callable[[dict], None] | None = None
+        self.al_voces: Callable[[str, str, list], None] | None = None
 
     def bajar_icono(self, usuario: str, nombre: str, version: str) -> tuple[str, bytes] | None:
         """El logo de una emisora de otra cadena, del sitio (`(tipo, bytes)`), o None."""
@@ -185,6 +189,9 @@ class Ajenas:
             if isinstance(mensaje.get("escuchando"), list):
                 with self._lock:
                     self._presencia = mensaje["escuchando"]
+        elif tipo == "voz":                    # la voz de un corte de la emisora que suena (la valida el DJ compartido)
+            if self.al_voz is not None:
+                self.al_voz(mensaje)
         elif tipo == "agenda_propia":          # la agenda de una emisora de esta cuenta, como la dejó el sitio
             nombre, agenda = mensaje.get("emisora"), mensaje.get("agenda")
             if isinstance(nombre, str) and isinstance(agenda, dict):
@@ -259,6 +266,7 @@ class Ajenas:
             self._radio.sintonizar_ajena(usuario, estacion, ajuste_reloj=ajuste, oir_aca=oir_aca)
         except SpotifyNoConfigurado:
             raise SinSpotify() from None
+        self._pasar_voces(usuario, nombre, respuesta)
         self._seguir_bajada()
 
     def _puede_spotify(self) -> bool:
@@ -312,7 +320,14 @@ class Ajenas:
             return
         self._guardar_catalogo(usuario, nombre, respuesta["catalogo"])
         self._radio.actualizar_ajena(usuario, estacion, ajuste_reloj=ajuste)
+        self._pasar_voces(usuario, nombre, respuesta)
         self._seguir_bajada()
+
+    def _pasar_voces(self, usuario: str, nombre: str, respuesta: dict) -> None:
+        """Las voces vigentes de la emisora que trae su `emisora` (ya con la emisora sintonizada en la radio)."""
+        voces = respuesta.get("voces")
+        if self.al_voces is not None and isinstance(voces, list) and voces:
+            self.al_voces(usuario, nombre, voces)
 
     def rotar(self, paso: int, oir_aca: bool) -> None:
         """La emisora siguiente (paso +1) o anterior (-1) de la cadena de la ajena sintonizada, dando la vuelta."""

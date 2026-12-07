@@ -1126,8 +1126,11 @@ class PuenteFalso:
         self.iniciado = self.cerrado = False
         PuenteFalso.creados.append(self)
 
-    al_mensaje = ajenas = al_oyentes_mp3 = creador = origenes = None
+    al_mensaje = ajenas = al_oyentes_mp3 = creador = origenes = al_conexion = None
     desfase_reloj = 1.5
+    ubicacion = zona = None
+
+    def conectado(self): return True
     consultas = []
 
     def consultar(self, mensaje, respuesta, timeout=10.0):
@@ -1451,3 +1454,76 @@ def test_servir_sin_spotify_activo_no_comprueba_la_cuenta(tmp_path, dir_corto, m
     finally:
         parar.set()
         hilo.join(5)
+
+
+class CompartidoFalso:
+    def __init__(self):
+        self.puente = self.secreto = None
+        self.iniciado = self.cerrado = False
+
+    def conectar_puente(self, puente, secreto=None): self.puente, self.secreto = puente, secreto
+    def al_voz(self, usuario, emisora, voz): pass
+    def al_voces(self, usuario, emisora, voces): pass
+
+
+class RadioConDJ(RadioDeLan):
+    def __init__(self):
+        self.reelegidas = 0
+
+    def reelegir_dj(self): self.reelegidas += 1
+
+
+def test_iniciar_sitio_conecta_el_dj_compartido(tmp_path):
+    PuenteFalso.creados.clear()
+    rutas = _rutas_lan(tmp_path)
+    _con_cuenta(rutas)
+    radio, compartido = RadioConDJ(), CompartidoFalso()
+    cerrar, _, ajenas = servicio.iniciar_sitio(Config(bus_audio=True), rutas, radio, object(), object(), _dj_de,
+                                               crear_puente=PuenteFalso, compartido=compartido)
+    p = PuenteFalso.creados[0]
+    assert compartido.puente is p and compartido.secreto == p.secreto
+    assert ajenas.al_voz == compartido.al_voz and ajenas.al_voces == compartido.al_voces
+    assert radio.sitio_conectado == p.conectado
+    p.al_conexion(True)                       # el puente se conecta o se cae: la radio reelige quién habla
+    assert radio.reelegidas == 1
+    cerrar()
+
+
+def test_iniciar_sitio_publica_el_dj_propio_y_pide_el_de_las_ajenas(tmp_path):
+    PuenteFalso.creados.clear()
+    rutas = _rutas_lan(tmp_path)
+    _con_cuenta(rutas)
+    radio = RadioConDJ()
+    cerrar, _, ajenas = servicio.iniciar_sitio(Config(bus_audio=True), rutas, radio, object(), object(), _dj_de,
+                                               crear_puente=PuenteFalso, compartido=CompartidoFalso())
+    propio = radio.dj_publicado(None, "Rock")
+    assert propio["voz"] == _dj_de("Rock").voz and "frecuencia" in propio
+    assert radio.dj_publicado("juan", "Jazz") is None          # no se sabe: nunca llegó nada de esa cadena
+    cerrar()
+
+
+def test_iniciar_sitio_sin_compartido_no_toca_la_radio(tmp_path):
+    PuenteFalso.creados.clear()
+    rutas = _rutas_lan(tmp_path)
+    _con_cuenta(rutas)
+    radio = RadioConDJ()
+    cerrar, _, _ = servicio.iniciar_sitio(Config(bus_audio=True), rutas, radio, object(), object(), _dj_de,
+                                          crear_puente=PuenteFalso)
+    PuenteFalso.creados[0].al_conexion(False)
+    assert radio.reelegidas == 1              # reelige igual: sin compartido vuelve el planificador
+    cerrar()
+
+
+def test_sin_cuenta_el_dj_compartido_no_arranca_hilo(tmp_path, dir_corto):
+    from cassette_fm.config import ConfigDJ
+    puerto = puerto_libre()
+    _, parar, hilo = _arrancar(tmp_path, dir_corto,
+                               Config(raiz_musica=tmp_path / "x", puerto=puerto, avisos=False,
+                                      dj=ConfigDJ(activo=True)))
+    try:
+        esperar_servicio(puerto)
+        assert "dj-compartido" not in _nombres_de_hilos()
+    finally:
+        parar.set()
+        hilo.join(5)
+    assert not hilo.is_alive()

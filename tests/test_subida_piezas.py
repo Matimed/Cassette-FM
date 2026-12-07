@@ -17,6 +17,19 @@ def test_comando_opus_exacto_con_la_ruta_como_un_solo_argumento():
         "bitrate=96000", "!", "oggmux", "!", "filesink", f"location={destino}"]
 
 
+def test_comando_opus_mono_a_48_kbps_para_una_voz():
+    comando = comando_opus(Path("/a.wav"), Path("/b.opus"), canales=1, kbps=48)
+    assert "audio/x-raw,channels=1,rate=48000" in comando and "bitrate=48000" in comando
+
+
+def test_recodificar_pasa_canales_y_kbps_al_comando(tmp_path):
+    origen, destino = tmp_path / "v.wav", tmp_path / "v.opus"
+    origen.write_bytes(b"x")
+    gst = _Gst()
+    recodificar(origen, destino, correr=gst, canales=1, kbps=48)
+    assert "bitrate=48000" in gst.llamadas[0][0] and "audio/x-raw,channels=1,rate=48000" in gst.llamadas[0][0]
+
+
 class _Gst:
     """Un `correr` falso que escribe `contenido` donde pide el filesink; guarda lo que se le pidió."""
 

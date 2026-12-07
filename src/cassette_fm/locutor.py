@@ -101,6 +101,23 @@ class Locutor:
             if self._hablando and self._estacion_voz == estacion and not (self._en_voz and self._en_voz.peticion):
                 self._cortar()
 
+    def quitar(self, estacion: str, ids: set[str]) -> None:
+        """Quita las intervenciones `ids` de `estacion` (también un anuncio de petición, que `descartar_estacion` respeta): ya
+        no valen (su corte dejó de estar en el plan de la emisora compartida) o no deben sonar por ahora. Corta la voz si
+        es una de ellas."""
+        with self._lock:
+            for i in [i for i in self._registro.todas() if i.estacion == estacion and i.id in ids]:
+                self._registro.quitar(i)
+                quedan = []
+                for t, x in self._anclajes:
+                    if x is i:
+                        t.cancel()
+                    else:
+                        quedan.append((t, x))
+                self._anclajes = quedan
+                if self._hablando and self._en_voz is i:
+                    self._cortar()
+
     def pista_iniciada(self, pista: Pista, estacion: str, desfase: float = 0.0) -> None:
         """Empezó `pista` (de verdad, no por el reloj). `desfase`: cuánto va la música respecto del reloj de la agenda
         en este arranque (> 0: atrasada; 0 si no se conoce, p. ej. el primer tema tras sintonizar)."""
