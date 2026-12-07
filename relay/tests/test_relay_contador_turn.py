@@ -169,3 +169,22 @@ def test_al_apagar_guardar_deja_todo_en_la_base():
         await c.guardar()
         assert await almacen.trafico("turn:2026-11") == 11
     asyncio.run(principal())
+
+
+def test_lo_sumado_durante_un_guardado_se_guarda_solo_sin_otra_suma():
+    async def principal():
+        c, almacen, _ = _armar()
+        suelta = asyncio.Event()
+        original = almacen.sumar_trafico
+
+        async def lenta(mes, bytes_):
+            await suelta.wait()
+            return await original(mes, bytes_)
+        almacen.sumar_trafico = lenta
+        c.sumar(10)
+        await asyncio.sleep(0)          # el guardado arranca y queda esperando a la base
+        c.sumar(5)                      # entra mientras el guardado está en curso
+        suelta.set()
+        await asyncio.wait_for(c._tarea, 2)
+        assert await almacen.trafico("turn:2026-11") == 15
+    asyncio.run(principal())

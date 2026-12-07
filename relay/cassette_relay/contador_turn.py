@@ -88,19 +88,20 @@ class ContadorTurn:
                 _log.exception("falló el guardado del consumo de TURN")
 
     async def _guardar(self) -> None:
-        for mes in sorted(self._pendiente):
-            mandar = self._pendiente[mes]
-            if mandar <= 0:
-                continue
-            try:
-                total = await self._almacen.sumar_trafico(mes, mandar)
-            except Exception as e:
-                self._avisar_falla("no se pudo guardar el consumo de TURN", e)
-                return
-            self._falla_resuelta()
-            # lo que se sumó mientras esperaba sigue pendiente
-            self._pendiente[mes] -= mandar
-            self._base[mes] = max(self._base.get(mes, 0), total)
+        # lo que se suma mientras se espera a la base entra en otra vuelta: si no, quedaría sin guardar hasta la próxima suma
+        while any(n > 0 for n in self._pendiente.values()):
+            for mes in sorted(self._pendiente):
+                mandar = self._pendiente[mes]
+                if mandar <= 0:
+                    continue
+                try:
+                    total = await self._almacen.sumar_trafico(mes, mandar)
+                except Exception as e:
+                    self._avisar_falla("no se pudo guardar el consumo de TURN", e)
+                    return
+                self._falla_resuelta()
+                self._pendiente[mes] -= mandar
+                self._base[mes] = max(self._base.get(mes, 0), total)
         actual = self._mes()
         for mes in {*self._base, *self._pendiente} - {actual}:
             if self._pendiente.get(mes, 0) <= 0:     # un mes que ya pasó y está todo guardado no se vuelve a necesitar

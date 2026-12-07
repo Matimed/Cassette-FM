@@ -518,8 +518,10 @@ class PuenteSitio:
         self._turn_sin_enviar = 0
         if cantidad <= 0:
             return
+        mandar = min(cantidad, _MAX_TURN_BYTES)
+        self._turn_sin_enviar = cantidad - mandar      # lo que no entra en un mensaje sale en los siguientes: nunca se descarta
         try:
-            self._mandar(ws, {"tipo": "turn_bytes", "bytes": min(cantidad, _MAX_TURN_BYTES)})
+            self._mandar(ws, {"tipo": "turn_bytes", "bytes": mandar})
         except (ConnectionClosed, OSError):
             self._turn_sin_enviar = cantidad
             raise

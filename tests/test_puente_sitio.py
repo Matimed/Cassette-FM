@@ -2500,6 +2500,16 @@ def test_turn_bytes_se_acota_a_cien_millones(relay, armar):
     assert relay.recibir_tipo(c, "turn_bytes", timeout=3) == {"tipo": "turn_bytes", "bytes": 100_000_000}
 
 
+def test_turn_bytes_de_mas_de_cien_millones_no_pierde_el_resto(relay, armar):
+    receptor = ReceptorWebRTCFalso()
+    receptor.turn = [250_000_000]
+    puente = armar(intervalo_turn=0.2)
+    puente.webrtc = receptor
+    c = relay.control()
+    enviados = [relay.recibir_tipo(c, "turn_bytes", timeout=3)["bytes"] for _ in range(3)]
+    assert enviados == [100_000_000, 100_000_000, 50_000_000]       # el resto sale en los informes que siguen
+
+
 def test_sin_receptor_webrtc_no_manda_turn_bytes(relay, armar):
     armar(intervalo_turn=0.1)                              # el servicio no conectó ningún receptor
     c = relay.control()
