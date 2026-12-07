@@ -1,0 +1,22 @@
+name = "cassette-fm-vigilante-turn"
+main = "src/vigilante.js"
+compatibility_date = "2025-09-01"
+workers_dev = false
+
+# Cada 5 minutos.
+[triggers]
+crons = ["*/5 * * * *"]
+
+[observability]
+enabled = true
+
+[vars]
+# Tope mensual de TURN, en GB. Cloudflare regala 1000 GB por mes.
+# Para la prueba de punta a punta bajalo (por ejemplo "1") y volvé a desplegar.
+TOPE_GB = "300"
+
+# Secretos (los carga desplegar.sh con `wrangler secret put`, no van al repo):
+#   CUENTA_ID       id de la cuenta de Cloudflare
+#   CLAVE_TURN_ID   id de la clave TURN que usa el sitio (la que se borra al pasar el tope)
+#   CF_API_TOKEN    token del vigilante (Account Analytics: Read + Realtime: Edit)
+#   NTFY_TEMA       tema secreto de ntfy.sh donde llegan los avisos
