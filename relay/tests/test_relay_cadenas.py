@@ -665,7 +665,7 @@ def test_falla_del_almacen_corta_el_control_y_la_bienvenida_pone_al_dia(caplog, 
             await ws.send_json(agenda("Rock", "a1"))
         assert await se_cierra(ws)
         ws = await m.conectar("/casa/control", token)
-        await ws.send_json({"tipo": "hola", "protocolo": 4, "calidades": [96]})
+        await ws.send_json({"tipo": "hola", "protocolo": 5, "calidades": [96]})
         bienvenida = await recibir(ws, "bienvenida")
         assert (bienvenida["cadena"], bienvenida["agendas"]) == (None if que == "cadena" else "v1", {})
         await ws.close()
@@ -712,7 +712,7 @@ def test_la_bienvenida_trae_las_agendas_propias_completas():
         await ws.close()
 
         ws = await m.conectar("/casa/control", token)
-        await ws.send_json({"tipo": "hola", "protocolo": 4, "calidades": [96]})
+        await ws.send_json({"tipo": "hola", "protocolo": 5, "calidades": [96]})
         bienvenida = await recibir(ws, "bienvenida")
         propias = bienvenida["agendas_propias"]
         assert set(propias) == {"Rock", "Carpeta"}
@@ -721,7 +721,7 @@ def test_la_bienvenida_trae_las_agendas_propias_completas():
         assert propias["Carpeta"]["version"] == m.cadenas.agenda_de(cuenta.id, "Carpeta")["version"]
         assert propias["Carpeta"]["pedidos"] == []
         ws2 = await m.conectar("/casa/control", token_otra)
-        await ws2.send_json({"tipo": "hola", "protocolo": 4, "calidades": [96]})
+        await ws2.send_json({"tipo": "hola", "protocolo": 5, "calidades": [96]})
         assert (await recibir(ws2, "bienvenida"))["agendas_propias"] == {}      # no publica: no las necesita
     correr(escenario, con_cadenas)
 
@@ -738,7 +738,7 @@ def test_reconexion_no_resube_lo_que_no_cambio():
         await ws.close()
 
         ws = await m.conectar("/casa/control", token)         # la PC vuelve (o el sitio se reinició)
-        await ws.send_json({"tipo": "hola", "protocolo": 4, "calidades": [96]})
+        await ws.send_json({"tipo": "hola", "protocolo": 5, "calidades": [96]})
         bienvenida = await recibir(ws, "bienvenida")
         assert bienvenida["cadena"] == "v1"
         assert bienvenida["agendas"] == guardadas

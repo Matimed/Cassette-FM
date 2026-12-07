@@ -68,11 +68,12 @@ class CadenasFalsas:
 class Mundo:
     """Cuentas con almacén en memoria, `Receptores` y un servidor aiohttp de verdad, todo en un mismo loop."""
 
-    def __init__(self, fabrica_cadenas=None, ajustes=AJUSTES, reloj=time.monotonic, contar=None):
+    def __init__(self, fabrica_cadenas=None, ajustes=AJUSTES, reloj=time.monotonic, contar=None, contar_turn=None):
         self.almacen = AlmacenMemoria()
         self.cuentas = Cuentas(self.almacen, ajustes)
         self.cadenas = fabrica_cadenas(self.almacen, self.cuentas) if fabrica_cadenas else CadenasFalsas()
-        self.receptores = Receptores(ajustes, self.cuentas, self.cadenas, reloj, *([contar] if contar else []))
+        self.receptores = Receptores(ajustes, self.cuentas, self.cadenas, reloj, *([contar] if contar else []),
+                                     **({"contar_turn": contar_turn} if contar_turn else {}))
         app = web.Application()
         app.router.add_get("/casa/control", self.receptores.control)
         app.router.add_get("/casa/audio", self.receptores.audio)
@@ -107,7 +108,7 @@ class Mundo:
     async def pc_en_linea(self, token, **estado):
         """Control abierto con hola y bienvenida/demanda ya recibidas; manda un primer estado si se lo piden."""
         ws = await self.conectar("/casa/control", token)
-        await ws.send_json({"tipo": "hola", "protocolo": 4, "calidades": [64, 96, 160]})
+        await ws.send_json({"tipo": "hola", "protocolo": 5, "calidades": [64, 96, 160]})
         assert (await recibir(ws, "bienvenida"))["tipo"] == "bienvenida"
         await recibir(ws, "demanda")
         if estado:
@@ -159,9 +160,9 @@ async def se_cierra(ws, timeout=2.0):
         return False
 
 
-def correr(escenario, fabrica_cadenas=None, ajustes=AJUSTES, reloj=time.monotonic, contar=None):
+def correr(escenario, fabrica_cadenas=None, ajustes=AJUSTES, reloj=time.monotonic, contar=None, contar_turn=None):
     async def principal():
-        m = Mundo(fabrica_cadenas, ajustes, reloj, contar)
+        m = Mundo(fabrica_cadenas, ajustes, reloj, contar, contar_turn)
         await m.abrir()
         try:
             return await escenario(m)
@@ -187,7 +188,7 @@ def test_hola_recibe_bienvenida_y_demanda():
         m.cadenas.cadena[cuenta.id] = "v7"
         antes = time.time()
         ws = await m.conectar("/casa/control", token)
-        await ws.send_json({"tipo": "hola", "protocolo": 4, "calidades": [64, 96]})
+        await ws.send_json({"tipo": "hola", "protocolo": 5, "calidades": [64, 96]})
         recibido = await ws.receive_json(timeout=2)
         assert recibido["tipo"] == "bienvenida"
         assert recibido["usuario"] == "ana" and recibido["publica"] is True
@@ -197,12 +198,30 @@ def test_hola_recibe_bienvenida_y_demanda():
     correr(escenario)
 
 
+def test_turn_bytes_valido_se_suma_y_lo_que_no_cumple_se_ignora(caplog):
+    sumado = []
+
+    async def escenario(m):
+        cuenta, _, token = await m.cuenta("ana")
+        ws = await m.pc_en_linea(token)
+        for valido in (1234, 0, 100_000_000):
+            await ws.send_json({"tipo": "turn_bytes", "bytes": valido})
+        for malo in (-1, 100_000_001, True, False, "500", 1.5, None, [5]):
+            await ws.send_json({"tipo": "turn_bytes", "bytes": malo})
+        await ws.send_json({"tipo": "turn_bytes"})
+        await ws.send_json(estado_pc(seq=9, pista="fin"))           # el último mensaje: cuando se procesa, ya se vio todo
+        assert await esperar(lambda: (m.receptores.de_cuenta(cuenta.id)[0].estado or {}).get("pista") == "fin")
+    correr(escenario, contar_turn=sumado.append)
+    assert sumado == [1234, 0, 100_000_000]
+    assert "turn_bytes" in caplog.text            # los inválidos dejan un aviso (uno por minuto)
+
+
 def test_bienvenida_sin_cadena_y_pc_no_publica():
     async def escenario(m):
         cuenta, _, _ = await m.cuenta()
         _, token = await m.otra_pc(cuenta)
         ws = await m.conectar("/casa/control", token)
-        await ws.send_json({"tipo": "hola", "protocolo": 4, "calidades": [96]})
+        await ws.send_json({"tipo": "hola", "protocolo": 5, "calidades": [96]})
         recibido = await recibir(ws, "bienvenida")
         assert recibido["cadena"] is None and recibido["publica"] is False
     correr(escenario)
@@ -436,7 +455,7 @@ def test_hola_trae_la_demanda_vigente():
         assert await esperar(lambda: not receptor.en_linea)
         receptor.oyentes.agregar(160, cuenta.id)
         ws2 = await m.conectar("/casa/control", token)
-        await ws2.send_json({"tipo": "hola", "protocolo": 4, "calidades": [160]})
+        await ws2.send_json({"tipo": "hola", "protocolo": 5, "calidades": [160]})
         assert await recibir(ws2, "demanda") == {"tipo": "demanda", "calidades": [160]}
     correr(escenario)
 
@@ -527,7 +546,7 @@ def test_borrar_la_que_publica_pasa_la_publicacion_a_la_ultima_conectada_y_la_re
         assert [p.id for p in m.cuentas.pcs_de(cuenta.id) if p.publica] == [pc2.id]
         assert await se_cierra(ws2)                                   # la PC reconecta y se entera por la bienvenida
         ws2 = await m.conectar("/casa/control", token2)
-        await ws2.send_json({"tipo": "hola", "protocolo": 4, "calidades": [96]})
+        await ws2.send_json({"tipo": "hola", "protocolo": 5, "calidades": [96]})
         assert (await recibir(ws2, "bienvenida"))["publica"] is True
         receptor = next(r for r in m.receptores.de_cuenta(cuenta.id) if r.pc.id == pc2.id)
         assert receptor.pc.publica is True
@@ -1036,7 +1055,7 @@ def test_directorio_y_presencia_tras_la_bienvenida():
         _, _, token = await m.cuenta("beto")
         await publicar(m, ana, "Rock")
         ws = await m.conectar("/casa/control", token)
-        await ws.send_json({"tipo": "hola", "protocolo": 4, "calidades": [96]})
+        await ws.send_json({"tipo": "hola", "protocolo": 5, "calidades": [96]})
         assert (await ws.receive_json(timeout=2))["tipo"] == "bienvenida"
         assert (await ws.receive_json(timeout=2))["tipo"] == "demanda"
         dir_ = await recibir(ws, "directorio")
@@ -1155,7 +1174,7 @@ def test_el_control_cuenta_lo_que_manda():
     async def escenario(m):
         _, _, token = await m.cuenta("ana")
         ws = await m.conectar("/casa/control", token)
-        await ws.send_json({"tipo": "hola", "protocolo": 4, "calidades": [64, 96, 160]})
+        await ws.send_json({"tipo": "hola", "protocolo": 5, "calidades": [64, 96, 160]})
         crudos = [(await ws.receive(timeout=2)).data for _ in range(4)]      # bienvenida, demanda, directorio, presencia
         esperado = [len(json.dumps(json.loads(c), ensure_ascii=False).encode()) + 6 for c in crudos]
         assert await esperar(lambda: len(contado) >= 4)

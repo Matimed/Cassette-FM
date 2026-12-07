@@ -12,6 +12,7 @@ from .almacen import Almacen
 from .api import Api
 from .cadenas import Cadenas
 from .config import Ajustes
+from .contador_turn import CONTADOR_TURN, ContadorTurn
 from .cuentas import Cuentas, usuario_valido
 from .piezas import Piezas
 from .receptores import MAX_LOGO, Receptores
@@ -55,15 +56,18 @@ def crear_app(ajustes: Ajustes, almacen: Almacen, web_dir: Path | None = None, s
         app[PIEZAS] = piezas
         voces = Voces(s3, piezas)
         app[VOCES] = voces
+    contador_turn = ContadorTurn(almacen, ajustes.cf_turn_tope_gb * 1_000_000_000)    # lo que informan las PCs
     receptores = Receptores(ajustes, cuentas, cadenas, contar=trafico.sumar,    # lo que se manda a las PCs también cuenta
-                            piezas=piezas, voces=voces)
+                            contar_turn=contador_turn.sumar, piezas=piezas, voces=voces)
     app[AJUSTES] = ajustes
     app[ALMACEN] = almacen
     app[CUENTAS] = cuentas
     app[CADENAS] = cadenas
     app[RECEPTORES] = receptores
     app[TRAFICO] = trafico
-    app[TURN] = Turn(ajustes.cf_turn_key_id, ajustes.cf_turn_key_secret)     # los `iceServers` del audio directo
+    app[CONTADOR_TURN] = contador_turn
+    app[TURN] = Turn(ajustes.cf_turn_key_id, ajustes.cf_turn_key_secret,     # los `iceServers` del audio directo
+                     contador=contador_turn)
 
     tareas: list[asyncio.Task] = []     # referencias fuertes: el loop solo guarda referencias débiles
 
@@ -85,6 +89,7 @@ def crear_app(ajustes: Ajustes, almacen: Almacen, web_dir: Path | None = None, s
         await cuentas.cargar()
         await cadenas.cargar()
         await trafico.cargar()          # si la base no contesta, arranca contando desde 0 (no lanza)
+        await contador_turn.cargar()    # ídem para los GB de TURN del mes
         if piezas is not None:
             if s3_propio is not None:
                 s3_propio.sesion = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30))
@@ -112,6 +117,7 @@ def crear_app(ajustes: Ajustes, almacen: Almacen, web_dir: Path | None = None, s
         await app[TURN].cerrar()
         try:
             await trafico.guardar()
+            await contador_turn.guardar()
             if piezas is not None:
                 await piezas.guardar(almacen)
         finally:

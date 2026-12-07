@@ -29,7 +29,7 @@ class CloudflareFalso:
         return web.json_response(self.cuerpo, status=self.status)
 
 
-def _con_servidor(falso, escenario):
+def _con_servidor(falso, escenario, contador=None):
     async def principal():
         app = web.Application()
         app.router.add_post("/v1/turn/keys/{clave}/credentials/generate-ice-servers", falso.generar)
@@ -37,7 +37,7 @@ def _con_servidor(falso, escenario):
         await runner.setup()
         await web.TCPSite(runner, "127.0.0.1", 0).start()
         base = f"http://127.0.0.1:{runner.addresses[0][1]}"
-        turn = Turn(CLAVE_ID, TOKEN, base=base, reloj=lambda: reloj[0])
+        turn = Turn(CLAVE_ID, TOKEN, base=base, reloj=lambda: reloj[0], contador=contador)
         try:
             return await escenario(turn)
         finally:
@@ -225,3 +225,43 @@ def test_lo_que_sale_es_lo_validado_y_no_lo_recibido():
     async def escenario(turn):
         return await turn.ice_servers(1)
     assert _con_servidor(falso, escenario) == [{"urls": ["turn:a:1"], "username": "u", "credential": "c"}]
+
+
+class ContadorFalso:
+    def __init__(self, agotado):
+        self._agotado = agotado
+
+    def agotado(self):
+        return self._agotado
+
+
+def test_turn_agotado_da_solo_stun_sin_llamar_y_loguea_una_sola_vez(caplog):
+    caplog.set_level(logging.DEBUG)
+    falso = CloudflareFalso()
+    contador = ContadorFalso(True)
+
+    async def escenario(turn):
+        for cuenta in (1, 2, 1, 3, 1):
+            assert await turn.ice_servers(cuenta) == [{"urls": [STUN]}]
+        assert falso.pedidos == []
+        contador._agotado = False                                  # mes nuevo: vuelve el TURN
+        assert await turn.ice_servers(1) == CLOUDFLARE["iceServers"]
+        contador._agotado = True                                   # y si se agota otra vez, se avisa otra vez
+        assert await turn.ice_servers(4) == [{"urls": [STUN]}]
+    _con_servidor(falso, escenario, contador)
+    avisos = [r for r in caplog.records if r.levelno == logging.WARNING and "tope" in r.getMessage()]
+    assert len(avisos) == 2
+    texto = caplog.text
+    assert TOKEN not in texto and CLAVE_ID not in texto
+
+
+def test_turn_agotado_tambien_corta_lo_que_ya_estaba_en_cache():
+    falso = CloudflareFalso()
+    contador = ContadorFalso(False)
+
+    async def escenario(turn):
+        assert await turn.ice_servers(1) == CLOUDFLARE["iceServers"]
+        contador._agotado = True
+        assert await turn.ice_servers(1) == [{"urls": [STUN]}]
+        assert len(falso.pedidos) == 1
+    _con_servidor(falso, escenario, contador)

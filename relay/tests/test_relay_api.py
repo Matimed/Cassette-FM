@@ -931,7 +931,7 @@ def test_lo_que_se_manda_a_la_pc_suma_al_trafico(relay):
     usado = lambda: relay.en_loop(lambda: relay.app[TRAFICO].estado()["usado"])      # noqa: E731
     ws = casa(relay, token=token)                       # el saludo del WebSocket ya está contado
     antes = usado()
-    ws.send(json.dumps({"tipo": "hola", "protocolo": 4, "calidades": [32, 64, 96, 160]}))
+    ws.send(json.dumps({"tipo": "hola", "protocolo": 5, "calidades": [32, 64, 96, 160]}))
     mandado = 0
     for tipo in ("bienvenida", "demanda", "directorio", "presencia"):
         mandado += len(json.dumps(recibir_tipo(ws, tipo), ensure_ascii=False).encode()) + 6

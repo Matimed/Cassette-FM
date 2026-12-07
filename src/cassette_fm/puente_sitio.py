@@ -3,7 +3,7 @@ y la agenda de cada emisora (si es la PC que publica), reporta su estado de rece
 del bus.
 
 Un WebSocket de control permanente (`/casa/control`) y, mientras el sitio pida una calidad, uno de audio por calidad
-(`/casa/audio?calidad=<kbps>`). Todo con `Authorization: Bearer <token de la PC>`; se reconecta solo. Es el protocolo 4
+(`/casa/audio?calidad=<kbps>`). Todo con `Authorization: Bearer <token de la PC>`; se reconecta solo. Es el protocolo 5
 (el lado del sitio está en relay/cassette_relay/receptores.py): `hola` → `bienvenida` (con las versiones que el sitio
 ya tiene y si tiene almacenamiento de piezas) → `cadena` y `agenda` de lo que cambió → `estado`. Las piezas de las
 emisoras MP3 viajan por consultas (`consultar`: se manda un mensaje con `id` y se espera la respuesta con ese `id`) y por
@@ -27,7 +27,7 @@ publica manda `origenes {carpetas: [{id, nombre}], voces: [{alias, idioma}]}` al
 misma PC la orden `crear_emisora {id, nombre, spotify: <id de playlist>, peticiones?}` o `{id, nombre, carpeta: <id>, voz?, idioma?, peticiones?}`; la PC
 la valida con textos fijos de error, contesta enseguida `resultado {ok}` («aceptada») y lo lento corre aparte: el resultado
 llega por el `aviso` del estado y una notificación de escritorio. Son mensajes nuevos que un sitio o una PC viejos ignoran:
-sigue siendo el protocolo 4.
+sigue siendo el protocolo 4 (el 5 suma `turn_bytes`: ver más abajo).
 
 Escuchar el receptor por WebRTC: el sitio manda la orden `webrtc {id, sdp, ice_servers}` (la oferta de la web, ya sin trickle, y los
 servidores STUN/TURN que ella usó) y la PC contesta `resultado {ok: true, sdp}` con la respuesta ya con sus candidatos, o
@@ -70,7 +70,7 @@ _log = logging.getLogger("cassette_fm")
 _log_ws = logging.getLogger("cassette_fm.puente_sitio.websocket")
 _log_ws.setLevel(logging.INFO)
 
-PROTOCOLO = 4
+PROTOCOLO = 5
 CALIDADES = (32, 64, 96, 160)
 # lo que se espera la respuesta a un `pedir_emisora` de una orden `sintonizar` del sitio: menos que los 10 s que el sitio
 # espera el resultado de la orden, así el error llega como error y no como "no respondió"

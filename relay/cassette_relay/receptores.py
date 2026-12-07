@@ -56,6 +56,10 @@ aparte del de las operaciones de la agenda, con el mismo límite (`max_operacion
   subido. El sitio suelta solo todas las reservas de una PC cuando se desconecta, y las de una emisora cuando la PC
   deja de estar sintonizada en ella.
 
+Consumo de TURN (20wa): la PC manda `turn_bytes {bytes}` una vez por minuto, solo si es mayor que 0, con los bytes que
+mandó en ese rato por pares de WebRTC que pasan por el TURN de Cloudflare. Un entero de 0 a 100 000 000; lo que no cumple se
+ignora. El sitio los suma por mes (`contador_turn.py`) y al llegar al tope deja de dar credenciales TURN. Es el protocolo 5.
+
 La respuesta `emisora` suma `"voces"`: las vigentes, con los mismos campos que `voz` menos los de la emisora.
 
 Audio directo por WebRTC (ntqx): `webrtc {id, sdp, ice_servers}`, del sitio al receptor que pidió la web (sale de
@@ -105,6 +109,7 @@ _RESPUESTA_PIEZAS = {"consultar_piezas": "piezas_estado", "reservar_pieza": "res
 _MAX_NOMBRE = 100
 _ANTICIPO_CORTE = 3600.0             # s: cuánto antes del corte se puede reservar
 _MAX_DURACION_VOZ = 120.0            # s: lo más que dura el clip de una voz
+_MAX_TURN_BYTES = 100_000_000       # lo más que una PC puede informar por TURN en un informe (uno por minuto)
 _MAX_USADOS = 20                     # ingredientes que dice haber usado la voz
 _MAX_USADO = 40                      # caracteres de cada uno
 _CORTE_ID = re.compile(r"[0-9a-f]{16}")
@@ -499,6 +504,8 @@ class Receptor:
             self._pedir_voces(conexion, mensaje)
         elif tipo == "origenes":
             self._origenes_nuevos(mensaje)
+        elif tipo == "turn_bytes":
+            self._turn_bytes(mensaje)
         elif tipo == "latido":
             pass
         else:
@@ -602,6 +609,15 @@ class Receptor:
             self._avisar_poco("origenes_mal", "origenes con una forma que no vale; se descarta")
             return
         self.origenes = validos
+
+    def _turn_bytes(self, mensaje: dict) -> None:
+        """`turn_bytes` de la PC: los bytes que mandó en el último minuto por pares de WebRTC que pasan por TURN. Se suman
+        al contador del mes. Un entero de 0 a `_MAX_TURN_BYTES`; lo que no cumple se ignora con un aviso por minuto."""
+        cantidad = mensaje.get("bytes")
+        if isinstance(cantidad, bool) or not isinstance(cantidad, int) or not 0 <= cantidad <= _MAX_TURN_BYTES:
+            self._avisar_poco("turn_bytes", "turn_bytes con una forma que no vale; se ignora")
+            return
+        self._grupo.contar_turn(cantidad)
 
     async def _hola(self, conexion: _Control, mensaje: dict) -> None:
         if mensaje.get("protocolo") != PROTOCOLO:
@@ -1069,11 +1085,13 @@ class Receptor:
 class Receptores:
     def __init__(self, ajustes: Ajustes, cuentas: Cuentas, cadenas: Cadenas,
                  reloj: Callable[[], float] = time.monotonic, contar: Callable[[int], None] = lambda n: None,
-                 piezas: Piezas | None = None, voces: Voces | None = None):
+                 piezas: Piezas | None = None, voces: Voces | None = None,
+                 contar_turn: Callable[[int], None] = lambda n: None):
         self._a = ajustes
         self.piezas = piezas                           # None: el sitio no tiene almacenamiento de piezas
         self.voces = voces                             # None: sin almacenamiento, sin voces
         self._contar = contar
+        self.contar_turn = contar_turn                 # los bytes por TURN que informa cada PC (`turn_bytes`)
         self._cuentas = cuentas
         self._cadenas = cadenas
         self._reloj = reloj

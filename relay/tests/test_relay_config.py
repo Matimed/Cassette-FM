@@ -6,7 +6,7 @@ BASE = {"CODIGO_GRUPO": "grupo-secreto", "ADMIN_PASSWORD": "admin-larga"}
 
 
 def test_constantes_del_protocolo():
-    assert CALIDADES == (32, 64, 96, 160) and PROTOCOLO == 4
+    assert CALIDADES == (32, 64, 96, 160) and PROTOCOLO == 5
 
 
 def test_lee_todo_del_entorno():
@@ -201,3 +201,16 @@ def test_turn_de_cloudflare_pide_las_dos_y_una_clave_valida(env):
     with pytest.raises(ErrorConfig) as e:
         desde_entorno({**BASE, **env})
     assert "secreto-de-cf" not in str(e.value) and "../" not in str(e.value)
+
+
+def test_tope_de_turn_por_defecto_y_valores_validos():
+    assert desde_entorno(BASE).cf_turn_tope_gb == 200
+    assert desde_entorno({**BASE, "CF_TURN_TOPE_GB": " 50 "}).cf_turn_tope_gb == 50
+    assert desde_entorno({**BASE, "CF_TURN_TOPE_GB": "1"}).cf_turn_tope_gb == 1
+    assert desde_entorno({**BASE, "CF_TURN_TOPE_GB": "1000"}).cf_turn_tope_gb == 1000
+
+
+@pytest.mark.parametrize("valor", ["0", "-5", "1001", "mucho", "2.5", "1e3"])
+def test_tope_de_turn_invalido(valor):
+    with pytest.raises(ErrorConfig, match="CF_TURN_TOPE_GB"):
+        desde_entorno({**BASE, "CF_TURN_TOPE_GB": valor})

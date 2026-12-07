@@ -12,6 +12,7 @@ from collections.abc import Callable
 import aiohttp
 from aiohttp import web
 
+from .contador_turn import ContadorTurn
 from .emisoras_nuevas import TopePorHora
 
 _log = logging.getLogger("cassette_relay.turn")
@@ -65,7 +66,9 @@ def _servidores(respuesta: object) -> list[dict] | None:
 
 class Turn:
     def __init__(self, clave_id: str | None, token: str | None, base: str = BASE,
-                 reloj: Callable[[], float] = time.monotonic):
+                 reloj: Callable[[], float] = time.monotonic, contador: ContadorTurn | None = None):
+        self._contador = contador       # con el tope del mes alcanzado no se dan más credenciales TURN
+        self._corte_avisado = False     # el aviso del tope ya salió en este corte (vuelve a salir si se agota otra vez)
         self._clave_id = clave_id
         self._token = token
         self._base = base.rstrip("/")
@@ -80,6 +83,12 @@ class Turn:
         sin_turn = [{"urls": [STUN]}]
         if not self._clave_id or not self._token:
             return sin_turn
+        if self._contador is not None and self._contador.agotado():
+            if not self._corte_avisado:
+                _log.warning("se alcanzó el tope de TURN del mes: el audio directo usa solo STUN hasta el mes que viene")
+                self._corte_avisado = True
+            return sin_turn
+        self._corte_avisado = False
         async with self._candados.setdefault(cuenta_id, asyncio.Lock()):
             guardado = self._cache.get(cuenta_id)
             if guardado is not None and self._reloj() < guardado[0]:

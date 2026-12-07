@@ -11,7 +11,7 @@ from aiohttp import web
 from websockets.sync.client import connect
 
 from cassette_relay.almacen import AlmacenMemoria
-from cassette_relay.app import ALMACEN, CADENAS, CUENTAS, PIEZAS, RECEPTORES, TRAFICO, TURN, crear_app  # noqa: F401  (los usan los tests)
+from cassette_relay.app import ALMACEN, CADENAS, CONTADOR_TURN, CUENTAS, PIEZAS, RECEPTORES, TRAFICO, TURN, crear_app  # noqa: F401  (los usan los tests)
 from cassette_relay.config import Ajustes, ConfigS3
 
 CODIGO = "codigo-del-grupo"
@@ -212,10 +212,10 @@ def estado(seq=1, estacion="A", iconos=None, oyentes=0, estaciones=("A", "B", "M
 
 
 def pc_en_linea(relay, token, **campos):
-    """Conecta el control como la PC (protocolo 4): hola, bienvenida y demanda, y un primer estado. Devuelve el
+    """Conecta el control como la PC (protocolo 5): hola, bienvenida y demanda, y un primer estado. Devuelve el
     WebSocket cuando el sitio ya tiene ese estado."""
     ws = casa(relay, token=token)
-    ws.send(json.dumps({"tipo": "hola", "protocolo": 4, "calidades": [32, 64, 96, 160]}))
+    ws.send(json.dumps({"tipo": "hola", "protocolo": 5, "calidades": [32, 64, 96, 160]}))
     recibir_tipo(ws, "bienvenida")
     recibir_tipo(ws, "demanda")
     ws.send(json.dumps(estado(**campos)))

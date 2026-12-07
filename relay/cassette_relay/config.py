@@ -4,8 +4,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
-CALIDADES = (32, 64, 96, 160)      # kbps que sube la PC (protocolo del puente, versión 4)
-PROTOCOLO = 4
+CALIDADES = (32, 64, 96, 160)      # kbps que sube la PC (protocolo del puente, versión 5)
+PROTOCOLO = 5
 
 _MIN_CLAVE = 8
 _GB = 1_000_000_000
@@ -50,6 +50,7 @@ class Ajustes:
     max_bytes_emisora_hora: int = 30_000_000  # bytes de respuestas a `pedir_emisora` por hora y por PC
     cf_turn_key_id: str | None = None      # CF_TURN_KEY_ID: la clave de Cloudflare TURN; sin las dos, el audio directo usa solo STUN
     cf_turn_key_secret: str | None = field(default=None, repr=False)   # CF_TURN_KEY_SECRET: no sale del sitio ni se loguea
+    cf_turn_tope_gb: int = 200             # CF_TURN_TOPE_GB: GB de TURN por mes a partir de los cuales el sitio da solo STUN
     s3: ConfigS3 | None = None    # el almacenamiento de las piezas; sin él, el sitio no ofrece piezas
     piezas_max_bytes: int = 9_000_000_000  # tope de lo que guarda el sitio en el bucket (PIEZAS_MAX_GB)
     piezas_links_hora: int = 240  # links de bajada por hora y por cuenta
@@ -155,6 +156,18 @@ def _entero(env: Mapping[str, str], nombre: str, por_defecto: str) -> int:
     return valor
 
 
+def _tope_turn(env: Mapping[str, str]) -> int:
+    """`CF_TURN_TOPE_GB`: un entero de 1 a 1000 (el vigilante de Cloudflare corta antes de la franja gratis de 1000)."""
+    crudo = (env.get("CF_TURN_TOPE_GB") or "200").strip()
+    try:
+        valor = int(crudo)
+    except ValueError:
+        raise ErrorConfig("CF_TURN_TOPE_GB tiene que ser un número entero de GB entre 1 y 1000") from None
+    if not 1 <= valor <= 1000:
+        raise ErrorConfig("CF_TURN_TOPE_GB tiene que ser un número entero de GB entre 1 y 1000")
+    return valor
+
+
 def _entero_o_cero(env: Mapping[str, str], nombre: str, por_defecto: str) -> int:
     """Un entero de 0 en adelante; 0 es "sin límite"."""
     crudo = (env.get(nombre) or por_defecto).strip()
@@ -198,7 +211,7 @@ def desde_entorno(env: Mapping[str, str]) -> Ajustes:
     base = (env.get("DATABASE_URL") or "").strip() or None
     cf_clave, cf_secreto = _turn(env)
     return Ajustes(codigo_grupo=codigo, clave_admin=admin, base_datos=base, puerto=puerto,
-                   cf_turn_key_id=cf_clave, cf_turn_key_secret=cf_secreto,
+                   cf_turn_key_id=cf_clave, cf_turn_key_secret=cf_secreto, cf_turn_tope_gb=_tope_turn(env),
                    limite_trafico=round(gb * _GB), corte_trafico=corte, aviso_trafico=aviso,
                    s3=_s3(env), piezas_max_bytes=round(max_gb * _GB),
                    piezas_links_hora=_entero(env, "PIEZAS_LINKS_HORA", "240"), piezas_limite_a=_entero_o_cero(env, "PIEZAS_LIMITE_A", "0"),

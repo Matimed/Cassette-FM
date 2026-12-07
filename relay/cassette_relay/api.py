@@ -18,6 +18,7 @@ from .almacen import Cuenta, Pc
 from .cadenas import Cadenas
 from .config import CALIDADES, Ajustes
 from . import emisoras_nuevas
+from .contador_turn import CONTADOR_TURN
 from .cuentas import DURACION_SESION, Cuentas, ErrorCuenta
 from .piezas import Piezas
 from .presencia import directorio, escuchando
@@ -424,6 +425,7 @@ class Api:
                 "visto_hace": receptor.visto_hace(),
                 "radio": self._radio(receptor)},
             "receptores": receptores, "calidades": list(CALIDADES), "trafico": self._trafico.estado(),
+            "turn": request.app[CONTADOR_TURN].estado(),
             "piezas": None if self._piezas is None else self._piezas.estado()})
 
     def _aviso_de_la_publicadora(self, cuenta_id: int, mostrado: Receptor | None) -> dict | None:

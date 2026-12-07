@@ -5,7 +5,7 @@ import logging
 import threading
 
 import pytest
-from ayudas_relay import (AJUSTES_RAPIDOS, CUENTAS, TURN, RelayEnHilo, entrar, esperar, estado,
+from ayudas_relay import (AJUSTES_RAPIDOS, CONTADOR_TURN, CUENTAS, TURN, RelayEnHilo, entrar, esperar, estado,
                           pc_en_linea, recibir_tipo, registrar)
 from test_relay_api import _asociar, _json, _link_pc
 
@@ -268,3 +268,28 @@ def test_el_estado_trae_si_la_pc_anuncia_webrtc(relay):
     ws.send(json.dumps(estado(seq=2, webrtc="si")))                    # solo `true` vale
     assert esperar(lambda: _json(relay.pedir("GET", "/api/estado", headers=sesion))["receptor"]["radio"]["webrtc"] is False)
     ws.close()
+
+
+# --- el contador de TURN del sitio (20wa) ---
+
+def test_estado_trae_el_consumo_de_turn_y_la_pc_lo_informa_por_turn_bytes(relay):
+    token, sesion, ws = _pc(relay)
+    assert _json(relay.pedir("GET", "/api/estado", headers=sesion))["turn"] == {"usado": 0, "tope": 200_000_000_000}
+    ws.send(json.dumps({"tipo": "turn_bytes", "bytes": 5_000_000}))
+    ws.send(json.dumps({"tipo": "turn_bytes", "bytes": -1}))                 # inválido: se ignora
+    assert esperar(lambda: _json(relay.pedir("GET", "/api/estado", headers=sesion))["turn"]["usado"] == 5_000_000)
+
+
+def test_al_llegar_al_tope_el_sitio_da_solo_stun_en_la_web_y_en_la_orden():
+    relay = RelayEnHilo(cf_turn_key_id="clave", cf_turn_key_secret="secreto-de-cf", cf_turn_tope_gb=1, **AJUSTES_RAPIDOS)
+    try:
+        token, sesion, ws = _pc(relay)
+        relay.app[CONTADOR_TURN].sumar(1_000_000_000)
+        assert esperar(lambda: relay.app[CONTADOR_TURN].agotado())
+        assert _json(relay.pedir("GET", "/api/webrtc/ice", headers=sesion)) == {"iceServers": [{"urls": [STUN]}]}
+        hilo = _responder(ws)
+        assert _ofrecer(relay, sesion)[0] == 200
+        hilo.hilo.join(2)
+        assert hilo.recibido["ice_servers"] == [{"urls": [STUN]}]
+    finally:
+        relay.cerrar()
