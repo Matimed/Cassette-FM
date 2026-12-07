@@ -5,7 +5,7 @@ status: in-progress
 type: task
 priority: normal
 created_at: 2026-12-07T02:49:03Z
-updated_at: 2026-12-07T19:34:01Z
+updated_at: 2026-12-07T20:07:29Z
 parent: CASSETTE-FM-k960
 ---
 
@@ -19,3 +19,11 @@ El Spend Management de Cloudflare no cubre Realtime/TURN (solo Workers, Durable 
 - Probar el corte de punta a punta con un umbral bajo (que se borre la clave y la web caiga al stream).
 
 Riesgo que queda: las analytics llegan con unos minutos de atraso. Respaldo si Cloudflare da problemas: Metered (Open Relay, 20 GB/mes gratis; pide tarjeta, pero dice que no cobra en el plan gratis). Se eligió Cloudflare por confianza, ya que de todos modos había que poner tarjeta. Otras evaluadas el 06/12/2026: ExpressTURN gratis solo tiene servidores en Asia y Oceanía y credenciales fijas, coturn propio depende de que no haya CGNAT. Plan relacionado: `docs/superpowers/plans/2026-12-06-receptor-por-webrtc.md`.
+
+
+
+## Estado (07/12/2026)
+
+Implementado en ceba71f..6f16c87: vigilante en `relay/vigilante-turn/` (Worker, corta a 300 GB y avisa por ntfy), contador del sitio (`CF_TURN_TOPE_GB`, 200 GB, con `turn_bytes` de las PCs, protocolo 5) y credenciales por cuenta (20 por hora). Revisado por grupo y al final.
+
+Falta (del usuario, en real): desplegar el vigilante con `relay/vigilante-turn/desplegar.sh`, suscribirse al tema en la app ntfy, configurar la alerta de facturación por mail, construir y desplegar `:dev` desde HEAD y hacer la prueba del corte con `TOPE_GB` bajo. Verificar en esa prueba que Cloudflare acepta `customIdentifier`, la consulta GraphQL con el token mínimo y el DELETE. Recién ahí se carga TURN en producción.
