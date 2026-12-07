@@ -3,10 +3,14 @@ import logging
 import sqlite3
 import threading
 import time
+from collections import OrderedDict
 from collections.abc import Callable
 from pathlib import Path
 
 _log = logging.getLogger("cassette_fm")
+
+MAX_MEMORIA = 256            # entradas en memoria (la base guarda el resto): el clima de cada lugar de cada dueño suma una
+_PURGA_CADA_SEGUNDOS = 60.0  # cada cuánto, a lo sumo, se borran las filas vencidas de la base al escribir
 
 
 class CacheHechos:
@@ -17,8 +21,9 @@ class CacheHechos:
     def __init__(self, archivo: Path | None, reloj: Callable[[], float] = time.time):
         self._reloj = reloj
         self._lock = threading.RLock()
-        self._memoria: dict[str, tuple[str, float]] = {}
-        self._claves: dict[str, threading.Lock] = {}
+        self._memoria: OrderedDict[str, tuple[str, float]] = OrderedDict()      # de la menos a la más usada
+        self._claves: dict[str, list] = {}               # clave -> [candado, cuántos hilos lo usan]
+        self._ultima_purga = float("-inf")
         self._db: sqlite3.Connection | None = None
         self._avisado = False
         if archivo is not None:
@@ -56,6 +61,8 @@ class CacheHechos:
                     self._fallo_de_base(e)
             if fila is None:
                 fila = self._memoria.get(clave)
+                if fila is not None:
+                    self._memoria.move_to_end(clave)
             if fila is None:
                 return False, None
             valor, vence = fila
@@ -82,8 +89,15 @@ class CacheHechos:
         vence = self._reloj() + vigencia_segundos
         with self._lock:
             self._memoria[clave] = (texto, vence)
+            self._memoria.move_to_end(clave)
+            while len(self._memoria) > MAX_MEMORIA:
+                self._memoria.popitem(last=False)
             if self._db is not None:
                 try:
+                    ahora = self._reloj()
+                    if ahora - self._ultima_purga >= _PURGA_CADA_SEGUNDOS:
+                        self._db.execute("DELETE FROM hechos WHERE vence <= ?", (ahora,))
+                        self._ultima_purga = ahora
                     self._db.execute("INSERT OR REPLACE INTO hechos (clave, valor, vence) VALUES (?, ?, ?)",
                                      (clave, texto, vence))
                     self._db.commit()
@@ -94,11 +108,18 @@ class CacheHechos:
                   buscar: Callable[[], object | None]) -> object | None:
         """Devuelve lo vigente o llama UNA vez a `buscar()` (aunque varios hilos pidan lo mismo a la vez)."""
         with self._lock:
-            candado = self._claves.setdefault(clave, threading.Lock())
-        with candado:
-            hay, valor = self.obtener(clave)
-            if hay:
+            entrada = self._claves.setdefault(clave, [threading.Lock(), 0])
+            entrada[1] += 1
+        try:
+            with entrada[0]:
+                hay, valor = self.obtener(clave)
+                if hay:
+                    return valor
+                valor = buscar()
+                self.guardar(clave, valor, vigencia(valor))
                 return valor
-            valor = buscar()
-            self.guardar(clave, valor, vigencia(valor))
-            return valor
+        finally:
+            with self._lock:                          # el candado vive mientras alguien lo usa: no crece con las claves
+                entrada[1] -= 1
+                if entrada[1] == 0:
+                    del self._claves[clave]

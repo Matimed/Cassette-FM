@@ -530,3 +530,73 @@ def test_cliente_pide_la_muestra(servicio):
     from cassette_fm.cliente_dj import ClienteDJ
     s = servicio(SintetizadorFalso())
     assert ClienteDJ(s.base).muestra("em_santa", "es", "Sing")[:4] == b"RIFF"
+
+
+# --- /salud no espera a la síntesis ---
+
+class SintetizadorConCandado(SintetizadorFalso):
+    """Como el real: `voces()` toma el candado de la síntesis (que se queda tomado mientras habla)."""
+
+    def __init__(self):
+        super().__init__()
+        self.candado = threading.Lock()
+        self.llamadas = 0
+        self.fallar = False
+
+    def voces(self):
+        self.llamadas += 1
+        with self.candado:
+            if self.fallar:
+                from cassette_fm.dj.sintetizador import ErrorModelos
+                raise ErrorModelos("faltan")
+            return super().voces()
+
+
+def con_timeout(s, ruta="/salud"):
+    with urllib.request.urlopen(s.base + ruta, timeout=2) as r:
+        return json.loads(r.read())
+
+
+def test_salud_contesta_con_las_voces_guardadas_aunque_la_sintesis_tenga_el_candado(servicio):
+    sint = SintetizadorConCandado()
+    s = servicio(sint)
+    assert con_timeout(s)["voces"] == ["am_michael", "em_santa"]
+    with sint.candado:                                       # una síntesis larga en curso
+        d = con_timeout(s)
+        assert d["ok"] is True and d["voces"] == ["am_michael", "em_santa"]
+
+
+def test_salud_no_pide_las_voces_al_sintetizador_en_cada_pedido(servicio):
+    sint = SintetizadorConCandado()
+    s = servicio(sint)
+    for _ in range(10):
+        con_timeout(s)
+    assert sint.llamadas == 1
+
+
+def test_salud_con_la_lista_vencida_la_refresca_aparte_sin_trabarse(servicio, monkeypatch):
+    from cassette_fm.dj import servidor
+    monkeypatch.setattr(servidor, "VIGENCIA_VOCES_SEGUNDOS", 0.0)
+    sint = SintetizadorConCandado()
+    s = servicio(sint)
+    sint.candado.acquire()
+    try:
+        assert con_timeout(s)["voces"] == ["am_michael", "em_santa"]     # contesta lo guardado; el refresco espera
+    finally:
+        sint.candado.release()
+
+
+def test_salud_reintenta_las_voces_cuando_aparecen_los_modelos(servicio, monkeypatch):
+    from cassette_fm.dj import servidor
+    monkeypatch.setattr(servidor, "VIGENCIA_VOCES_SEGUNDOS", 0.0)
+    sint = SintetizadorConCandado()
+    sint.fallar = True
+    s = servicio(sint)
+    assert con_timeout(s)["voces"] == []
+    sint.fallar = False
+    fin = time.monotonic() + 3
+    voces = []
+    while not voces and time.monotonic() < fin:
+        voces = con_timeout(s)["voces"]
+        time.sleep(0.02)
+    assert voces == ["am_michael", "em_santa"]

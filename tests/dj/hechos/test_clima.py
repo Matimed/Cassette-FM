@@ -155,7 +155,7 @@ def test_clima_cachea_por_ubicacion(servidor_http):
     c.actual((40.7, -74.0))
     c.actual((40.70001, -74.00004))                  # el mismo lugar a 10 km: la misma entrada
     assert len(servidor_http.pedidos) == 1
-    c.actual((-34.6, -58.4))
+    c.actual((-31.4, -64.2))
     c.actual()
     assert len(servidor_http.pedidos) == 3
     c.actual((-34.6, -58.4))
@@ -170,3 +170,15 @@ def test_un_fallo_en_una_ubicacion_no_apaga_la_otra(servidor_http):
     servidor_http.reglas.clear()
     servidor_http.responder("/v1/forecast", REAL)
     assert c.actual() == Clima(22, "lluvia", False)
+
+
+def test_la_ubicacion_igual_a_la_configurada_usa_la_clave_de_siempre(servidor_http):
+    """Una entrada por lugar: la del dueño que vive donde está el servicio no repite la consulta del clima local."""
+    servidor_http.responder("/v1/forecast", REAL)
+    c = cliente(servidor_http, latitud=-34.6037, longitud=-58.3816)
+    c.actual()
+    c.actual((-34.6, -58.4))
+    c.actual((-34.6001, -58.3999))
+    assert len(servidor_http.pedidos) == 1
+    c.actual((-34.7, -58.4))
+    assert len(servidor_http.pedidos) == 2

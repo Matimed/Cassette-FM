@@ -187,9 +187,9 @@ class Sintetizador:
         return sorted(self._voces_de_kokoro() + extra)
 
     def _voces_de_kokoro(self) -> list[str]:
-        with self._lock:
-            if self._kokoro is not None:
-                return sorted(self._kokoro.get_voices())
+        kokoro = self._kokoro                # sin el candado de la síntesis: leer la referencia no lo necesita
+        if kokoro is not None:
+            return sorted(kokoro.get_voices())
         archivo = self._config.modelos_dir / ARCHIVOS_MODELO[1]
         if not archivo.is_file() or archivo.stat().st_size == 0:
             raise ErrorModelos(f"falta {ARCHIVOS_MODELO[1]} en {self._config.modelos_dir}: corré `cassette-dj modelos`")

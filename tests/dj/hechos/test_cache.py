@@ -117,3 +117,75 @@ def test_las_vencidas_se_borran_de_la_base(tmp_path):
     r.t += 11
     c.obtener("a")
     assert sqlite3.connect(archivo).execute("select count(*) from hechos").fetchone()[0] == 0
+
+
+# --- acotada: ni la memoria ni los candados crecen con cada clave nueva ---
+
+def test_la_memoria_tiene_tope_y_descarta_las_menos_usadas():
+    from cassette_fm.dj.hechos.cache import MAX_MEMORIA
+    c = CacheHechos(None)
+    for i in range(MAX_MEMORIA + 50):
+        c.guardar(f"k{i}", i, 600)
+    assert len(c._memoria) == MAX_MEMORIA
+    assert c.obtener("k0") == (False, None)                          # la más vieja salió
+    assert c.obtener(f"k{MAX_MEMORIA + 49}") == (True, MAX_MEMORIA + 49)
+    # leer una la renueva: sale otra
+    c.obtener("k60")
+    for i in range(MAX_MEMORIA - 1):
+        c.guardar(f"n{i}", i, 600)
+    assert c.obtener("k60") == (True, 60)
+
+
+def test_con_sqlite_lo_que_sale_de_la_memoria_sigue_en_la_base(tmp_path):
+    from cassette_fm.dj.hechos.cache import MAX_MEMORIA
+    c = CacheHechos(tmp_path / "h.sqlite")
+    for i in range(MAX_MEMORIA + 10):
+        c.guardar(f"k{i}", i, 600)
+    assert len(c._memoria) == MAX_MEMORIA
+    assert c.obtener("k0") == (True, 0)
+
+
+def test_los_candados_por_clave_se_liberan():
+    c = CacheHechos(None)
+    for i in range(500):
+        assert c.consultar(f"k{i}", lambda v: 60, lambda i=i: i) == i
+    assert len(c._claves) == 0
+
+
+def test_el_candado_se_libera_aunque_buscar_falle_y_se_comparte_mientras_se_usa():
+    c = CacheHechos(None)
+
+    def mal():
+        raise RuntimeError("x")
+
+    with pytest.raises(RuntimeError):
+        c.consultar("a", lambda v: 60, mal)
+    assert len(c._claves) == 0
+    # dos hilos pidiendo lo mismo a la vez siguen buscando una sola vez
+    llamadas, puerta = [], threading.Event()
+
+    def buscar():
+        llamadas.append(1)
+        puerta.wait(2)
+        return 7
+
+    hilos = [threading.Thread(target=c.consultar, args=("b", lambda v: 60, buscar)) for _ in range(5)]
+    for h in hilos:
+        h.start()
+    time.sleep(0.1)
+    puerta.set()
+    for h in hilos:
+        h.join(2)
+    assert llamadas == [1] and len(c._claves) == 0
+
+
+def test_al_escribir_se_borran_las_filas_vencidas_de_sqlite(tmp_path):
+    r = Reloj()
+    archivo = tmp_path / "h.sqlite"
+    c = CacheHechos(archivo, r)
+    for i in range(20):
+        c.guardar(f"viejo{i}", i, 60)
+    r.t += 120
+    c.guardar("nuevo", 1, 60)
+    filas = sqlite3.connect(archivo).execute("SELECT clave FROM hechos").fetchall()
+    assert filas == [("nuevo",)]

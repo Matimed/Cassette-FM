@@ -4,6 +4,7 @@ import re
 import signal
 import tempfile
 import threading
+import time
 from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -30,6 +31,52 @@ _INTERVENCION = re.compile(r"/intervenciones/([^/]+)(/audio)?")
 MAX_CUERPO = 64 * 1024
 MAX_DRENAR = 1024 * 1024
 _MANTENIMIENTO_SEGUNDOS = 30.0
+VIGENCIA_VOCES_SEGUNDOS = 60.0      # cada cuánto se vuelve a leer la lista de voces (aparte: `/salud` no espera)
+ESPERA_VOCES_INICIAL_SEGUNDOS = 1.0
+
+
+class _Voces:
+    """La lista de voces para `/salud`, que se consulta seguido (la radio y el applet) y no puede esperar a que
+    termine una síntesis: `sintetizador.voces()` puede tomar el candado de la síntesis o leer el archivo de voces. Se
+    lee al arrancar y se refresca en un hilo cuando se vence (o estaba vacía por faltar los modelos); `actuales()` da
+    siempre lo último que se leyó, sin esperar."""
+
+    def __init__(self, sintetizador, reloj: Callable[[], float] = time.monotonic):
+        self._sintetizador = sintetizador
+        self._reloj = reloj
+        self._lock = threading.Lock()
+        self._lista: list[str] = []
+        self._leida = float("-inf")
+        self._buscando = False
+
+    def _leer(self) -> None:
+        try:
+            lista = list(self._sintetizador.voces())
+        except Exception:                # sin modelos (o ilegibles): sin voces hasta la próxima lectura
+            lista = []
+        with self._lock:
+            self._lista, self._leida, self._buscando = lista, self._reloj(), False
+
+    def _en_hilo(self) -> threading.Thread:
+        hilo = threading.Thread(target=self._leer, daemon=True, name="dj-voces")
+        hilo.start()
+        return hilo
+
+    def arrancar(self, espera: float) -> None:
+        """La primera lectura, en un hilo: se espera hasta `espera` s (lo normal es que termine enseguida)."""
+        with self._lock:
+            self._buscando = True
+        self._en_hilo().join(espera)
+
+    def actuales(self) -> list[str]:
+        with self._lock:
+            vencida = not self._buscando and self._reloj() - self._leida >= VIGENCIA_VOCES_SEGUNDOS
+            if vencida:
+                self._buscando = True
+            lista = list(self._lista)
+        if vencida:
+            self._en_hilo()
+        return lista
 
 
 def crear_servidor(cola: Cola, sintetizador, host: str, puerto: int, modelos_dir: Path,
@@ -40,6 +87,8 @@ def crear_servidor(cola: Cola, sintetizador, host: str, puerto: int, modelos_dir
     """`ubicacion`: (latitud, longitud) que usa el clima de este servicio; `GET /salud` la dice, para que la radio la
     publique (redondeada) con las emisoras que comparten su voz."""
     modo = modo or ModoDJ()
+    voces = _Voces(sintetizador)
+    voces.arrancar(ESPERA_VOCES_INICIAL_SEGUNDOS)
     if host not in ("127.0.0.1", "localhost", "::1"):
         _log.warning("el servicio DJ escucha en %s sin autenticación: usalo solo en una red de confianza", host)
 
@@ -93,14 +142,11 @@ def crear_servidor(cola: Cola, sintetizador, host: str, puerto: int, modelos_dir
             if ruta == "/modo":
                 self._json(200, {"modo": modo.actual()})
             elif ruta == "/salud":
-                try:
-                    voces = sintetizador.voces()
-                except Exception:            # sin modelos (o ilegibles): la salud igual contesta, sin voces
-                    voces = []
                 self._json(200, {"ok": True, "modo": modo.actual(), "modelo_cargado": sintetizador.cargado,
                                  "faltan_modelos": [p.name for p in faltan_modelos(modelos_dir)],
                                  "trabajos": cola.contadores(),
-                                 "ubicacion": list(ubicacion) if ubicacion is not None else None, "voces": voces})
+                                 "ubicacion": list(ubicacion) if ubicacion is not None else None,
+                                 "voces": voces.actuales()})
             elif ruta == "/voces":
                 try:
                     self._json(200, {"voces": sintetizador.voces()})

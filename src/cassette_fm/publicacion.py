@@ -16,7 +16,7 @@ from collections.abc import Callable
 from dataclasses import replace
 
 from cassette_fm import piezas
-from cassette_fm.biblioteca import Estacion
+from cassette_fm.biblioteca import Estacion, Pista
 from cassette_fm.config import ConfigDJ
 from cassette_fm.dj_publicado import MAX_PERSONALIDAD, publicar_dj
 from cassette_fm.radio import agenda_de
@@ -135,6 +135,15 @@ def _temas_de(e: Estacion, secreto: bytes | None) -> list[dict | None]:
                 for p in sorted(e.pistas, key=lambda p: p.clave)]
     return [_tema({"uri": p.uri, "duracion": p.duracion, "titulo": p.titulo, "artista": p.artista,
                    "cancion": p.cancion, "album": p.album, "isrc": p.isrc}, e.nombre) for p in e.pistas]
+
+
+def clave_publica(estacion: Estacion, secreto: bytes | None) -> Callable[[Pista], str] | None:
+    """La identidad de un tema como la ven los oyentes de `estacion`, para `plan_de_cortes(..., clave_de=...)`: el id que
+    se publica (HMAC de la ruta) en una emisora de carpetas; None en una de Spotify (la URI de `Pista.clave` ya es la
+    de todos) y sin `secreto` (la emisora no se publica)."""
+    if estacion.fuente != "carpeta" or secreto is None:
+        return None
+    return lambda pista: piezas.id_de(secreto, pista.ruta)
 
 
 def _dj(dj: ConfigDJ, ubicacion, emisora: str) -> dict:

@@ -52,10 +52,14 @@ class ClienteClima:
     def actual(self, ubicacion: tuple[float, float] | None = None) -> Clima | None:
         """El clima de `ubicacion` (latitud y longitud, redondeadas a 1 decimal: ~10 km, y una sola entrada de caché
         por lugar) o, sin ella, el de la ubicación configurada del servicio."""
-        if ubicacion is None:
-            clave, lat, lon = "clima", self._config.latitud, self._config.longitud
-        else:
+        propia = self._config.latitud, self._config.longitud
+        if ubicacion is not None:
             lat, lon = (round(float(n), 1) + 0.0 for n in ubicacion)
+            if (lat, lon) == tuple(round(n, 1) + 0.0 for n in propia):
+                ubicacion = None                   # es la del servicio: una sola entrada de caché para el mismo lugar
+        if ubicacion is None:
+            clave, lat, lon = "clima", *propia
+        else:
             clave = f"clima:{lat},{lon}"
         fallo: list[Exception] = []
 
