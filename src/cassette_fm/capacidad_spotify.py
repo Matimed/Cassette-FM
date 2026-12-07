@@ -23,6 +23,7 @@ class CapacidadSpotify:
         self._reloj = reloj
         self._existe = existe
         self._premium: bool | None = None       # None = no se sabe
+        self._sin_producto = False              # `/me` contestó sin `product` (un token de antes de `user-read-private`)
         self.ultima_comprobacion: float | None = None
         self.al_cambiar: Callable[[bool], None] | None = None     # recibe el `puede()` nuevo
 
@@ -43,6 +44,10 @@ class CapacidadSpotify:
             return
         self.ultima_comprobacion = self._reloj()
         if not isinstance(producto, str):
+            if not self._sin_producto:
+                _log.warning("Spotify no dice si la cuenta es Premium (el permiso es de una versión vieja): "
+                             "volvé a conectarla con `cassette spotify login`")
+            self._sin_producto = True           # no es la red: reintentar cada 5 min no lo arregla
             return
         self._premium = producto == "premium"
         ahora = self.puede()
@@ -58,7 +63,7 @@ class CapacidadSpotify:
                     self.comprobar()
                 except Exception:
                     _log.exception("error al comprobar la cuenta de Spotify")
-                if parar.wait(_CADA if self._premium is not None else _REINTENTO):
+                if parar.wait(_CADA if self._premium is not None or self._sin_producto else _REINTENTO):
                     return
 
         hilo = threading.Thread(target=bucle, daemon=True, name="capacidad-spotify")

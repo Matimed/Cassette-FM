@@ -119,3 +119,18 @@ def test_arrancar_sin_saber_el_producto_reintenta_pronto(monkeypatch):
     parar.set()
     hilo.join(5)
     assert not hilo.is_alive()
+
+
+def test_arrancar_con_respuesta_sin_producto_no_reintenta_cada_5_min(monkeypatch):
+    # un token sin `user-read-private`: `/me` contesta sin `product`; no es un corte de red, no se reintenta pronto
+    from cassette_fm import capacidad_spotify
+    monkeypatch.setattr(capacidad_spotify, "_REINTENTO", 0.01)
+    monkeypatch.setattr(capacidad_spotify, "_CADA", 60)
+    cliente = ClienteFalso({"id": "x"})
+    cap, _ = crear(cliente)
+    parar = threading.Event()
+    hilo = cap.arrancar(parar)
+    parar.wait(0.3)
+    parar.set()
+    hilo.join(5)
+    assert cliente.pedidos == ["/me"] and cap.puede() is True

@@ -19,8 +19,9 @@ from pathlib import Path
 from cassette_fm.config import ConfigSpotify
 from cassette_fm.spotify.archivos import bloqueado, escribir_atomico
 
+# `user-read-private`: sin él `/me` no trae `product` y no se puede saber si la cuenta es Premium (capacidad_spotify)
 ESCOPOS = ("user-read-playback-state user-modify-playback-state playlist-read-private "
-           "playlist-read-collaborative")
+           "playlist-read-collaborative user-read-private")
 _MARGEN_SEGUNDOS = 60       # se refresca si al token le queda menos que esto
 
 

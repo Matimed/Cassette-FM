@@ -44,7 +44,7 @@ def test_login_completo_guarda_el_token(tmp_path, servidor_http):
     def validar(q):
         assert q["code_challenge_method"] == ["S256"] and q["client_id"] == [cfg.client_id]
         assert q["redirect_uri"] == [f"http://127.0.0.1:{cfg.puerto_login}/callback"]
-        assert q["scope"] == [ESCOPOS] and "playlist-read-private" in ESCOPOS and q["response_type"] == ["code"]
+        assert q["scope"] == [ESCOPOS] and "playlist-read-private" in ESCOPOS and "user-read-private" in ESCOPOS and q["response_type"] == ["code"]
 
     login(s, cfg, abrir=navegador(validar=validar), timeout=5)
     assert s.token() == "A1"
