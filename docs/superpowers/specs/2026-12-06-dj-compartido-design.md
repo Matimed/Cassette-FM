@@ -126,7 +126,7 @@ Lo que el usuario quiere:
 
 1. **Operaciones del sitio sobre la agenda:** `pedido_encolado {emisora, tema, de}`, `pedido_sacado {emisora, id}`,
    `pedido_empezo {emisora, id, inicio}` (con el inicio real que vio quien lo hace sonar) y `saltar {emisora, en}`.
-   «Pendiente» (para el tope de uno por oyente) = encolado y todavía sin sonar. Tope de duración por pedido: **10 minutos**
+   «Pendiente» (para el tope de uno por oyente) = sin terminar (suena o espera). Tope de duración por pedido: **10 minutos**
    (un tema más largo no se acepta como pedido del público). El `plegar` por lo que midió una PC queda solo como ajuste
    local; en la agenda compartida el pedido dura lo nominal, salvo que alguien lo corte con `saltar`.
 2. **El anuncio del pedido** («ahora un pedido de Juan») es un **corte extra** fuera del plan calculado, justo antes del

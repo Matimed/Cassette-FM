@@ -332,11 +332,12 @@ cassette tune juan/Rock      # la emisora «Rock» de la cadena de juan
 - Si Soloist no puede cargar un tema, lo saltea solo en tu receptor y en el próximo corte te reenganchás con la agenda.
 - Un pedido que hagas en una ajena de Spotify **suena para todos** los que la escuchan (y para su dueño) si la emisora acepta
   peticiones del público (la casilla «Acepta peticiones del público», marcada por defecto): tu PC se lo manda al sitio y
-  el sitio lo agrega a la agenda de la emisora. Hay un tope de **un pedido pendiente por persona** y por emisora (hasta que
-  suena), y el tema no puede durar más de 10 minutos. Si el sitio no lo acepta (el tope, un tema muy largo, o la emisora
-  cerrada a peticiones), el pedido **suena solo para vos** y la radio te deja un aviso: «Tu pedido en "<emisora>" suena solo para vos:
-  <motivo>». En una emisora que no acepta peticiones, o sin conexión con el sitio, también queda solo para vos; ese pedido
-  local se pierde al volver a sintonizarla.
+  el sitio lo agrega a la agenda de la emisora. Hay un tope de **un pedido sonando o en espera por persona** y por emisora (el
+  tuyo cuenta hasta que termina de sonar), y el tema no puede durar más de 10 minutos. Si el sitio no lo acepta (el tope, un
+  tema muy largo, o la emisora cerrada a peticiones), el pedido **suena solo para vos** y la radio te deja un aviso: «Tu
+  pedido en "<emisora>" suena solo para vos: <motivo>» (con el tope: «ya tenés un pedido sonando o en espera en "<emisora>"»).
+  En una emisora que no acepta peticiones, o sin conexión con el sitio, también queda solo para vos; ese pedido local se
+  pierde al volver a sintonizarla. Si cortás desde la app de Spotify un pedido tuyo que suena, el corte vale para todos.
 - Si el dueño la borra o la renombra, tu radio se apaga con un aviso. Sin conexión con el sitio, la que suena sigue y
   sintonizar otra ajena falla con «no hay conexión con el sitio central» (tus emisoras andan igual); al volver la conexión
   se pone al día sola. Para escuchar una ajena **de Spotify** hace falta Spotify con una cuenta Premium; para una de carpetas, no
@@ -349,8 +350,10 @@ En una emisora tuya **de Spotify** que publicás, lo que encole un oyente (desde
 que encolás vos. Se maneja por emisora con la casilla «Acepta peticiones del público» (formulario de la web y ventana de
 emisora nueva) o con `cassette peticiones "<emisora>" si|no`; si la cerrás, los oyentes pueden encolar pero solo les suena
 a ellos. Tus propios pedidos y tus saltos (`cassette saltar`, o el que hace la radio cuando Soloist no logra cargar un tema) también
-pasan por el sitio, así que valen para todos los oyentes. Si tu PC está apagada, los pedidos del público quedan en la agenda
-del sitio y tu PC los toma al volver a conectarse.
+pasan por el sitio, así que valen para todos los oyentes (también en tus emisoras de carpetas, que solo saltan). Si tu PC está
+apagada, los pedidos del público quedan en la agenda del sitio y tu PC los toma al conectarse (el sitio se los manda con la
+bienvenida). Un pedido tuyo que el sitio no recibió (lo hiciste sin conexión, o lo rechazó) suena igual en tu PC mientras
+dura, y la radio te avisa: «Tu pedido en "<emisora>" no llegó al sitio: suena solo en esta PC».
 
 ### Emisoras de carpetas en la cadena
 

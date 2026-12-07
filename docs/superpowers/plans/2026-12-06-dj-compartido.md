@@ -24,7 +24,7 @@ Leelo antes que el plan: el plan argumenta desde ahí.
   convivencia de versiones (el sitio rechaza el 3 como hoy rechaza cualquier otro).
 - El sitio **siempre** tiene R2 y la base (memoria `sitio-central-siempre-configurado`): nada de caminos «sin R2».
 - Solo emisoras de **Spotify** tienen pedidos (las MP3, en CASSETTE-FM-5vpx).
-- Tope: **un pedido pendiente por oyente y por emisora** (pendiente = `inicio > ahora`); el dueño, sin tope.
+- Tope: **un pedido pendiente por oyente y por emisora** (pendiente = sin terminar: suena o espera); el dueño, sin tope.
 - Tope de duración de un pedido del público: **600 s**. `MAX_PEDIDOS = 50` sigue.
 - `peticiones_publico` por emisora, **`true` por defecto**; en `estaciones.json` la clave es `"peticiones"`; en la cadena
   publicada, `"peticiones": bool`.
@@ -73,7 +73,7 @@ Leelo antes que el plan: el plan argumenta desde ahí.
 Las operaciones (las mismas reglas de `src/cassette_fm/agenda.py`, reescritas sobre la forma dict; necesitás `_base` y
 `secuencia` para `saltar`: copiá las funciones de `agenda.py` que hagan falta y anotá arriba que se mantienen iguales):
 - `pedido_encolado {tema, inicio}`: agrega `{"id": secrets.token_hex(8), "inicio", "tema", "de"}`. Primero
-  `plegar_vencidos(ahora)`. Rechaza `"tope"` si no es el dueño y ya hay un pedido suyo con `inicio > ahora`; `"largo"` si
+  `plegar_vencidos(ahora)`. Rechaza `"tope"` si no es el dueño y ya hay un pedido suyo sin terminar (`inicio + duración > ahora`); `"largo"` si
   `tema.duracion > 600` y no es el dueño; `"lleno"` con 50 pedidos; `"invalida"` si `inicio < ahora - 30` o
   `inicio > ahora + 3600`.
 - `pedido_sacado {id}`: lo saca si es de `de` (o lo saca el dueño) y todavía no empezó (`inicio > ahora`).

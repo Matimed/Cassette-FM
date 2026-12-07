@@ -307,12 +307,19 @@ sistema de claves).
     esa emisora: `pedido_encolado {tema, inicio}` (al encolar en la app de Spotify), `pedido_sacado {id}` (lo sacaron de la
     cola), `pedido_empezo {id, inicio}` (el pedido empezó a sonar; con |inicio − ahora| ≤ 120 s) y `saltar {en}` (el salto, también el
     que hace la radio cuando Soloist no carga un tema: si no, la próxima agenda del sitio devolvería el tema que falla). El
-    sitio valida y aplica (un pedido pendiente por persona, hasta 10 minutos, solo si la emisora acepta peticiones y quien opera
+    sitio valida y aplica (un pedido sin terminar por persona, hasta 10 minutos, solo si la emisora acepta peticiones y quien opera
     la tiene sintonizada), guarda la agenda con ids de pedido y quién los hizo, y contesta `operacion_hecha {id, ok, error?}`.
     Después reparte la agenda: `agenda_ajena` a los oyentes y `agenda_propia {emisora, agenda}` a la PC que publica de la
     dueña. Las PC aplican una agenda nueva reacomodando la que suena sin re-sintonizar lo que sigue valiendo (si el pedido ya
-    empezó localmente, se conserva su inicio). La PC encola hasta 50 operaciones sin conexión y las manda tras la `bienvenida`; al
-    reconectar la PC que publica toma la agenda que el sitio ya tiene (`pedir_emisora` de lo suyo) si no es la última que vio.
+    empezó localmente, se conserva su inicio, y el sitio se entera con `pedido_empezo` si difiere en más de 1 s). La agenda
+    compartida está en el **reloj del sitio**: la PC dueña la pasa a su reloj al tomarla y las operaciones salen con `inicio` y
+    `en` en el del sitio (con el desfase que mide la `bienvenida`); una ajena suena con ese mismo desfase como ajuste. Un
+    oyente que no es el dueño solo puede `saltar` para cortar un pedido suyo que suena (lo que hace al cortarlo desde la app de
+    Spotify), y las emisoras de carpetas aceptan `saltar` (no tienen pedidos). La PC encola hasta 50 operaciones sin conexión y
+    las manda tras la `bienvenida`, descartando las que esperaron más de 25 s. La `bienvenida` de la PC que publica trae
+    `agendas_propias {emisora: agenda completa con su versión}` (Spotify y MP3): la PC las aplica en el hilo del control, sin
+    pedirlas, y una versión que ya aplicó no se aplica de nuevo. Un pedido que solo conoce la PC dueña (hecho sin conexión o
+    rechazado) se conserva mientras suena o está por sonar.
   - **Casos borde.** Si el dueño borra o renombra la emisora, la radio de quien la escucha se apaga con un aviso («la
     emisora … ya no está en la cadena de …»). Con el dueño desconectado se sigue sintonizando con lo último publicado (los
     pedidos vencidos se pliegan solos). Si se corta la conexión con el sitio, la ajena sigue con lo último que llegó;
