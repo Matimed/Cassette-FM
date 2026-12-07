@@ -1,0 +1,120 @@
+"""El plan de cortes de una emisora compartida: en qué transiciones entre temas habla el DJ y dónde cae su voz. Es una
+función determinista de la agenda (la que reparte el sitio), la config publicada del dueño y semillas fijas: todas las
+PCs que escuchan la emisora llegan a los mismos cortes, con los mismos ids, sin hablarse. El sitio solo registra quién
+fabrica la voz de cada uno (ver docs/superpowers/specs/2026-12-06-dj-compartido-design.md).
+
+El algoritmo está fijado así para que coincidan (cambiarlo desfasa a quien tenga otra versión):
+- Ventanas de 3600 s alineadas a `EPOCA`. Cada ventana arranca su cadena de cortes de cero, con la semilla
+  `semilla(emisora, "ventana", W)`: el costo y el resultado no dependen de cuánto hace que se sintonizó.
+- Modo `temas`: el primer corte cae en la transición número `randint(min, max)` de la ventana y cada siguiente
+  `randint(min, max)` transiciones después. Modo `minutos`: objetivo `W + uniform(min, max) * 60`; el corte es la primera
+  transición desde el objetivo y el siguiente objetivo se cuenta desde ese corte.
+- Un destino sin artista y canción no se anuncia: el corte pasa a la transición siguiente.
+- Cada pedido de la agenda suma un corte extra en su `inicio` (`peticion="antes"`); los cortes del plan demasiado
+  cerca de uno se descartan."""
+import hashlib
+import math
+import random
+from dataclasses import dataclass
+
+from cassette_fm.agenda import EPOCA, secuencia, transiciones
+from cassette_fm.biblioteca import Estacion, Pista
+from cassette_fm.config import ConfigDJ
+from cassette_fm.planificacion import _tiene_nombre, sortear_posicion
+
+VENTANA_SEGUNDOS = 3600.0
+MAX_CORTES = 200
+
+
+@dataclass(frozen=True)
+class Corte:
+    id: str                       # sha256(f"{emisora}\0{round(inicio_tema, 1)}\0{destino.clave}")[:16]
+    inicio_tema: float            # el corte (epoch): cuándo termina el origen y empieza el destino
+    destino: Pista                # el tema que empieza
+    origen: Pista                 # el que termina
+    posicion: str                 # inicio | entre | final
+    peticion: str | None = None   # "antes" en el corte extra de un pedido
+    de: str | None = None         # quien pidió (corte de pedido)
+
+
+def semilla(emisora: str, *partes) -> random.Random:
+    """Un generador que sale solo de `emisora` y las `partes` (como `agenda._mezcla`: sha256, no `hash()`, que cambia
+    entre procesos)."""
+    texto = "\x00".join([emisora, *(str(p) for p in partes)])
+    return random.Random(int.from_bytes(hashlib.sha256(texto.encode()).digest()[:8], "big"))
+
+
+def _id(emisora: str, *partes) -> str:
+    return hashlib.sha256("\x00".join([emisora, *(str(p) for p in partes)]).encode()).hexdigest()[:16]
+
+
+def _origen(estacion: Estacion, inicio: float) -> Pista:
+    return next(secuencia(estacion, inicio - 0.001))[0]
+
+
+def _inicios_de_ventana(desde: float, hasta: float) -> list[float]:
+    primera = EPOCA + math.floor((desde - EPOCA) / VENTANA_SEGUNDOS) * VENTANA_SEGUNDOS
+    ventanas = []
+    w = primera
+    while w < hasta:
+        ventanas.append(w)
+        w = EPOCA + (math.floor((w - EPOCA) / VENTANA_SEGUNDOS) + 1) * VENTANA_SEGUNDOS
+    return ventanas
+
+
+def _de_la_ventana(estacion: Estacion, cfg: ConfigDJ, w: float) -> list[tuple[Pista, float]]:
+    """(destino, inicio) de los cortes que caen en la ventana que empieza en `w`."""
+    azar = semilla(estacion.nombre, "ventana", w)
+    f = cfg.frecuencia
+    fin = w + VENTANA_SEGUNDOS
+    cortes: list[tuple[Pista, float]] = []
+    if f.modo == "minutos":
+        objetivo = w + azar.uniform(f.min, f.max) * 60
+        for pista, inicio in transiciones(estacion, w):
+            if inicio >= fin:
+                break
+            if inicio >= objetivo and _tiene_nombre(pista):
+                cortes.append((pista, inicio))
+                objetivo = inicio + azar.uniform(f.min, f.max) * 60
+        return cortes
+    minimo = max(1, int(f.min))
+    maximo = max(minimo, int(f.max))
+    faltan = azar.randint(minimo, maximo)
+    for pista, inicio in transiciones(estacion, w):
+        if inicio >= fin:
+            break
+        faltan -= 1
+        if faltan <= 0 and _tiene_nombre(pista):
+            cortes.append((pista, inicio))
+            faltan = azar.randint(minimo, maximo)
+    return cortes
+
+
+def _corte(estacion: Estacion, cfg: ConfigDJ, destino: Pista, inicio: float, **campos) -> Corte:
+    id_ = campos.pop("id", None) or _id(estacion.nombre, round(inicio, 1), destino.clave)
+    return Corte(id_, inicio, destino, _origen(estacion, inicio),
+                 sortear_posicion(cfg, semilla(estacion.nombre, "pos", id_)), **campos)
+
+
+def plan_de_cortes(estacion: Estacion, cfg: ConfigDJ, desde: float, hasta: float) -> list[Corte]:
+    """Los cortes de `estacion` con `desde <= inicio_tema < hasta`, ordenados (a lo sumo `MAX_CORTES`)."""
+    if not hasta > desde or not estacion.pistas:
+        return []
+    umbral = 2 * (cfg.duracion_maxima_segundos + cfg.retraso_voz_segundos)
+    extras = []
+    for p in sorted(estacion.pedidos, key=lambda p: p.inicio):
+        if _tiene_nombre(p.pista):
+            extras.append((p, _id(estacion.nombre, "pedido", p.id or round(p.inicio, 1))))
+    inicios_extra = [p.inicio for p, _ in extras]
+
+    del_plan: list[Corte] = []
+    for w in _inicios_de_ventana(desde, hasta):
+        for destino, inicio in _de_la_ventana(estacion, cfg, w):
+            if inicio < desde or inicio >= hasta or any(abs(inicio - e) < umbral for e in inicios_extra):
+                continue
+            del_plan.append(_corte(estacion, cfg, destino, inicio))
+        if len(del_plan) >= MAX_CORTES:
+            break
+    del_extras = [_corte(estacion, cfg, p.pista, p.inicio, id=id_, peticion="antes", de=p.de)
+                  for p, id_ in extras if desde <= p.inicio < hasta]
+    return sorted(del_plan + del_extras, key=lambda c: c.inicio_tema)[:MAX_CORTES]
