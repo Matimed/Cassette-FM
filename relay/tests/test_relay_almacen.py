@@ -8,7 +8,7 @@ import urllib.parse
 import asyncpg
 import pytest
 
-from cassette_relay.almacen import AlmacenMemoria, Invitacion
+from cassette_relay.almacen import AlmacenMemoria, Invitacion, SinCuentaNiPc
 from cassette_relay.almacen_pg import AlmacenPostgres
 from cassette_relay.piezas import Pieza
 
@@ -418,6 +418,25 @@ def test_invitacion_se_guarda_y_se_lista(almacen):
         assert fija == Invitacion(fija.id, ana.id, pc.id, "Lucía", False, ahora, None, None)
         assert temporal == Invitacion(temporal.id, ana.id, pc.id, "Asado", True, ahora, ahora + 1800, None)
         assert await a.invitaciones() == [(fija, "huella-a"), (temporal, "huella-b")]
+    almacen(escenario)
+
+
+def test_guardar_invitacion_sin_cuenta_o_pc_lo_dice(almacen):
+    """Con la cuenta o la PC ya borradas (o la PC de otra cuenta) no se guarda nada y el error es el mismo en los dos
+    almacenes."""
+    async def escenario(a):
+        ana = await a.crear_cuenta("ana", "Ana")
+        beto = await a.crear_cuenta("beto", "Beto")
+        pc = await a.agregar_pc(ana.id, "casa", "h1", True)
+        pc_beto = await a.agregar_pc(beto.id, "casa", "h2", True)
+        ahora = time.time()
+        for cuenta_id, pc_id in ((ana.id, 9999), (9999, pc.id), (ana.id, pc_beto.id)):
+            with pytest.raises(SinCuentaNiPc):
+                await a.guardar_invitacion(cuenta_id, pc_id, "x", False, "hu-x", ahora, None)
+        await a.borrar_pc(pc.id)
+        with pytest.raises(SinCuentaNiPc):
+            await a.guardar_invitacion(ana.id, pc.id, "x", False, "hu-x", ahora, None)
+        assert await a.invitaciones() == []
     almacen(escenario)
 
 

@@ -32,6 +32,10 @@ class Pc:
     publica: bool
 
 
+class SinCuentaNiPc(Exception):
+    """Se quiso guardar algo de una cuenta o de una PC que ya no existe (o que no son una de la otra)."""
+
+
 @dataclass(frozen=True)
 class Invitacion:
     id: int
@@ -98,7 +102,8 @@ class Almacen(Protocol):
 
     async def guardar_invitacion(self, cuenta_id: int, pc_id: int, nombre: str, control: bool, huella: str,
                                  creada: float, vence: float | None) -> Invitacion:
-        """La cuenta y la PC (que es de esa cuenta) tienen que existir (precondición de quien llama)."""
+        """Si la cuenta no existe, o la PC no existe o no es de esa cuenta (porque las borraron mientras tanto), no guarda
+        nada y lanza `SinCuentaNiPc`."""
 
     async def invitaciones(self, ahora: float | None = None) -> list[tuple[Invitacion, str]]:
         """Cada invitación con su huella, por id. Incluye las cortadas o vencidas hace menos de 24 h (respecto de
@@ -231,6 +236,9 @@ class AlmacenMemoria:
 
     async def guardar_invitacion(self, cuenta_id: int, pc_id: int, nombre: str, control: bool, huella: str,
                                  creada: float, vence: float | None) -> Invitacion:
+        pc = self._pcs.get(pc_id)
+        if cuenta_id not in self._cuentas or pc is None or pc[0].cuenta_id != cuenta_id:
+            raise SinCuentaNiPc()
         invitacion = Invitacion(self._nuevo_id(), cuenta_id, pc_id, nombre, control, creada, vence, None)
         self._invitaciones[invitacion.id] = (invitacion, huella)
         return invitacion

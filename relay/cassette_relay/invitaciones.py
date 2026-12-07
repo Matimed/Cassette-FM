@@ -11,6 +11,7 @@ en el almacén un día más (`cortada` o `vence`). Quien quiera enterarse de que
 avisarle a la PC o revocarle el TURN) se anota con `escuchar_cortes`: se la llama una sola vez por invitación, sea por
 `cortar`, por vencer (`revisar_vencidas`) o por la baja de su PC o de su cuenta.
 """
+import asyncio
 import hmac
 import logging
 import secrets
@@ -19,7 +20,7 @@ from collections.abc import Callable
 
 from aiohttp import web
 
-from .almacen import Almacen, Invitacion
+from .almacen import Almacen, Invitacion, SinCuentaNiPc
 from .cuentas import Cuentas, ErrorCuenta, _bytes, _huella
 from .emisoras_nuevas import TopePorHora
 
@@ -65,6 +66,9 @@ class Invitaciones:
             self._por_huella.pop(huella, None)
         return invitacion
 
+    def _pc_es_de(self, invitacion: Invitacion) -> bool:
+        return any(pc.id == invitacion.pc_id for pc in self._cuentas.pcs_de(invitacion.cuenta_id))
+
     def _vale(self, invitacion: Invitacion) -> bool:
         return invitacion.vigente(self._reloj()) and self._cuentas.cuenta(invitacion.cuenta_id) is not None
 
@@ -93,10 +97,15 @@ class Invitaciones:
         try:
             invitacion = await self._almacen.guardar_invitacion(
                 cuenta_id, pc_id, nombre, bool(control), huella, creada, None if segundos is None else creada + segundos)
+        except SinCuentaNiPc:                               # las borraron mientras se guardaba
+            raise ErrorCuenta(404, "esa PC ya no es de la cuenta") from None
         finally:
             self._en_camino[cuenta_id] -= 1
         if self._cuentas.cuenta(cuenta_id) is None:         # la borraron mientras se guardaba: el almacén la descartó
             raise ErrorCuenta(401, "la cuenta ya no existe")
+        if not self._pc_es_de(invitacion):                  # desasociaron la PC mientras se guardaba
+            await asyncio.shield(self._almacen.cortar_invitacion(invitacion.id, self._reloj()))     # por si la fila quedó
+            raise ErrorCuenta(404, "esa PC ya no es de la cuenta")
         self._guardar(invitacion, huella)
         return invitacion, secreto
 
@@ -108,9 +117,13 @@ class Invitaciones:
         huella = self._huellas[invitacion_id]
         self._soltar(invitacion_id)                 # sin ningún await antes: desde ya no vale, y un segundo corte da False
         try:
-            await self._almacen.cortar_invitacion(invitacion_id, self._reloj())
-        except BaseException:
-            if self._cuentas.cuenta(cuenta_id) is not None:     # el almacén sigue teniéndola vigente: la memoria coincide
+            # protegido: si cancelan al que corta, el almacén igual termina de anotar el corte
+            await asyncio.shield(self._almacen.cortar_invitacion(invitacion_id, self._reloj()))
+        except asyncio.CancelledError:
+            self._avisar_corte(invitacion)          # en memoria ya está cortada y la escritura sigue: nadie la revive
+            raise
+        except Exception:
+            if self._pc_es_de(invitacion):          # el almacén sigue teniéndola vigente: la memoria coincide
                 self._guardar(invitacion, huella)
             raise
         self._avisar_corte(invitacion)

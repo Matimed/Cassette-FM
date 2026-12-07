@@ -4,7 +4,7 @@ import time
 
 import pytest
 
-from cassette_relay.almacen import AlmacenMemoria
+from cassette_relay.almacen import AlmacenMemoria, SinCuentaNiPc
 from cassette_relay.app import CUENTAS
 from cassette_relay.config import Ajustes
 from cassette_relay.cuentas import Cuentas, ErrorCuenta
@@ -332,3 +332,83 @@ def test_el_sitio_revisa_las_vencidas_solo_y_se_anota_en_las_bajas(monkeypatch):
         assert cortadas == [inv]
     finally:
         relay.cerrar()
+
+
+# --- arreglos de la revisión del grupo 1 ---
+
+def test_crear_con_la_pc_desasociada_mientras_se_guarda_da_404_y_no_deja_nada():
+    async def escenario(m):
+        ana, pc = await m.cuenta()
+        await m.cuentas.asociar(await m.cuentas.link("pc", ana.id), "segunda")      # la cuenta sigue con otra PC
+        guardar = m.almacen.guardar_invitacion
+
+        async def guardando(*args):
+            invitacion = await guardar(*args)
+            await m.cuentas.borrar_pc(pc.id)           # la desasocian con la invitación ya guardada
+            return invitacion
+        m.almacen.guardar_invitacion = guardando
+        await _falla(m.invitaciones.crear(ana.id, pc.id, "x", False, "3h"), 404)
+        assert m.invitaciones.vigentes_de_cuenta(ana.id) == []
+        assert m.invitaciones.vigentes_de_pc(pc.id) == []
+        assert await m.almacen.invitaciones(m.ahora) == []
+    correr(escenario)
+
+
+def test_crear_con_el_almacen_sin_la_pc_da_404():
+    async def escenario(m):
+        ana, pc = await m.cuenta()
+
+        async def sin_pc(*args):
+            raise SinCuentaNiPc()
+        m.almacen.guardar_invitacion = sin_pc
+        await _falla(m.invitaciones.crear(ana.id, pc.id, "x", False, "3h"), 404)
+        assert m.invitaciones.vigentes_de_cuenta(ana.id) == []
+    correr(escenario)
+
+
+def test_cortar_cancelado_no_revive_y_el_almacen_termina_de_cortar():
+    async def escenario(m):
+        ana, pc = await m.cuenta()
+        inv, secreto = await m.invitaciones.crear(ana.id, pc.id, "x", True, "3h")
+        cortar = m.almacen.cortar_invitacion
+        suelta = asyncio.Event()
+
+        async def lento(*args):
+            await suelta.wait()
+            await cortar(*args)
+        m.almacen.cortar_invitacion = lento
+        tarea = asyncio.ensure_future(m.invitaciones.cortar(ana.id, inv.id))
+        await asyncio.sleep(0.01)
+        tarea.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await tarea
+        assert m.invitaciones.de_secreto(secreto) is None and m.invitaciones.vigente(inv.id) is None
+        assert m.cortadas == [inv]                       # la PC y el TURN se enteran igual
+        suelta.set()
+        await asyncio.sleep(0.01)
+        [(guardada, _)] = await m.almacen.invitaciones(m.ahora)
+        assert guardada.cortada == m.ahora               # el almacén lo terminó (la escritura está protegida)
+    correr(escenario)
+
+
+def test_cortar_que_falla_revive_solo_si_la_pc_sigue():
+    async def escenario(m):
+        ana, pc = await m.cuenta()
+        inv, secreto = await m.invitaciones.crear(ana.id, pc.id, "x", True, "3h")
+
+        async def falla(*args):
+            raise ConnectionError("la base no contesta")
+        m.almacen.cortar_invitacion = falla
+        with pytest.raises(ConnectionError):
+            await m.invitaciones.cortar(ana.id, inv.id)
+        assert m.invitaciones.de_secreto(secreto) == inv       # sigue vigente en el almacén y en memoria
+        assert m.cortadas == []
+
+        async def falla_y_desasocia(*args):
+            await m.cuentas.borrar_pc(pc.id)
+            raise ConnectionError("la base no contesta")
+        m.almacen.cortar_invitacion = falla_y_desasocia
+        with pytest.raises(ConnectionError):
+            await m.invitaciones.cortar(ana.id, inv.id)
+        assert m.invitaciones.vigente(inv.id) is None          # su PC ya no es de la cuenta: no se revive
+    correr(escenario)

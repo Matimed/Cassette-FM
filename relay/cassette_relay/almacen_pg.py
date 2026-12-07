@@ -5,7 +5,7 @@ import time
 
 import asyncpg
 
-from cassette_relay.almacen import GRACIA_INVITACIONES, Cuenta, EmisoraGuardada, Invitacion, Pc
+from cassette_relay.almacen import GRACIA_INVITACIONES, Cuenta, EmisoraGuardada, Invitacion, Pc, SinCuentaNiPc
 from cassette_relay.piezas import Pieza
 
 # se crean con IF NOT EXISTS: conectar a una base que ya tiene datos no los toca
@@ -167,10 +167,17 @@ class AlmacenPostgres:
 
     async def guardar_invitacion(self, cuenta_id: int, pc_id: int, nombre: str, control: bool, huella: str,
                                  creada: float, vence: float | None) -> Invitacion:
-        fila = await self._pool.fetchrow(
-            "INSERT INTO invitaciones (cuenta_id, pc_id, nombre, control, huella, creada, vence) "
-            "VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id, cuenta_id, pc_id, nombre, control, creada, vence, cortada",
-            cuenta_id, pc_id, nombre, control, huella, creada, vence)
+        # la PC tiene que ser de la cuenta (la clave foránea sola no lo exige), y las dos tienen que existir
+        try:
+            fila = await self._pool.fetchrow(
+                "INSERT INTO invitaciones (cuenta_id, pc_id, nombre, control, huella, creada, vence) "
+                "SELECT $1::bigint, p.id, $3::text, $4::boolean, $5::text, $6::double precision, $7::double precision FROM pcs p WHERE p.id = $2 AND p.cuenta_id = $1 "
+                "RETURNING id, cuenta_id, pc_id, nombre, control, creada, vence, cortada",
+                cuenta_id, pc_id, nombre, control, huella, creada, vence)
+        except asyncpg.ForeignKeyViolationError:
+            raise SinCuentaNiPc() from None
+        if fila is None:
+            raise SinCuentaNiPc()
         return _invitacion(fila)
 
     async def invitaciones(self, ahora: float | None = None) -> list[tuple[Invitacion, str]]:

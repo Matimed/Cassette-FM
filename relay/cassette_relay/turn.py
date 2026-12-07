@@ -28,7 +28,11 @@ TTL = 3600                   # s de validez de las credenciales que pide el siti
 CACHE = 30 * 60              # s que el sitio reusa las que ya tiene (a las que les queda la mitad de vida)
 REINTENTO = 60               # s que se espera para volver a pedirlas después de un fallo
 PEDIDOS_POR_HORA = 20        # pedidos nuevos a Cloudflare por hora y por cuenta; pasado esto, esa cuenta recibe solo STUN
-TTL_INVITADO = 900           # s de validez de las credenciales de un invitado: alcanzan para negociar y se revocan al cortar
+# s de validez de las credenciales de un invitado: alcanzan para negociar y se revocan al cortar.
+# RIESGO por verificar en la prueba real: si Cloudflare no deja refrescar la reserva TURN con credenciales vencidas, el
+# audio de un invitado se cortaría a los ~15 min. La web del invitado reintenta sola con credenciales nuevas (pide un
+# `GET /api/webrtc/ice` por intento), pero hay que comprobar que ese reintento realmente retoma la escucha.
+TTL_INVITADO = 900
 _PLAZO = aiohttp.ClientTimeout(total=5)
 _PREFIJOS = ("stun:", "turn:", "turns:")
 _PREFIJOS_TURN = ("turn:", "turns:")
