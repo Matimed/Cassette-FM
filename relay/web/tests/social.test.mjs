@@ -4,6 +4,7 @@ import {
   cadenaDeRuta, filasAhora, rotuloCadena, emisorasDelDial, esLaQueSuena, puedeSintonizar,
   textoOyentes, disponible, SOLO_PREMIUM, textoTrafico, textoPiezas, textoPista, avisoNuevo, conPc, crearVigia,
   nombreValido, idDePlaylist, vocesDeIdioma, cuerpoNuevaEmisora, hayPublicadora, textoCreando,
+  WEBRTC_EN_IOS, esIos, usarWebrtc, conStereo, esperarCandidatos, textoVia,
 } from "../social.js";
 
 const CADENAS = {
@@ -289,4 +290,130 @@ test("test_hay_publicadora_y_texto_creando", () => {
   assert.equal(hayPublicadora({ receptores: [] }), false);
   assert.equal(hayPublicadora(null), false);
   assert.equal(textoCreando("Rock"), "Creando Rock…");
+});
+
+/* ---------- audio directo por WebRTC ---------- */
+
+const CHROME_ANDROID = { userAgent: "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36", platform: "Linux armv81", maxTouchPoints: 5, RTCPeerConnection: class {} };
+const IPHONE = { userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 Version/18.1 Mobile/15E148 Safari/604.1", platform: "iPhone", maxTouchPoints: 5, RTCPeerConnection: class {} };
+const IPAD_COMO_MAC = { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/18.1 Safari/605.1.15", platform: "MacIntel", maxTouchPoints: 5, RTCPeerConnection: class {} };
+const MAC = { userAgent: IPAD_COMO_MAC.userAgent, platform: "MacIntel", maxTouchPoints: 0, RTCPeerConnection: class {} };
+const ESCRITORIO = { userAgent: "Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0", platform: "Linux x86_64", maxTouchPoints: 0, RTCPeerConnection: class {} };
+
+test("test_webrtc_en_ios_empieza_apagado", () => {
+  assert.equal(WEBRTC_EN_IOS, false);
+});
+
+test("test_es_ios", () => {
+  assert.equal(esIos(IPHONE), true);
+  assert.equal(esIos({ ...IPHONE, userAgent: "Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X)", platform: "iPad" }), true);
+  assert.equal(esIos({ ...IPHONE, userAgent: "Mozilla/5.0 (iPod touch; CPU iPhone OS 15_0 like Mac OS X)", platform: "iPod" }), true);
+  assert.equal(esIos(IPAD_COMO_MAC), true);           // iPadOS se presenta como Mac, pero con pantalla táctil
+  assert.equal(esIos(MAC), false);
+  assert.equal(esIos(CHROME_ANDROID), false);
+  assert.equal(esIos(ESCRITORIO), false);
+  assert.equal(esIos({}), false);
+  assert.equal(esIos(null), false);
+});
+
+test("test_usar_webrtc_pide_que_la_pc_lo_anuncie_y_que_el_navegador_pueda", () => {
+  assert.equal(usarWebrtc({ webrtc: true }, CHROME_ANDROID), true);
+  assert.equal(usarWebrtc({ webrtc: true }, ESCRITORIO), true);
+  assert.equal(usarWebrtc({ webrtc: true }, MAC), true);
+  assert.equal(usarWebrtc({ webrtc: false }, CHROME_ANDROID), false);
+  assert.equal(usarWebrtc({}, CHROME_ANDROID), false);            // una PC vieja no lo anuncia
+  assert.equal(usarWebrtc({ webrtc: "si" }, CHROME_ANDROID), false);
+  assert.equal(usarWebrtc(null, CHROME_ANDROID), false);
+  assert.equal(usarWebrtc(undefined, CHROME_ANDROID), false);
+  assert.equal(usarWebrtc({ webrtc: true }, { ...CHROME_ANDROID, RTCPeerConnection: undefined }), false);
+  assert.equal(usarWebrtc({ webrtc: true }, null), false);
+});
+
+test("test_usar_webrtc_en_ios_solo_con_la_constante", () => {
+  assert.equal(usarWebrtc({ webrtc: true }, IPHONE), WEBRTC_EN_IOS);
+  assert.equal(usarWebrtc({ webrtc: true }, IPAD_COMO_MAC), WEBRTC_EN_IOS);
+  assert.equal(usarWebrtc({ webrtc: true }, IPHONE, true), true);          // el tercer parámetro es el valor de la constante
+  assert.equal(usarWebrtc({ webrtc: false }, IPHONE, true), false);
+  assert.equal(usarWebrtc({ webrtc: true }, IPHONE, false), false);
+});
+
+const SDP = (lineas) => lineas.join("\r\n") + "\r\n";
+const CABECERA = ["v=0", "o=- 1 2 IN IP4 127.0.0.1", "s=-", "t=0 0", "m=audio 9 UDP/TLS/RTP/SAVPF 111 63 9", "c=IN IP4 0.0.0.0", "a=recvonly"];
+
+test("test_con_stereo_agrega_a_la_linea_fmtp_de_opus", () => {
+  const sdp = SDP([...CABECERA, "a=rtpmap:111 opus/48000/2", "a=fmtp:111 minptime=10;useinbandfec=1", "a=rtpmap:9 G722/8000"]);
+  assert.equal(conStereo(sdp), SDP([...CABECERA, "a=rtpmap:111 opus/48000/2",
+    "a=fmtp:111 minptime=10;useinbandfec=1;stereo=1;sprop-stereo=1", "a=rtpmap:9 G722/8000"]));
+});
+
+test("test_con_stereo_crea_la_linea_fmtp_si_no_hay", () => {
+  const sdp = SDP([...CABECERA, "a=rtpmap:111 opus/48000/2", "a=rtpmap:9 G722/8000"]);
+  assert.equal(conStereo(sdp), SDP([...CABECERA, "a=rtpmap:111 opus/48000/2", "a=fmtp:111 stereo=1;sprop-stereo=1",
+    "a=rtpmap:9 G722/8000"]));
+});
+
+test("test_con_stereo_no_duplica_ni_pisa_lo_que_ya_dice", () => {
+  const ya = SDP([...CABECERA, "a=rtpmap:111 opus/48000/2", "a=fmtp:111 minptime=10;stereo=1;sprop-stereo=1"]);
+  assert.equal(conStereo(ya), ya);
+  assert.equal(conStereo(conStereo(ya)), ya);
+  const mono = SDP([...CABECERA, "a=rtpmap:111 opus/48000/2", "a=fmtp:111 stereo=0;sprop-stereo=0;useinbandfec=1"]);
+  assert.equal(conStereo(mono), SDP([...CABECERA, "a=rtpmap:111 opus/48000/2", "a=fmtp:111 stereo=1;sprop-stereo=1;useinbandfec=1"]));
+  const parcial = SDP([...CABECERA, "a=rtpmap:111 opus/48000/2", "a=fmtp:111 stereo=1"]);
+  assert.equal(conStereo(parcial), SDP([...CABECERA, "a=rtpmap:111 opus/48000/2", "a=fmtp:111 stereo=1;sprop-stereo=1"]));
+});
+
+test("test_con_stereo_toma_el_payload_de_opus_sea_el_que_sea", () => {
+  const sdp = SDP([...CABECERA, "a=rtpmap:63 OPUS/48000/2", "a=fmtp:111 otra=cosa", "a=fmtp:63 minptime=10"]);
+  const r = conStereo(sdp);
+  assert.ok(r.includes("a=fmtp:63 minptime=10;stereo=1;sprop-stereo=1\r\n"));
+  assert.ok(r.includes("a=fmtp:111 otra=cosa\r\n"));            // el de otro códec no se toca
+});
+
+test("test_con_stereo_respeta_los_saltos_de_linea_y_lo_que_no_es_opus", () => {
+  const con_lf = "v=0\na=rtpmap:111 opus/48000/2\na=fmtp:111 minptime=10\n";
+  assert.equal(conStereo(con_lf), "v=0\na=rtpmap:111 opus/48000/2\na=fmtp:111 minptime=10;stereo=1;sprop-stereo=1\n");
+  const sin_opus = SDP([...CABECERA, "a=rtpmap:9 G722/8000"]);
+  assert.equal(conStereo(sin_opus), sin_opus);
+  assert.equal(conStereo(""), "");
+  assert.equal(conStereo(null), null);
+});
+
+/** Un `RTCPeerConnection` de mentira, con lo que usa `esperarCandidatos`. */
+function conexionFalsa(estado = "gathering") {
+  const oyentes = new Set();
+  return {
+    iceGatheringState: estado,
+    addEventListener(tipo, f) { if (tipo === "icegatheringstatechange") oyentes.add(f); },
+    removeEventListener(tipo, f) { oyentes.delete(f); },
+    cambiar(nuevo) { this.iceGatheringState = nuevo; for (const f of [...oyentes]) f(); },
+    oyentes: () => oyentes.size,
+  };
+}
+
+test("test_esperar_candidatos_ya_completos", async () => {
+  assert.equal(await esperarCandidatos(conexionFalsa("complete"), 50), "completos");
+});
+
+test("test_esperar_candidatos_hasta_que_se_completan", async () => {
+  const pc = conexionFalsa();
+  const espera = esperarCandidatos(pc, 5000);
+  pc.cambiar("gathering");                       // cambios que no son el final no la terminan
+  setTimeout(() => pc.cambiar("complete"), 10);
+  assert.equal(await espera, "completos");
+  assert.equal(pc.oyentes(), 0);                 // no deja oyentes colgados
+});
+
+test("test_esperar_candidatos_con_tope", async () => {
+  const pc = conexionFalsa();
+  const antes = Date.now();
+  assert.equal(await esperarCandidatos(pc, 40), "tope");
+  assert.ok(Date.now() - antes >= 35);
+  assert.equal(pc.oyentes(), 0);
+});
+
+test("test_texto_via", () => {
+  assert.deepEqual(textoVia("directo"), { texto: "directo", ayuda: "El audio llega directo desde tu PC" });
+  assert.deepEqual(textoVia("sitio"), { texto: "por el sitio", ayuda: "El audio pasa por el sitio" });
+  assert.deepEqual(textoVia("conectando"), { texto: "", ayuda: "" });
+  assert.deepEqual(textoVia(null), { texto: "", ayuda: "" });
 });

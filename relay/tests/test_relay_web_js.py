@@ -38,3 +38,19 @@ def test_la_web_nunca_pinta_con_innerhtml_lo_que_viene_de_la_pc():
     assert not any(palabra in social for palabra in ("innerHTML", "insertAdjacentHTML", "outerHTML", "eval(", "new Function"))
     nueva = html[html.index("function opcion("):html.index("function cerrarNueva")]
     assert "o.text = texto" in nueva and "textContent" in nueva and "innerHTML" not in nueva
+
+
+def test_la_pagina_arma_el_audio_directo_y_cae_al_stream():
+    """El audio directo (WebRTC) no puede romper el stream ni pintar lo que viene de afuera con HTML."""
+    html = (WEB / "index.html").read_text(encoding="utf-8")
+    for pieza in ('"/api/webrtc/ice"', '"/api/webrtc"', 'direction: "recvonly"', "conStereo(oferta.sdp)", "esperarCandidatos(pc,",
+                  "PLAZO_DIRECTO = 8000", "TOPE_CANDIDATOS = 3000", "usarWebrtc(radioDe()", "crearVigia(8000)", "function reconectar()"):
+        assert pieza in html, pieza
+    assert "WEBRTC_EN_IOS = false" in (WEB / "social.js").read_text(encoding="utf-8")
+    # el vigía del stream no vigila lo directo
+    assert 'via === "sitio" && !sinAudio' in html
+    # el indicador se pinta con textContent
+    assert '$("via").textContent' in html and "innerHTML" not in html[html.index("function ponerVia"):html.index("function abrirStream")]
+    # el service worker no cachea ni intercepta nada: la señalización y el audio no pasan por él
+    sw = (WEB / "sw.js").read_text(encoding="utf-8")
+    assert "caches" not in sw and "respondWith" not in sw

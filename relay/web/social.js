@@ -194,3 +194,72 @@ export function cuerpoNuevaEmisora({ nombre, origen, link, carpeta, voz, idioma 
 export const hayPublicadora = (estado) => !!estado && (estado.receptores || []).some((r) => r.publica === true);
 
 export const textoCreando = (nombre) => "Creando " + nombre + "…";
+
+/* ---------- audio directo por WebRTC ---------- */
+
+/** Mientras sea `false`, iPhone y iPad (y el iPad que se presenta como Mac) siguen con el stream: el audio directo con la
+ * pantalla bloqueada no está probado ahí. Se prende cuando se pruebe. */
+export const WEBRTC_EN_IOS = false;
+
+/** iPhone, iPad o iPod; también el iPadOS que se presenta como Mac pero tiene pantalla táctil. `navegador` es lo que tiene
+ * `navigator` (`userAgent`, `platform`, `maxTouchPoints`). */
+export function esIos(navegador) {
+  if (!navegador) return false;
+  if (/iPhone|iPad|iPod/.test(navegador.userAgent || "")) return true;
+  return navegador.platform === "MacIntel" && navegador.maxTouchPoints > 1;
+}
+
+/** Si esta web intenta el audio directo: la PC lo anuncia (`radio.webrtc`), el navegador tiene `RTCPeerConnection` (en
+ * `navegador`, junto a lo de `esIos`) y no es iOS salvo `enIos`. Sin eso, el stream del sitio. */
+export function usarWebrtc(radio, navegador, enIos = WEBRTC_EN_IOS) {
+  if (!radio || radio.webrtc !== true || !navegador || !navegador.RTCPeerConnection) return false;
+  return enIos || !esIos(navegador);
+}
+
+/** El SDP con Opus estéreo: sin `stereo=1` en el `fmtp` el navegador decodifica en mono lo que la PC manda en estéreo.
+ * Agrega `stereo=1;sprop-stereo=1` al `a=fmtp` de cada payload de Opus (o crea la línea) y no toca lo demás. */
+export function conStereo(sdp) {
+  if (typeof sdp !== "string") return sdp;
+  const fin = sdp.includes("\r\n") ? "\r\n" : "\n";
+  const lineas = sdp.split(fin);
+  const opus = new Set();
+  for (const l of lineas) { const m = /^a=rtpmap:(\d+) opus\//i.exec(l); if (m) opus.add(m[1]); }
+  if (!opus.size) return sdp;
+  const hechos = new Set(), salida = [];
+  const estereo = (params) => {
+    const hay = new Map(params.split(";").map((p) => p.trim()).filter(Boolean).map((p) => [p.split("=")[0], p]));
+    hay.set("stereo", "stereo=1"); hay.set("sprop-stereo", "sprop-stereo=1");
+    return [...hay.values()].join(";");
+  };
+  for (const l of lineas) {
+    const f = /^a=fmtp:(\d+) (.*)$/.exec(l);
+    if (f && opus.has(f[1])) { salida.push("a=fmtp:" + f[1] + " " + estereo(f[2])); hechos.add(f[1]); } else salida.push(l);
+  }
+  const con = [];
+  for (const l of salida) {
+    con.push(l);
+    const m = /^a=rtpmap:(\d+) opus\//i.exec(l);
+    if (m && !hechos.has(m[1])) { con.push("a=fmtp:" + m[1] + " stereo=1;sprop-stereo=1"); hechos.add(m[1]); }
+  }
+  return con.join(fin);
+}
+
+/** Espera a que la conexión termine de juntar candidatos (sin trickle: van todos en la oferta). Devuelve "completos", o
+ * "tope" si pasaron `tope` ms (se manda con los que haya). No deja oyentes colgados. */
+export function esperarCandidatos(pc, tope) {
+  return new Promise((resolver) => {
+    if (pc.iceGatheringState === "complete") { resolver("completos"); return; }
+    let timer = 0;
+    const terminar = (motivo) => { clearTimeout(timer); pc.removeEventListener("icegatheringstatechange", cambio); resolver(motivo); };
+    const cambio = () => { if (pc.iceGatheringState === "complete") terminar("completos"); };
+    timer = setTimeout(() => terminar("tope"), tope);
+    pc.addEventListener("icegatheringstatechange", cambio);
+  });
+}
+
+/** El indicador de por dónde llega el audio: `directo` (WebRTC desde la PC) o `sitio` (el stream); mientras conecta, nada. */
+export function textoVia(via) {
+  if (via === "directo") return { texto: "directo", ayuda: "El audio llega directo desde tu PC" };
+  if (via === "sitio") return { texto: "por el sitio", ayuda: "El audio pasa por el sitio" };
+  return { texto: "", ayuda: "" };
+}

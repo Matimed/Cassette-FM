@@ -23,6 +23,7 @@ from .piezas import Piezas
 from .presencia import directorio, escuchando
 from .receptores import Receptor, Receptores
 from .trafico import Trafico
+from .turn import TURN
 
 _log = logging.getLogger("cassette_relay.api")
 
@@ -30,9 +31,12 @@ COOKIE = "sesion"
 CUENTA = web.RequestKey("cuenta", Cuenta)    # la cuenta de la sesión, en cada pedido a /api/ que la pide
 _SIN_SESION = ("/api/registro", "/api/asociar")
 _MAX_CUERPO = 4 * 1024          # los pedidos JSON son chicos
+_MAX_CUERPO_WEBRTC = 48 * 1024  # una oferta de 16 KB con las comillas y los saltos de línea escapados del JSON
+OFERTAS_POR_MINUTO = 10         # ofertas WebRTC por minuto y por cuenta
 _SNDBUF_OYENTE = 16 * 1024     # chico: que el atraso de un oyente lento se vea en su cola y no en el kernel
 _BLOQUEADO = "demasiados intentos: probá de nuevo en un minuto"
 _FUERA_DE_LINEA = "la radio está fuera de línea"
+_DEMASIADAS_OFERTAS = "demasiadas conexiones directas en el último minuto: probá de nuevo en un rato"
 _SIN_PUBLICADORA = "tu PC que publica no está en línea"
 
 
@@ -54,12 +58,12 @@ async def _leer_acotado(request: web.Request, maximo: int) -> bytes | None:
             return None
 
 
-async def _json(request: web.Request) -> tuple[dict | None, web.Response | None]:
-    """El cuerpo JSON (un objeto; vacío da `{}`), o una respuesta de error: 415 si no es JSON, 413 si pasa de 4 KB,
-    400 si está roto o no es un objeto."""
+async def _json(request: web.Request, maximo: int = _MAX_CUERPO) -> tuple[dict | None, web.Response | None]:
+    """El cuerpo JSON (un objeto; vacío da `{}`), o una respuesta de error: 415 si no es JSON, 413 si pasa de 4 KB (o de
+    `maximo`), 400 si está roto o no es un objeto."""
     if request.content_type != "application/json":
         return None, _error(415, "el pedido tiene que ser JSON")
-    crudo = await _leer_acotado(request, _MAX_CUERPO)
+    crudo = await _leer_acotado(request, maximo)
     if crudo is None:
         return None, _error(413, "pedido demasiado grande")
     if not crudo:
@@ -143,6 +147,7 @@ class Api:
         self._trafico = trafico
         self._piezas = piezas
         self._creadas = emisoras_nuevas.TopePorHora()      # emisoras nuevas por hora y por cuenta
+        self._ofertas = emisoras_nuevas.TopePorHora(OFERTAS_POR_MINUTO, ventana=60)    # ofertas WebRTC por minuto y por cuenta
 
     def rutas(self, app: web.Application) -> None:
         app.middlewares.append(self._middleware)
@@ -156,6 +161,8 @@ class Api:
         r.add_post("/api/sintonizar", self.sintonizar)
         r.add_get("/api/origenes", self.origenes)
         r.add_post("/api/emisoras", self.crear_emisora)
+        r.add_get("/api/webrtc/ice", self.webrtc_ice)
+        r.add_post("/api/webrtc", self.webrtc)
         r.add_get("/api/cadenas", self.cadenas)
         r.add_get("/api/presencia", self.presencia)
         r.add_post("/api/siguiente", self.siguiente)
@@ -485,6 +492,38 @@ class Api:
         self._creadas.contar(cuenta.id)
         _log.info("%s pidió crear la emisora «%s» desde la web", cuenta.usuario, campos["nombre"])
         status, respuesta = await publicadora.orden("crear_emisora", **campos)
+        return web.json_response(respuesta, status=status)
+
+    # --- audio directo por WebRTC ---
+
+    async def webrtc_ice(self, request: web.Request) -> web.Response:
+        """Los `iceServers` para armar la conexión: STUN y, si el sitio tiene la clave de Cloudflare, TURN con credenciales
+        de 1 h. Nunca se guardan en el navegador."""
+        return web.json_response({"iceServers": await request.app[TURN].ice_servers()},
+                                 headers={"Cache-Control": "no-store"})
+
+    async def webrtc(self, request: web.Request) -> web.Response:
+        """Le pasa la oferta de la web al receptor elegido (o al de `?pc=`) como la orden `webrtc` y devuelve su respuesta
+        `{ok, sdp}`. El sitio solo señaliza: el audio va directo de la PC al navegador. El SDP (de texto, hasta 16 KB) se
+        valida acá y otra vez en la PC, y no se loguea (trae direcciones IP). 10 ofertas por minuto y por cuenta."""
+        cuerpo, error = await _json(request, _MAX_CUERPO_WEBRTC)
+        if error is not None:
+            return error
+        sdp = cuerpo.get("sdp")
+        if not isinstance(sdp, str) or not sdp.startswith("v=0"):
+            return _error(400, "sdp: el texto de la oferta")
+        if not emisoras_nuevas.sdp_valido(sdp):
+            return _error(413, "la oferta es demasiado grande")
+        receptor = self._receptor(request)
+        if isinstance(receptor, web.Response):
+            return receptor
+        if receptor is None:
+            return _error(503, _FUERA_DE_LINEA)
+        cuenta = request[CUENTA]
+        if not self._ofertas.disponible(cuenta.id):
+            return _error(429, _DEMASIADAS_OFERTAS)
+        self._ofertas.contar(cuenta.id)
+        status, respuesta = await receptor.orden("webrtc", sdp=sdp, ice_servers=await request.app[TURN].ice_servers())
         return web.json_response(respuesta, status=status)
 
     # --- cadenas y presencia ---

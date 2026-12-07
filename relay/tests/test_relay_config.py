@@ -181,3 +181,23 @@ def test_un_limite_en_cero_es_sin_limite():
 def test_limites_diarios_invalidos(extra):
     with pytest.raises(ErrorConfig, match=next(iter(extra))):
         desde_entorno({**BASE, **extra})
+
+
+def test_turn_de_cloudflare_es_opcional():
+    a = desde_entorno(BASE)
+    assert a.cf_turn_key_id is None and a.cf_turn_key_secret is None and a.espera_webrtc == 15.0
+    a = desde_entorno({**BASE, "CF_TURN_KEY_ID": " 0123abcd ", "CF_TURN_KEY_SECRET": " secreto-de-cf "})
+    assert (a.cf_turn_key_id, a.cf_turn_key_secret) == ("0123abcd", "secreto-de-cf")
+    assert "secreto-de-cf" not in repr(a)
+    assert desde_entorno({**BASE, "CF_TURN_KEY_ID": " ", "CF_TURN_KEY_SECRET": ""}).cf_turn_key_id is None
+
+
+@pytest.mark.parametrize("env", [
+    {"CF_TURN_KEY_ID": "0123abcd"},
+    {"CF_TURN_KEY_SECRET": "secreto-de-cf"},
+    {"CF_TURN_KEY_ID": "../../otra", "CF_TURN_KEY_SECRET": "secreto-de-cf"},
+])
+def test_turn_de_cloudflare_pide_las_dos_y_una_clave_valida(env):
+    with pytest.raises(ErrorConfig) as e:
+        desde_entorno({**BASE, **env})
+    assert "secreto-de-cf" not in str(e.value) and "../" not in str(e.value)

@@ -13,7 +13,12 @@ Crear emisoras desde la web (dos mensajes nuevos; un sitio o una PC viejos los i
 - `crear_emisora {id, nombre, spotify: <id>}` o `{id, nombre, carpeta: <id>, voz?, idioma?}`, del sitio a la PC que publica
   de la cuenta (nunca al receptor elegido): sale de `POST /api/emisoras`, ya validado y con el tope de 10 por hora. La PC
   vuelve a validar todo y contesta enseguida `resultado {ok}` («aceptada», se crea en segundo plano) o `{ok: false, error}`
-  con un texto fijo; el resultado final llega por el `aviso` de su estado."""
+  con un texto fijo; el resultado final llega por el `aviso` de su estado.
+
+Audio directo por WebRTC (ntqx): `webrtc {id, sdp, ice_servers}`, del sitio al receptor que pidió la web (sale de
+`POST /api/webrtc`, con el SDP de la oferta y los `iceServers` que armó `turn.py`). La PC contesta `resultado {ok, sdp}` con
+la respuesta ya con sus candidatos, o `{ok: false, error}`; se espera `espera_webrtc` s (la negociación tarda más que una
+orden común). El SDP no se loguea. La PC anuncia `webrtc: true` en su estado cuando puede (solo `true` vale)."""
 import asyncio
 import collections
 import contextvars
@@ -31,7 +36,7 @@ from aiohttp import WSMsgType, web
 from .almacen import Pc
 from .config import CALIDADES, PROTOCOLO, Ajustes
 from .cuentas import Cuentas
-from .emisoras_nuevas import origenes_validos
+from .emisoras_nuevas import origenes_validos, sdp_valido
 from .oyentes import Oyentes
 from .piezas import Piezas
 from .presencia import directorio, escuchando, sintonia_de, sintonia_valida, version
@@ -277,7 +282,7 @@ class Receptor:
         self._ordenes[ident] = futuro
         self._control.mandar({"tipo": tipo, "id": ident, **campos})
         try:
-            resultado = await asyncio.wait_for(futuro, self._a.espera_orden)
+            resultado = await asyncio.wait_for(futuro, self._a.espera_webrtc if tipo == "webrtc" else self._a.espera_orden)
         except TimeoutError:
             _log.warning("la PC %d no contestó la orden %s a tiempo", self.pc.id, tipo)
             return 504, {"error": "la radio no contestó"}
@@ -286,7 +291,13 @@ class Receptor:
         if resultado is None:
             return 503, {"error": "la radio se desconectó"}
         if resultado.get("ok") is True:
-            return 200, {"ok": True}
+            if tipo != "webrtc":
+                return 200, {"ok": True}
+            sdp = resultado.get("sdp")        # la respuesta de la PC: lo que no es un SDP de texto razonable no sale a la web
+            if not sdp_valido(sdp):
+                _log.warning("la PC %d contestó una respuesta WebRTC inválida", self.pc.id)
+                return 502, {"error": "la radio contestó algo que no se entiende"}
+            return 200, {"ok": True, "sdp": sdp}
         return 409, {"error": str(resultado.get("error") or "la radio no pudo hacerlo")[:200]}
 
     def _mandar_demanda(self, calidades: list[int]) -> None:
@@ -649,6 +660,8 @@ class Receptor:
             self._aviso_desde = self._reloj() - nuevo["aviso"]["hace"] if nuevo["aviso"] is not None else None
         if "fuera_del_aire" in nuevo:                        # una emisora MP3 ajena sin piezas: la web lo muestra tal cual
             nuevo["fuera_del_aire"] = nuevo["fuera_del_aire"] is True
+        if "webrtc" in nuevo:                                # solo `true` lo anuncia
+            nuevo["webrtc"] = nuevo["webrtc"] is True
         if "spotify" in nuevo:                               # solo `false` lo apaga: una PC vieja no lo manda y se ve con Spotify
             nuevo["spotify"] = nuevo["spotify"] is not False
         if "desfase_reloj" in nuevo:

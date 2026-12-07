@@ -99,6 +99,10 @@
   #cal-web { display: flex; background: #ffffff12; border-radius: calc(99 * var(--u)); padding: calc(3 * var(--u)); }
   #cal-web button { padding: calc(7 * var(--u)) calc(14 * var(--u)); border-radius: calc(99 * var(--u)); font-size: .85rem; color: var(--tenue); }
   #cal-web button.sel { background: #ffffff2b; color: #fff; }
+  #via { align-self: center; font-size: .78rem; color: var(--tenue); }
+  #via:empty, #via-menu:empty { display: none; }
+  #via-menu { padding: calc(6 * var(--u)) calc(10 * var(--u)); font-size: .85rem; color: var(--tenue); }
+  body.directo #cal-web, body.directo #cal-menu, body.directo #cal-titulo { display: none; }     /* la calidad es solo del stream: Opus va fijo */
   #salir { padding: calc(9 * var(--u)) calc(16 * var(--u)); border-radius: calc(99 * var(--u)); background: #ffffff12; font-size: .85rem; color: var(--tenue); }
   #salir:hover { background: #ffffff26; color: #fff; }
 
@@ -211,8 +215,9 @@
   </header>
 
   <div id="menu" hidden>
-    <h2>Calidad</h2>
+    <h2 id="cal-titulo">Calidad</h2>
     <div id="cal-menu"></div>
+    <div id="via-menu" role="status"></div>
     <hr>
     <div id="bloque-instalar" hidden><button id="instalar">Instalar app</button><hr></div>
     <button id="sumar-menu">Sumar una PC</button>
@@ -278,6 +283,7 @@
         <button class="redondo" id="siguiente" aria-label="Emisora siguiente"><svg class="i"><use href="#i-sig"/></svg></button>
       </div>
       <div id="cal-web" role="group" aria-label="Calidad"></div>
+      <span id="via" role="status"></span>
       <button id="sumar-btn">Sumar una PC</button>
       <button id="nueva-btn" hidden>Nueva emisora…</button>
     </div>
@@ -292,7 +298,7 @@
 <div id="aviso" role="status"></div>
 
 <script type="module">
-import { cadenaDeRuta, filasAhora, rotuloCadena, emisorasDelDial, esLaQueSuena, puedeSintonizar, textoOyentes, disponible, SOLO_PREMIUM, textoTrafico, textoPiezas, textoPista, avisoNuevo, conPc, crearVigia, vocesDeIdioma, cuerpoNuevaEmisora, hayPublicadora, textoCreando } from "/web/social.js";
+import { cadenaDeRuta, filasAhora, rotuloCadena, emisorasDelDial, esLaQueSuena, puedeSintonizar, textoOyentes, disponible, SOLO_PREMIUM, textoTrafico, textoPiezas, textoPista, avisoNuevo, conPc, crearVigia, usarWebrtc, conStereo, esperarCandidatos, textoVia, vocesDeIdioma, cuerpoNuevaEmisora, hayPublicadora, textoCreando } from "/web/social.js";
 
 const $ = (id) => document.getElementById(id);
 const audio = $("audio"), fila = $("fila");
@@ -355,18 +361,106 @@ function aplicarVolumen() {
   if (ganancia) { ganancia.gain.value = volumen / 100; if (ganancia.ctx.state === "suspended") ganancia.ctx.resume(); }
 }
 
-function abrirAudio() {
+// El audio llega de dos maneras. Directo: WebRTC desde la PC al navegador (el sitio solo hace de señalización), si la PC lo
+// anuncia y el navegador puede. Por el sitio: el stream MP3 de siempre (`/api/escuchar`), que es también el respaldo cuando lo
+// directo no se arma. `via` dice cuál suena: "directo", "sitio" o "conectando" (se está armando lo directo).
+let via = "sitio", soloStream = false;      // `soloStream`: lo directo falló o se cayó; se vuelve a intentar al pausar y tocar, o al cambiar de red
+let rtc = null, generacion = 0, timerPlazo = 0, timerCaida = 0, timerEstable = 0, reintentoDirecto = false;
+const PLAZO_DIRECTO = 8000;       // ms para que la conexión directa llegue a `connected`; si no, cae al stream
+const TOPE_CANDIDATOS = 3000;     // ms que se espera a que el navegador junte sus candidatos antes de mandar la oferta
+const CAIDA_DIRECTO = 5000;       // ms en `disconnected` antes de darla por caída
+const entornoWebrtc = () => ({ userAgent: navigator.userAgent, platform: navigator.platform, maxTouchPoints: navigator.maxTouchPoints, RTCPeerConnection: window.RTCPeerConnection });
+const quiereDirecto = () => !soloStream && usarWebrtc(radioDe(), entornoWebrtc());
+function ponerVia(nueva) {
+  via = nueva;
+  const t = textoVia(via), ver = escuchando && t.texto !== "";
+  $("via").textContent = $("via-menu").textContent = ver ? t.texto : "";
+  $("via").title = $("via-menu").title = ver ? t.ayuda : "";
+  document.body.classList.toggle("directo", escuchando && via === "directo");
+}
+function abrirStream() {
+  cerrarDirecto();
+  audio.srcObject = null;
   audio.src = conPc("/api/escuchar?calidad=" + calidad + "&t=" + Date.now(), pcElegida);
   audio.play().catch(() => {});
+  ponerVia("sitio");
 }
-function cerrarAudio() { audio.pause(); audio.removeAttribute("src"); audio.load(); }
+function cerrarStream() { audio.pause(); audio.removeAttribute("src"); audio.srcObject = null; audio.load(); }
+function abrirAudio() {
+  if (quiereDirecto()) abrirDirecto(); else abrirStream();
+}
+function cerrarAudio() { cerrarDirecto(); cerrarStream(); ponerVia("sitio"); }
+function cerrarDirecto() {
+  generacion++;                       // lo que quedó en vuelo (pedidos, esperas) ya no vale
+  clearTimeout(timerPlazo); clearTimeout(timerCaida); clearTimeout(timerEstable);
+  const pc = rtc; rtc = null;
+  if (pc) { pc.ontrack = pc.onconnectionstatechange = null; try { pc.close(); } catch {} }
+}
+// Lo directo no se pudo (o se cayó): se sigue con el stream y no se insiste hasta que la persona pause, o cambie la red.
+function caerAlStream() {
+  if (!escuchando) return;
+  soloStream = true; reintentoDirecto = false;
+  abrirStream();
+}
+async function abrirDirecto() {
+  cerrarDirecto(); cerrarStream();
+  const mia = generacion, vigente = () => mia === generacion && escuchando;
+  ponerVia("conectando");
+  timerPlazo = setTimeout(() => { if (vigente()) caerAlStream(); }, PLAZO_DIRECTO);
+  let pc = null;
+  try {
+    const ri = await api("GET", conPc("/api/webrtc/ice", pcElegida));
+    if (!ri.ok) throw new Error("ice");
+    const { iceServers } = await ri.json();
+    if (!vigente()) return;
+    pc = new RTCPeerConnection({ iceServers });
+    rtc = pc;
+    pc.addTransceiver("audio", { direction: "recvonly" });
+    pc.ontrack = (ev) => {
+      if (!vigente()) return;
+      audio.srcObject = ev.streams[0] || new MediaStream([ev.track]);
+      aplicarVolumen(); audio.play().catch(() => {});
+    };
+    pc.onconnectionstatechange = () => { if (rtc === pc) estadoDirecto(pc, mia); };
+    const oferta = await pc.createOffer();
+    await pc.setLocalDescription({ type: "offer", sdp: conStereo(oferta.sdp) });
+    await esperarCandidatos(pc, TOPE_CANDIDATOS);
+    if (!vigente() || rtc !== pc) return;
+    const r = await api("POST", conPc("/api/webrtc", pcElegida), { sdp: pc.localDescription.sdp });
+    if (!r.ok) throw new Error("oferta");
+    const { sdp } = await r.json();
+    if (!vigente() || rtc !== pc) return;
+    await pc.setRemoteDescription({ type: "answer", sdp });
+  } catch {
+    if (vigente() && (rtc === pc || pc === null)) caerAlStream();
+  }
+}
+function estadoDirecto(pc, mia) {
+  if (mia !== generacion || !escuchando) return;
+  const e = pc.connectionState;
+  if (e === "connected") {
+    clearTimeout(timerPlazo); clearTimeout(timerCaida);
+    clearTimeout(timerEstable); timerEstable = setTimeout(() => { reintentoDirecto = false; }, 60000);   // estable un rato: otra caída vuelve a intentar
+    sinAudio = false; ponerVia("directo");
+  } else if (e === "disconnected") {
+    clearTimeout(timerCaida); timerCaida = setTimeout(() => { if (mia === generacion) caidaDirecto(); }, CAIDA_DIRECTO);
+  } else if (e === "failed" || e === "closed") caidaDirecto();
+}
+// Se cayó a mitad: un intento más de lo directo y, si no, el stream.
+function caidaDirecto() {
+  if (!escuchando) return;
+  if (reintentoDirecto || !quiereDirecto()) { caerAlStream(); return; }
+  reintentoDirecto = true;
+  empezarEstatica(); esperandoAudio = true;
+  abrirDirecto();
+}
 // Render corta un pedido a los 100 min y los datos móviles se caen: mientras se quiera escuchar, se reabre solo.
 // Sin la PC en línea o con el tráfico del mes cortado el sitio contesta 503: no se insiste, `actualizar` retoma cuando se pueda.
 const puedeEscuchar = () => !estado || (enLinea && !(estado.trafico && estado.trafico.cortado));
 function reabrir() {
-  if (!escuchando) return;
+  if (!escuchando || via === "directo" || via === "conectando") return;
   if (!puedeEscuchar()) { sinAudio = true; return; }
-  setTimeout(() => { if (escuchando && !$("radio").hidden) abrirAudio(); }, 1000);
+  setTimeout(() => { if (escuchando && !$("radio").hidden && via === "sitio") abrirStream(); }, 1000);
 }
 audio.addEventListener("error", reabrir);
 audio.addEventListener("ended", reabrir);
@@ -380,10 +474,12 @@ const vigia = crearVigia(8000);
 function reconectar() {
   if (!escuchando || $("radio").hidden || !puedeEscuchar()) return;
   vigia.reiniciar(Date.now());
+  soloStream = false; reintentoDirecto = false;            // otra red: lo directo vuelve a tener su oportunidad
   empezarEstatica(); abrirAudio(); esperandoAudio = true;
 }
 setInterval(() => {
-  if (vigia.mirar(audio.currentTime, Date.now(), escuchando && !sinAudio && !$("radio").hidden && puedeEscuchar())) reconectar();
+  // lo directo se vigila por el estado de su conexión (`estadoDirecto`); el vigía es del stream
+  if (vigia.mirar(audio.currentTime, Date.now(), escuchando && via === "sitio" && !sinAudio && !$("radio").hidden && puedeEscuchar())) reconectar();
 }, 1000);
 addEventListener("online", reconectar);
 if (navigator.connection && navigator.connection.addEventListener) {
@@ -406,7 +502,7 @@ function pintarReproduccion() {
 function alternar() {
   if (!escuchando && estado) { const p = puedeSintonizar(estado); if (!p.ok) { aviso(conMayuscula(p.motivo)); return; } }     // sin receptor no hay música
   escuchando = !escuchando;
-  if (escuchando) { aplicarVolumen(); abrirAudio(); if (volumenNativo) { const e = prepararEstatica(); if (e) e.ctx.suspend().catch(() => {}); } } else { pararEstatica(); cerrarAudio(); }
+  if (escuchando) { soloStream = false; reintentoDirecto = false; aplicarVolumen(); abrirAudio(); if (volumenNativo) { const e = prepararEstatica(); if (e) e.ctx.suspend().catch(() => {}); } } else { pararEstatica(); cerrarAudio(); }
   pintarReproduccion();
 }
 
@@ -636,16 +732,21 @@ async function despachar() {
     const r = await api("POST", conPc("/api/sintonizar", pcElegida), { usuario: dialUsuario, estacion: nombre });
     if (r.ok) {
       confirmada = clave;
-      if (escuchando) {
-        abrirAudio(); esperandoAudio = true;
-        clearTimeout(timerReintento); timerReintento = setTimeout(() => { if (esperandoAudio && escuchando) abrirAudio(); }, 5000);   // no sonó: se pide de nuevo
-      }
+      if (escuchando) reabrirAlSintonizar();
     }   // entrar en la emisora nueva sin arrastrar el buffer
     else { pararEstatica(); aviso(await mensajeDe(r)); pendiente = null; confirmada = claveRadio(radioDe()); volverAlServidor(); }
   } catch { pendiente = null; pararEstatica(); }
   enviando = false;
   if (reenviar) { reenviar = false; despachar(); return; }
   actualizar();
+}
+// Con el stream se reabre para entrar en la emisora nueva sin arrastrar el buffer. Lo directo no tiene buffer ni se corta: la
+// PC cambia lo que suena y la misma conexión sigue, así que solo se deja la estática lo que tarda el cambio.
+function reabrirAlSintonizar() {
+  if (via === "directo") { clearTimeout(timerEstatica); timerEstatica = setTimeout(pararEstatica, 1500); return; }
+  if (via === "conectando") return;       // todavía se está armando: ya va a sonar lo que esté sonando
+  abrirAudio(); esperandoAudio = true;
+  clearTimeout(timerReintento); timerReintento = setTimeout(() => { if (esperandoAudio && escuchando) abrirAudio(); }, 5000);   // no sonó: se pide de nuevo
 }
 const radioDe = () => (estado && estado.receptor && estado.receptor.radio) || null;
 const claveRadio = (radio) => (radio ? claveDe(radio.usuario || usuario, radio.estacion) : null);
@@ -665,7 +766,7 @@ async function sintonizarEn(dueno, nombre) {
     const r = await api("POST", conPc("/api/sintonizar", pcElegida), { usuario: dueno, estacion: nombre });
     if (r.ok) {
       confirmada = claveDe(dueno, nombre); pendiente = { clave: confirmada, hasta: Date.now() + 6000 };
-      if (escuchando) { abrirAudio(); esperandoAudio = true; clearTimeout(timerReintento); timerReintento = setTimeout(() => { if (esperandoAudio && escuchando) abrirAudio(); }, 5000); }
+      if (escuchando) reabrirAlSintonizar();
       else aviso("Sintonizando " + nombre + "…");
     } else { pararEstatica(); aviso(await mensajeDe(r)); }
   } catch { pararEstatica(); }
@@ -743,7 +844,7 @@ $("volumen").addEventListener("input", (e) => ponerVolumen(+e.target.value));
 function pintarCalidades(lista) {
   const web = $("cal-web"), menu = $("cal-menu"); web.replaceChildren(); menu.replaceChildren();
   for (const k of lista.map(String)) {
-    const elegir = () => { calidad = k; guardar("calidad", k); if (escuchando) abrirAudio(); pintarCalidades(lista); $("menu").hidden = true; $("menu-btn").setAttribute("aria-expanded", "false"); };
+    const elegir = () => { calidad = k; guardar("calidad", k); if (escuchando && via === "sitio") abrirStream(); pintarCalidades(lista); $("menu").hidden = true; $("menu-btn").setAttribute("aria-expanded", "false"); };
     const b = document.createElement("button"); b.textContent = k + "k"; b.title = ETIQUETAS[k] || k + " kbps"; b.className = k === calidad ? "sel" : ""; b.onclick = elegir; web.append(b);
     const m = document.createElement("button"); m.textContent = (ETIQUETAS[k] || k + " kbps") + " kbps"; m.className = k === calidad ? "sel" : ""; m.onclick = elegir; menu.append(m);
   }
@@ -864,7 +965,7 @@ function pintarPcs(lista, receptor) {
 function elegirPc(pc) {
   pcElegida = String(pc.pc); guardar("pc", pcElegida);
   ultimoAviso = null; confirmada = null; pendiente = null; firmaLista = "";
-  if (escuchando) abrirAudio();
+  if (escuchando) { soloStream = false; reintentoDirecto = false; abrirAudio(); }
   aviso("Ahora escuchás en " + pc.nombre);
   actualizar();
 }

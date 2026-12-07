@@ -17,6 +17,7 @@ from .piezas import Piezas
 from .receptores import MAX_LOGO, Receptores
 from .s3 import S3
 from .trafico import Trafico
+from .turn import TURN, Turn
 
 _log = logging.getLogger("cassette_relay.app")
 
@@ -58,6 +59,7 @@ def crear_app(ajustes: Ajustes, almacen: Almacen, web_dir: Path | None = None, s
     app[CADENAS] = cadenas
     app[RECEPTORES] = receptores
     app[TRAFICO] = trafico
+    app[TURN] = Turn(ajustes.cf_turn_key_id, ajustes.cf_turn_key_secret)     # los `iceServers` del audio directo
 
     tareas: list[asyncio.Task] = []     # referencias fuertes: el loop solo guarda referencias débiles
 
@@ -102,6 +104,7 @@ def crear_app(ajustes: Ajustes, almacen: Almacen, web_dir: Path | None = None, s
         for tarea in tareas:
             with contextlib.suppress(asyncio.CancelledError):
                 await tarea
+        await app[TURN].cerrar()
         try:
             await trafico.guardar()
             if piezas is not None:

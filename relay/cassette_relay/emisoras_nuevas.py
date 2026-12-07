@@ -145,12 +145,21 @@ def origenes_validos(mensaje: dict) -> dict | None:
     return {"carpetas": limpias, "voces": habladas}
 
 
-class TopePorHora:
-    """A lo sumo `maximo` cosas por hora y por clave (en memoria, con ventana deslizante)."""
+SDP_MAX = 16 * 1024            # bytes de una oferta o respuesta WebRTC
 
-    def __init__(self, maximo: int = POR_HORA, reloj: Callable[[], float] = time.monotonic):
+
+def sdp_valido(sdp: object) -> bool:
+    """Un SDP de texto: empieza con `v=0` y no pasa de 16 KB (en bytes)."""
+    return isinstance(sdp, str) and sdp.startswith("v=0") and len(sdp.encode("utf-8", "surrogatepass")) <= SDP_MAX
+
+
+class TopePorHora:
+    """A lo sumo `maximo` cosas por `ventana` s (una hora) y por clave (en memoria, con ventana deslizante)."""
+
+    def __init__(self, maximo: int = POR_HORA, reloj: Callable[[], float] = time.monotonic, ventana: float = 3600):
         self._maximo = maximo
         self._reloj = reloj
+        self._ventana = ventana
         self._por_clave: dict[object, collections.deque[float]] = {}
 
     def disponible(self, clave: object) -> bool:
@@ -162,6 +171,6 @@ class TopePorHora:
     def _vigentes(self, clave: object) -> collections.deque[float]:
         hechas = self._por_clave.setdefault(clave, collections.deque())
         ahora = self._reloj()
-        while hechas and ahora - hechas[0] >= 3600:
+        while hechas and ahora - hechas[0] >= self._ventana:
             hechas.popleft()
         return hechas

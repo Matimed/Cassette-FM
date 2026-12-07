@@ -40,12 +40,15 @@ class Ajustes:
     trabado: float = 30.0         # s que puede tardar una escritura a un oyente antes de cortarlo
     sin_audio: float = 20.0       # s sin audio para un oyente antes de cortarlo
     espera_orden: float = 10.0    # s que se espera el resultado de una orden
+    espera_webrtc: float = 15.0   # s que se espera la respuesta de la PC a una oferta WebRTC (negocia candidatos)
     vence_logo: float = 60.0      # s hasta volver a pedir un logo que no llegó
     ping: float = 20.0            # ping de los WebSockets de la PC
     entre_cadenas: float = 10.0   # s mínimos entre dos cadenas de una misma PC: más seguido se le corta el control
     entre_difusiones: float = 1.0  # s mínimos entre dos repartos del directorio (y dos de la presencia) a las PCs
     max_pedidos_emisora: int = 30  # `pedir_emisora` por minuto y por PC; los de más se contestan con un error
     max_bytes_emisora_hora: int = 30_000_000  # bytes de respuestas a `pedir_emisora` por hora y por PC
+    cf_turn_key_id: str | None = None      # CF_TURN_KEY_ID: la clave de Cloudflare TURN; sin las dos, el audio directo usa solo STUN
+    cf_turn_key_secret: str | None = field(default=None, repr=False)   # CF_TURN_KEY_SECRET: no sale del sitio ni se loguea
     s3: ConfigS3 | None = None    # el almacenamiento de las piezas; sin él, el sitio no ofrece piezas
     piezas_max_bytes: int = 9_000_000_000  # tope de lo que guarda el sitio en el bucket (PIEZAS_MAX_GB)
     piezas_links_hora: int = 240  # links de bajada por hora y por cuenta
@@ -124,6 +127,22 @@ def _s3(env: Mapping[str, str]) -> ConfigS3 | None:
                     secreto=valores["S3_SECRET_ACCESS_KEY"])
 
 
+_CLAVE_TURN = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+
+def _turn(env: Mapping[str, str]) -> tuple[str | None, str | None]:
+    """`(CF_TURN_KEY_ID, CF_TURN_KEY_SECRET)`: las dos o ninguna (sin ellas el audio directo usa solo STUN)."""
+    clave = (env.get("CF_TURN_KEY_ID") or "").strip()
+    secreto = (env.get("CF_TURN_KEY_SECRET") or "").strip()
+    if not clave and not secreto:
+        return None, None
+    if not clave or not secreto:
+        raise ErrorConfig("Cloudflare TURN pide CF_TURN_KEY_ID y CF_TURN_KEY_SECRET juntas")
+    if not _CLAVE_TURN.fullmatch(clave):
+        raise ErrorConfig("CF_TURN_KEY_ID tiene que ser el id de la clave de Cloudflare TURN (letras, números y guiones)")
+    return clave, secreto
+
+
 def _entero(env: Mapping[str, str], nombre: str, por_defecto: str) -> int:
     crudo = (env.get(nombre) or por_defecto).strip()
     try:
@@ -176,7 +195,9 @@ def desde_entorno(env: Mapping[str, str]) -> Ajustes:
     if not 0 < max_gb < 1e6:
         raise ErrorConfig("PIEZAS_MAX_GB tiene que ser mayor que 0 (y razonable)")
     base = (env.get("DATABASE_URL") or "").strip() or None
+    cf_clave, cf_secreto = _turn(env)
     return Ajustes(codigo_grupo=codigo, clave_admin=admin, base_datos=base, puerto=puerto,
+                   cf_turn_key_id=cf_clave, cf_turn_key_secret=cf_secreto,
                    limite_trafico=round(gb * _GB), corte_trafico=corte, aviso_trafico=aviso,
                    s3=_s3(env), piezas_max_bytes=round(max_gb * _GB),
                    piezas_links_hora=_entero(env, "PIEZAS_LINKS_HORA", "240"), piezas_limite_a=_entero_o_cero(env, "PIEZAS_LIMITE_A", "0"),

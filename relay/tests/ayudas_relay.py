@@ -11,7 +11,7 @@ from aiohttp import web
 from websockets.sync.client import connect
 
 from cassette_relay.almacen import AlmacenMemoria
-from cassette_relay.app import ALMACEN, CADENAS, CUENTAS, PIEZAS, RECEPTORES, TRAFICO, crear_app  # noqa: F401  (los usan los tests)
+from cassette_relay.app import ALMACEN, CADENAS, CUENTAS, PIEZAS, RECEPTORES, TRAFICO, TURN, crear_app  # noqa: F401  (los usan los tests)
 from cassette_relay.config import Ajustes, ConfigS3
 
 CODIGO = "codigo-del-grupo"
