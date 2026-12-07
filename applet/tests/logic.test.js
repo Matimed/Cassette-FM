@@ -760,19 +760,6 @@ test("filasReordenar: la primera no sube y la última no baja", () => {
   assert.deepEqual(L.filasReordenar(null), []);
 });
 
-test("moverEmisora: la lista que queda tras subir o bajar una (sin tocar la original)", () => {
-  const lista = ["A", "B", "C"];
-  assert.deepEqual(L.moverEmisora(lista, "C", "arriba"), ["A", "C", "B"]);
-  assert.deepEqual(L.moverEmisora(lista, "A", "abajo"), ["B", "A", "C"]);
-  assert.deepEqual(lista, ["A", "B", "C"]);
-});
-
-test("moverEmisora: en el borde, o con un nombre que no está, deja la lista igual", () => {
-  assert.deepEqual(L.moverEmisora(["A", "B"], "A", "arriba"), ["A", "B"]);
-  assert.deepEqual(L.moverEmisora(["A", "B"], "B", "abajo"), ["A", "B"]);
-  assert.deepEqual(L.moverEmisora(["A", "B"], "Z", "arriba"), ["A", "B"]);
-});
-
 test("emisorasPropias: los nombres de las emisoras de esta PC, en el orden de la radio", () => {
   assert.deepEqual(L.emisorasPropias({ estaciones: ["A", "B"] }), ["A", "B"]);
   assert.deepEqual(L.emisorasPropias(null), []);

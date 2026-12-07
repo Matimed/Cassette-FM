@@ -441,3 +441,50 @@ def test_mover_a_cambia_solo_el_orden():
     assert emisora_nueva.mover_a(lista, 0, 2) == [lista[1], lista[2], lista[0]]
     assert emisora_nueva.mover_a(lista, 2, 0) == [lista[2], lista[0], lista[1]]
     assert lista[0]["nombre"] == "a"       # no toca la original
+
+
+def _lista(*nombres):
+    return [{"nombre": n} for n in nombres]
+
+
+@pytest.mark.parametrize("nombres,visibles,nombre,donde,esperado", [
+    # sin visibles conocidas: cuenta sobre el archivo, como destino_de_mover
+    (("A", "X", "B"), None, "B", "arriba", (1, 1, 3)),
+    # X oculta: B arriba se pone justo antes de la visible anterior (A), no entre A y X
+    (("A", "X", "B"), ("A", "B"), "B", "arriba", (0, 0, 2)),
+    # A abajo pasa a B: queda después de la visible siguiente
+    (("A", "X", "B"), ("A", "B"), "A", "abajo", (2, 1, 2)),
+    # posición N entre las visibles
+    (("A", "X", "B", "C"), ("A", "B", "C"), "C", "2", (2, 1, 3)),
+    (("A", "X", "B", "C"), ("A", "B", "C"), "A", "3", (3, 2, 3)),
+    (("A", "X", "B", "C"), ("A", "B", "C"), "C", "1", (0, 0, 3)),
+    # ya está: el destino es donde está
+    (("A", "X", "B"), ("A", "B"), "A", "arriba", (0, 0, 2)),
+    (("A", "X", "B"), ("A", "B"), "B", "abajo", (2, 1, 2)),
+    # la emisora a mover está oculta: se cuenta sobre el archivo
+    (("A", "X", "B"), ("A", "B"), "X", "arriba", (0, 0, 3)),
+    # nombres con mayúsculas y espacios distintos
+    (("A", "X", "B"), (" a ", "b"), "B", "arriba", (0, 0, 2)),
+])
+def test_destino_de_mover_visible(nombres, visibles, nombre, donde, esperado):
+    emisoras = _lista(*nombres)
+    i = emisora_nueva.buscar(emisoras, nombre)
+    assert emisora_nueva.destino_de_mover_visible(donde, i, emisoras, visibles) == esperado
+
+
+def test_destino_de_mover_visible_aplicado_deja_las_ocultas_en_su_lugar_relativo():
+    emisoras = _lista("A", "X", "B")
+    destino, _, _ = emisora_nueva.destino_de_mover_visible("arriba", 2, emisoras, ["A", "B"])
+    assert [e["nombre"] for e in emisora_nueva.mover_a(emisoras, 2, destino)] == ["B", "A", "X"]
+    destino, _, _ = emisora_nueva.destino_de_mover_visible("abajo", 0, emisoras, ["A", "B"])
+    assert [e["nombre"] for e in emisora_nueva.mover_a(emisoras, 0, destino)] == ["X", "B", "A"]
+
+
+def test_destino_de_mover_visible_posicion_fuera_de_las_visibles_es_error():
+    with pytest.raises(ErrorConfig, match="de 1 a 2"):
+        emisora_nueva.destino_de_mover_visible("3", 0, _lista("A", "X", "B"), ["A", "B"])
+
+
+def test_destino_de_mover_visible_ignora_visibles_que_no_estan_en_el_archivo():
+    emisoras = _lista("A", "B")
+    assert emisora_nueva.destino_de_mover_visible("arriba", 1, emisoras, ["A", "B", "Fantasma"]) == (0, 0, 2)

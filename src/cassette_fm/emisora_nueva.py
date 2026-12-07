@@ -208,6 +208,27 @@ def destino_de_mover(donde: str, i: int, n: int) -> int:
     raise ErrorConfig(f"«{donde}» no sirve para mover: se puede arriba, abajo o una posición de 1 a {n}")
 
 
+def destino_de_mover_visible(donde: str, i: int, emisoras: list[dict], visibles: list[str] | None) -> tuple[int, int, int]:
+    """Como `destino_de_mover`, pero `arriba`, `abajo` y la posición N cuentan sobre las emisoras que la radio muestra
+    (`visibles`, por nombre): las que no cargó (Spotify sin red, playlist vacía, carpeta sin audio) no ocupan lugar.
+    Devuelve `(destino, posición, cantidad)`: `destino` es el índice (0-based) de `mover_a` (el mismo `i` si no hay nada
+    que mover), `posición` la que queda entre las visibles (0-based) y `cantidad` cuántas hay. La emisora va justo antes de
+    la visible a la que le gana el lugar (o justo después, si baja); las ocultas se quedan donde estaban lo mejor posible.
+    Sin `visibles`, o si la que se mueve no está entre ellas, cuenta sobre todo el archivo."""
+    nombres = {_normalizar(v.strip()) for v in visibles} if visibles is not None else None
+    indices = [k for k, e in enumerate(emisoras)
+               if nombres is None or _normalizar(str(e.get("nombre", "")).strip()) in nombres]
+    if i not in indices:
+        indices = list(range(len(emisoras)))
+    j = indices.index(i)
+    destino_j = destino_de_mover(donde, j, len(indices))
+    if destino_j == j:
+        return i, j, len(indices)
+    resto = [k - (k > i) for k in indices if k != i]       # donde quedan las visibles al sacar la emisora
+    destino = resto[destino_j] if destino_j < j else resto[destino_j - 1] + 1
+    return destino, destino_j, len(indices)
+
+
 def mover_a(emisoras: list[dict], i: int, destino: int) -> list[dict]:
     """Una lista nueva con la emisora `i` en el índice `destino` y las demás en el mismo orden relativo."""
     resto = emisoras[:i] + emisoras[i + 1:]

@@ -42,6 +42,7 @@ class CassetteApplet extends Applet.TextIconApplet {
         this._firmaMenu = null;
         this._limitador = AppletDir.logic.crearLimitador(ESPERA_RUEDA_MS);
         this._sondeando = false;
+        this._alSondear = [];
 
         // Apagada: el casete de la marca en blanco y sin fondo (branding/). Sonando, el ícono se cambia por las barritas de
         // puntos blancos, que suben y bajan, y al lado va el nombre de la emisora; si está muteada, solo el nombre.
@@ -177,13 +178,21 @@ class CassetteApplet extends Applet.TextIconApplet {
         this._sondear();
     }
 
-    _sondear() {
+    // Pide /estado y lo aplica. `alTerminar` (opcional) corre cuando el estado ya está aplicado y es posterior a este
+    // llamado: si ya había un pedido en vuelo (pudo salir antes del cambio que se quiere ver), se hace otro y recién
+    // ese le avisa.
+    _sondear(alTerminar) {
+        if (alTerminar) this._alSondear.push(alTerminar);
         if (this._quitado || this._sondeando) return;
         this._sondeando = true;
+        const esperando = this._alSondear;
+        this._alSondear = [];
         this._pedir("GET", "/estado", undefined, (r) => {
             this._sondeando = false;
             if (this._quitado) return;
             this._aplicar(r.codigo === 200 ? r.datos : null);
+            for (const f of esperando) f();
+            if (this._alSondear.length > 0) this._sondear();
         });
     }
 
@@ -979,26 +988,27 @@ class DialogoReordenar {
         }
     }
 
-    // Mientras corre `cassette mover` (espera el rescan de la radio) los botones quedan quietos: sin dos pedidos a la vez.
+    // Mientras corre `cassette mover` (espera el rescan de la radio) y el applet relee el estado, los botones quedan
+    // quietos: sin dos pedidos a la vez. La lista no se supone: sale de lo que la radio contesta, haya andado el comando
+    // o no (falló, venció el límite, o la radio ordenó distinto de lo esperado).
     _mover(nombre, donde) {
         if (this._ocupado) return;
         this._ocupado = true;
         this._error.hide();
         this._refrescar();
         this._applet._correr("cassette", AppletDir.logic.argumentosMover(nombre, donde), LIMITE_NUEVA_SEGUNDOS, (r) => {
-            if (this._cerrado) {
-                if (!r.error && r.codigo === 0) this._applet._sondear();
-                return;
-            }
-            this._ocupado = false;
-            if (!r.error && r.codigo === 0) {
-                this._nombres = AppletDir.logic.moverEmisora(this._nombres, nombre, donde);
-                this._applet._sondear();
-            } else {
-                this._error.text = r.error || AppletDir.logic.mensajeDeError(r.codigo, r.stdout, r.stderr);
-                this._error.show();
-            }
-            this._refrescar();
+            const fallo = (r.error || r.codigo !== 0)
+                ? (r.error || AppletDir.logic.mensajeDeError(r.codigo, r.stdout, r.stderr)) : null;
+            this._applet._sondear(() => {
+                if (this._cerrado) return;
+                this._ocupado = false;
+                this._nombres = AppletDir.logic.emisorasPropias(this._applet.estado).slice();
+                if (fallo) {
+                    this._error.text = fallo;
+                    this._error.show();
+                }
+                this._refrescar();
+            });
         });
     }
 }

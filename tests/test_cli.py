@@ -1853,14 +1853,19 @@ def test_dj_limpiar_sin_radio_borra_tambien_las_voces_compartidas(tmp_path, monk
 OTRA = {"nombre": "Otra", "fuente": {"carpeta": "/musica/otra"}}
 
 
-def _mover(monkeypatch, tmp_path, servidor_http, llamar=None):
+def _mover(monkeypatch, tmp_path, servidor_http, llamar=None, archivo=None, visibles=None):
+    """`archivo`: lo que hay en estaciones.json (por defecto Happy, Sing, Otra); `visibles`: los nombres que la radio
+    contesta en GET /estaciones (por defecto todas las del archivo). `rutas` anota solo los POST."""
     import json as _json
     from cassette_fm import cli
     r, _ = _nueva(monkeypatch, tmp_path, servidor_http)
-    r.emisoras.write_text(_json.dumps(HAPPY + [SING, OTRA], ensure_ascii=False))
+    r.emisoras.write_text(_json.dumps(archivo or HAPPY + [SING, OTRA], ensure_ascii=False))
     rutas = []
 
     def respuesta(puerto, metodo, ruta, cuerpo=None, timeout=10):
+        if metodo == "GET" and ruta == "/estaciones":
+            nombres = visibles if visibles is not None else [e["nombre"] for e in _json.loads(r.emisoras.read_text())]
+            return [{"nombre": n, "pistas": 10} for n in nombres]
         rutas.append((ruta, cuerpo))
         return {"encendida": True, "estacion": "Happy Eighties", "pista": None, "volumen": 60, "fuente": "spotify"}
     monkeypatch.setattr(cli, "_llamar", llamar or respuesta)
@@ -1929,6 +1934,56 @@ def test_mover_con_la_radio_apagada_lo_dice(tmp_path, monkeypatch, capsys, servi
     assert main(["mover", "Sing", "arriba"]) == 0
     assert _nombres(r)[0] == "Sing"
     assert "La radio no está corriendo: el cambio se ve al prenderla." in capsys.readouterr().out
+
+
+X_OCULTA = {"nombre": "Oculta", "fuente": {"spotify": "37i9dQZF1DX"}}
+
+
+def test_mover_cuenta_sobre_las_visibles_si_la_radio_contesta(tmp_path, monkeypatch, capsys, servidor_http):
+    r, rutas = _mover(monkeypatch, tmp_path, servidor_http, archivo=HAPPY + [X_OCULTA, SING],
+                      visibles=["Happy Eighties", "Sing"])
+    assert main(["mover", "Sing", "arriba"]) == 0
+    assert _nombres(r) == ["Sing", "Happy Eighties", "Oculta"]            # antes quedaba [Happy, Sing, Oculta]: no se veía
+    assert "↕ Sing · posición 1 de 2" in capsys.readouterr().out
+    assert [ruta for ruta, _ in rutas] == ["/rescan"]
+
+
+def test_mover_abajo_y_posicion_sobre_las_visibles(tmp_path, monkeypatch, capsys, servidor_http):
+    r, _ = _mover(monkeypatch, tmp_path, servidor_http, archivo=HAPPY + [X_OCULTA, SING],
+                  visibles=["Happy Eighties", "Sing"])
+    assert main(["mover", "Happy Eighties", "abajo"]) == 0
+    assert _nombres(r) == ["Oculta", "Sing", "Happy Eighties"]
+    assert main(["mover", "Happy Eighties", "1"]) == 0
+    assert _nombres(r) == ["Oculta", "Happy Eighties", "Sing"]
+    assert main(["mover", "Happy Eighties", "3"]) == 1                     # solo hay 2 a la vista
+    assert "de 1 a 2" in capsys.readouterr().err
+
+
+def test_mover_la_ultima_visible_abajo_dice_que_ya_es_la_ultima(tmp_path, monkeypatch, capsys, servidor_http):
+    r, rutas = _mover(monkeypatch, tmp_path, servidor_http, archivo=HAPPY + [SING, X_OCULTA],
+                      visibles=["Happy Eighties", "Sing"])
+    antes = r.emisoras.read_text()
+    assert main(["mover", "Sing", "abajo"]) == 0
+    assert "«Sing» ya es la última" in capsys.readouterr().out and r.emisoras.read_text() == antes and rutas == []
+
+
+def test_mover_una_oculta_cuenta_sobre_el_archivo(tmp_path, monkeypatch, capsys, servidor_http):
+    r, _ = _mover(monkeypatch, tmp_path, servidor_http, archivo=HAPPY + [X_OCULTA, SING],
+                  visibles=["Happy Eighties", "Sing"])
+    assert main(["mover", "Oculta", "arriba"]) == 0
+    assert _nombres(r) == ["Oculta", "Happy Eighties", "Sing"]
+
+
+def test_mover_con_una_respuesta_rara_de_estaciones_cuenta_sobre_el_archivo(tmp_path, monkeypatch, capsys, servidor_http):
+    from cassette_fm import cli
+    r, _ = _mover(monkeypatch, tmp_path, servidor_http, archivo=HAPPY + [X_OCULTA, SING])
+    base = cli._llamar
+
+    def raro(puerto, metodo, ruta, cuerpo=None, timeout=10):
+        return {"error": "x"} if ruta == "/estaciones" else base(puerto, metodo, ruta, cuerpo, timeout)
+    monkeypatch.setattr(cli, "_llamar", raro)
+    assert main(["mover", "Sing", "arriba"]) == 0
+    assert _nombres(r) == ["Happy Eighties", "Sing", "Oculta"]
 
 
 def test_mover_con_un_rescan_que_falla_lo_dice(tmp_path, monkeypatch, capsys, servidor_http):

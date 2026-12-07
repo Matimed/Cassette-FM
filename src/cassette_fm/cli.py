@@ -1192,32 +1192,46 @@ def _renombrar(args, rutas, puerto: int) -> int:
     return 0
 
 
+def _emisoras_visibles(puerto: int) -> list[str] | None:
+    """Los nombres de las emisoras que la radio tiene cargadas (`GET /estaciones`), o None si no contesta: con una
+    emisora de Spotify sin red, una playlist vacía o una carpeta sin audio, la radio muestra menos que el archivo."""
+    try:
+        respuesta = _llamar(puerto, "GET", "/estaciones")
+    except (_ServicioCaido, _ErrorCli):
+        return None
+    if not isinstance(respuesta, list) or not all(isinstance(e, dict) and isinstance(e.get("nombre"), str) for e in respuesta):
+        return None
+    return [e["nombre"] for e in respuesta]
+
+
 def _mover(args, rutas, puerto: int) -> int:
     """Cambia el lugar de una emisora en `estaciones.json` (lo demás del archivo queda igual) y le pide a la radio que
-    relea: el dial, el applet y la cadena publicada toman el orden nuevo. Si ya está donde se pide, no toca nada."""
+    relea: el dial, el applet y la cadena publicada toman el orden nuevo. `arriba`, `abajo` y la posición cuentan sobre las
+    emisoras que la radio muestra (si no contesta, sobre el archivo). Si ya está donde se pide, no toca nada."""
     from cassette_fm import emisora_nueva
+    visibles = _emisoras_visibles(puerto)
     try:
         emisoras = emisora_nueva.leer_crudo(rutas.emisoras)
         i = emisora_nueva.buscar(emisoras, args.nombre)
         nombre = emisoras[i]["nombre"].strip()
-        destino = emisora_nueva.destino_de_mover(args.donde, i, len(emisoras))
+        destino, posicion, cantidad = emisora_nueva.destino_de_mover_visible(args.donde, i, emisoras, visibles)
         if destino == i:
             if args.donde.strip().casefold() == "arriba":
                 print(f"«{nombre}» ya es la primera.")
             elif args.donde.strip().casefold() == "abajo":
                 print(f"«{nombre}» ya es la última.")
             else:
-                print(f"«{nombre}» ya está en la posición {destino + 1}.")
+                print(f"«{nombre}» ya está en la posición {posicion + 1}.")
             return 0
         with emisora_nueva.bloqueado(rutas.emisoras):       # se vuelve a leer: entre la primera lectura y ahora pudo cambiar
             emisoras = emisora_nueva.leer_crudo(rutas.emisoras)
             i = emisora_nueva.buscar(emisoras, nombre)
-            destino = emisora_nueva.destino_de_mover(args.donde, i, len(emisoras))
+            destino, posicion, cantidad = emisora_nueva.destino_de_mover_visible(args.donde, i, emisoras, visibles)
             emisora_nueva.escribir(rutas.emisoras, emisora_nueva.mover_a(emisoras, i, destino))
     except config.ErrorConfig as e:
         print(e, file=sys.stderr)
         return 1
-    print(f"↕ {nombre} · posición {destino + 1} de {len(emisoras)}")
+    print(f"↕ {nombre} · posición {posicion + 1} de {cantidad}")
     try:
         print(_linea_estado(_llamar(puerto, "POST", "/rescan", timeout=120)))
     except _ServicioCaido:

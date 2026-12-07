@@ -67,8 +67,8 @@ dial muestran lo mismo: cadenas, oyentes y sintonizar de otras cadenas, a travé
 o una carpeta con música, que se elige con *Carpeta…*), idioma, voz (con ▶ para escucharla) y logo (*Examinar…*).
 
 **Reordenar emisoras…** (debajo de *Nueva emisora…*; no está en modo remoto) abre un modal con las emisoras de esta PC y
-botones ▲ y ▼ en cada fila: cada clic corre `cassette mover` y el orden nuevo se ve enseguida en el menú, el dial y la
-cadena publicada. Mientras la radio relee, los botones quedan quietos un instante; con la radio apagada la lista sale vacía.
+botones ▲ y ▼ en cada fila: cada clic corre `cassette mover` y, cuando la radio releyó, la lista se vuelve a armar con el orden que ella
+contesta (también si el comando falló). Mientras tanto los botones quedan quietos un instante; con la radio apagada la lista sale vacía.
 
 ### El dial
 
@@ -159,7 +159,7 @@ Las emisoras viven en `~/.config/cassette-fm/estaciones.json`, una lista en el o
 | `cassette nueva "Synthwave F.M." <link o carpeta>` | crea una emisora de Spotify (con el link de una playlist tuya) o de carpeta (con su ruta), con un DJ de voz propia, y la sintoniza (ver abajo). `cassette nueva --ventana` abre la ventana para completarlo (Wayland) |
 | `cassette borrar "sing"` | la saca de `estaciones.json`, preguntando antes (`--si` no pregunta); si sonaba, pasa a la primera. No toca la música ni la caché de Spotify |
 | `cassette renombrar "sing" "Cantemos"` | le cambia el nombre (si sonaba, sigue en ella). El orden de los temas sale del nombre: después de renombrarla queda en otro punto de su lista |
-| `cassette mover "sing" arriba` | cambia el lugar de una emisora en `estaciones.json` sin tocar el resto del archivo: `arriba` o `abajo` la corren un lugar, o un número la manda a esa posición (`cassette mover "sing" 1` la hace primera; 1 es la primera). Si ya está ahí (la primera hacia arriba, la última hacia abajo) no cambia nada y lo dice; una posición fuera de 1 a la cantidad de emisoras es un error. La radio relee con el rescan: el dial, el applet y la cadena publicada toman el orden nuevo, y la que sonaba sigue sonando |
+| `cassette mover "sing" arriba` | cambia el lugar de una emisora en `estaciones.json` sin tocar el resto del archivo: `arriba` o `abajo` la corren un lugar, o un número la manda a esa posición (`cassette mover "sing" 1` la hace primera; 1 es la primera). Si ya está ahí (la primera hacia arriba, la última hacia abajo) no cambia nada y lo dice; una posición fuera de 1 a la cantidad de emisoras es un error. Si la radio contesta, `arriba`, `abajo` y la posición cuentan sobre las emisoras que ella muestra (las que no cargó —Spotify sin red, playlist vacía, carpeta sin audio— no ocupan lugar y quedan donde estaban lo mejor posible); si no contesta, sobre el archivo. La radio relee con el rescan: el dial, el applet y la cadena publicada toman el orden nuevo, y la que sonaba sigue sonando |
 | `cassette icono "Power F.M." ~/Descargas/power.png` | le pone un logo (`--quitar` se lo saca) |
 | `cassette peticiones "sing" no` | activa (`si`) o desactiva (`no`) que la emisora acepte peticiones del público: imprime «"sing": peticiones del público activadas\|desactivadas». La radio lo toma con el rescan, como cualquier cambio de `estaciones.json`. En `cassette nueva`, `--sin-peticiones` la crea cerrada |
 | `cassette voces` | lista los alias de voz que puede usar una emisora nueva, con su idioma y las emisoras que ya los usan (`--json`, para el applet) |
