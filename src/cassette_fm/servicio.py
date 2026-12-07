@@ -28,6 +28,7 @@ from cassette_fm.mpv import ClienteMpv
 from cassette_fm.planificador import Planificador
 from cassette_fm.radio import Radio
 from cassette_fm.clips import generar_estatica, generar_pitido
+from cassette_fm.normalizacion import Normalizador
 from cassette_fm.reproductor import Reproductor
 from cassette_fm.reproductores import Reproductores
 from cassette_fm.ventana_piezas import VentanaPiezas
@@ -274,6 +275,15 @@ def servir(config: Config, rutas: Rutas, avisar: Callable[[str, str], None] | No
                         reproduce_spotify=config.spotify.activo,
                         logos=LogosPlaylists(rutas.logos_playlists) if cliente else None)
     escanear = catalogo.escanear
+    # `normalizar`: cada tema local lleva su ganancia, medida una vez en segundo plano (sin filtro en vivo en mpv)
+    normalizador = Normalizador(rutas.cache) if config.normalizar else None
+    if normalizador is not None:
+        escanear_biblioteca = escanear
+
+        def escanear():
+            estaciones = escanear_biblioteca()
+            normalizador.ver(estaciones)
+            return estaciones
 
     router = env_audio = None
     if config.bus_audio:
@@ -291,8 +301,7 @@ def servir(config: Config, rutas: Rutas, avisar: Callable[[str, str], None] | No
     estado = cargar_estado(rutas.estado)
     if recuperacion.a_retomar(rutas.reinicio) is None:
         estado.monitor_local = False       # el servicio arranca sin oyente local; solo el reinicio de recuperación lo conserva
-    args_mpv = (["--af=dynaudnorm"] if config.normalizar else []) + list(extra_args_mpv)
-    mpv = ClienteMpv(rutas.runtime / "mpv.sock", extra_args=args_mpv, env=env_audio)
+    mpv = ClienteMpv(rutas.runtime / "mpv.sock", extra_args=list(extra_args_mpv), env=env_audio)
     estaciones = escanear()
     _log.info("%d estaciones (de %s)", len(estaciones), rutas.emisoras)
     spotify = soloist = None
@@ -301,14 +310,15 @@ def servir(config: Config, rutas: Rutas, avisar: Callable[[str, str], None] | No
     # la estática tapa el arranque de una emisora de Spotify y la espera de cada pieza de una emisora MP3 ajena
     estatica = generar_estatica(rutas.runtime / "estatica.wav")
     reproductor = Reproductores(Reproductor(mpv, ajuste_volumen_db=config.ajuste_volumen_db, estatica=estatica,
-                                           pitido=generar_pitido(rutas.runtime / "pitido.wav")),
+                                           pitido=generar_pitido(rutas.runtime / "pitido.wav"),
+                                           ganancia_de=normalizador.ganancia if normalizador is not None else None),
                                 spotify, estatica if cliente is not None else None)
     locutor = None
     planificador = None
     compartido = None
     extra_radio = {}
     if config.dj.activo:
-        # el segundo mpv (la voz) no arranca hasta el primer clip y no lleva el filtro de volumen
+        # el segundo mpv (la voz) no arranca hasta el primer clip y no lleva la ganancia de los temas
         voz = ClienteMpv(rutas.runtime / "voz.sock", extra_args=argumentos_voz(config.dj, extra_args_mpv), env=env_audio)
         registro = RegistroIntervenciones(rutas.intervenciones, rutas.clips,
                                           gracia_segundos=config.dj.tolerancia_desfase_segundos)
@@ -419,6 +429,8 @@ def servir(config: Config, rutas: Rutas, avisar: Callable[[str, str], None] | No
         if planificador is not None:
             pasos.append(planificador.cerrar)     # antes de apagar la radio y de cerrar el locutor y mpv
         pasos.append(radio.apagar)
+        if normalizador is not None:
+            pasos.append(normalizador.detener)
         if locutor is not None:
             pasos.append(locutor.cerrar)
         if soloist is not None:

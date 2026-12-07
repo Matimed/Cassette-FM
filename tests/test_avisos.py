@@ -106,10 +106,11 @@ def _args_de_mpv(tmp_path, dir_corto, monkeypatch, **config):
     return capturado["extra_args"]
 
 
-def test_servir_normaliza_el_volumen_con_dynaudnorm(tmp_path, dir_corto, monkeypatch):
+def test_servir_ya_no_normaliza_con_un_filtro_en_vivo_en_mpv(tmp_path, dir_corto, monkeypatch):
+    # la normalización es una ganancia por tema que aplica el reproductor (ver test_servicio y test_normalizacion)
     args = _args_de_mpv(tmp_path, dir_corto, monkeypatch)
-    assert "--af=dynaudnorm" in args and "--ao=null" in args
+    assert "--ao=null" in args and not any(a.startswith("--af") for a in args)
 
 
 def test_servir_sin_normalizar_si_la_config_lo_desactiva(tmp_path, dir_corto, monkeypatch):
-    assert "--af=dynaudnorm" not in _args_de_mpv(tmp_path, dir_corto, monkeypatch, normalizar=False)
+    assert not any(a.startswith("--af") for a in _args_de_mpv(tmp_path, dir_corto, monkeypatch, normalizar=False))

@@ -25,8 +25,10 @@ class Reproductor:
     esperando: bool = False
 
     def __init__(self, mpv, reloj: Callable[[], float] = time.time, cola: int = 2, ajuste_volumen_db: float = 0.0,
-                 estatica: Path | None = None, pitido: Path | None = None):
+                 estatica: Path | None = None, pitido: Path | None = None,
+                 ganancia_de: Callable[[Pista], float] | None = None):
         self._mpv = mpv
+        self._ganancia_de = ganancia_de   # dB que se le suman a cada tema local al cargarlo (None: ninguno)
         self._estatica = estatica       # lo que suena mientras falta una pieza
         self._pitido = pitido           # lo que suena en vez de la estática si la emisora está fuera del aire
         self._fuera_del_aire = False
@@ -157,6 +159,20 @@ class Reproductor:
         self._fifos = {}
         self._sonando = None
 
+    def _opciones(self, pista: Pista, **base: str) -> dict:
+        """Las opciones por archivo del `loadfile` de `pista`: las de `base` y, si es un tema local con ganancia, un filtro
+        de volumen que vale solo para ese archivo (mpv lo suelta al terminar: no se acumula ni alcanza a la estática o a la voz)."""
+        opciones = dict(base)
+        ganancia = 0.0
+        if self._ganancia_de is not None and pista.fuente == "local":
+            try:
+                ganancia = float(self._ganancia_de(pista))
+            except Exception:
+                _log.warning("no se pudo pedir la ganancia de %s", pista.ruta, exc_info=True)
+        if abs(ganancia) >= 0.05:
+            opciones["af"] = f"lavfi=[volume={round(ganancia, 1):g}dB]"
+        return opciones
+
     def _es_pieza(self) -> bool:
         return self._estacion is not None and self._estacion.fuente == "pieza"
 
@@ -225,7 +241,7 @@ class Reproductor:
             return
         self.esperando = False
         resp = self._mpv.comando("loadfile", url=str(pista.ruta), flags="replace",
-                                 options={"start": f"{desde:.3f}"})
+                                 options=self._opciones(pista, start=f"{desde:.3f}"))
         self._primero = resp["playlist_entry_id"]
         self._registrar(self._primero, pista)
         for _ in range(self._cola):
@@ -434,6 +450,8 @@ class Reproductor:
             self._pendiente = pista
             return False
         self._pendiente = None
-        resp = self._mpv.comando("loadfile", url=str(pista.ruta), flags="append")
+        opciones = self._opciones(pista)
+        extra = {"options": opciones} if opciones else {}
+        resp = self._mpv.comando("loadfile", url=str(pista.ruta), flags="append", **extra)
         self._registrar(resp["playlist_entry_id"], pista)
         return True

@@ -1541,3 +1541,57 @@ def test_sin_cuenta_el_dj_compartido_no_arranca_hilo(tmp_path, dir_corto):
         parar.set()
         hilo.join(5)
     assert not hilo.is_alive()
+
+
+class NormalizadorEspia:
+    creados = []
+
+    def __init__(self, cache, *a, **k):
+        self.cache, self.vistas, self.detenido = cache, [], False
+        NormalizadorEspia.creados.append(self)
+
+    def ver(self, estaciones):
+        self.vistas.append([e.nombre for e in estaciones])
+
+    def ganancia(self, pista):
+        return 0.0
+
+    def detener(self):
+        self.detenido = True
+
+
+def _servir_un_instante(tmp_path, dir_corto, crear_mp3, monkeypatch, **cfg):
+    argumentos = []
+    real_mpv = servicio.ClienteMpv
+
+    class MpvEspia(real_mpv):
+        def __init__(self, socket, extra_args=(), **k):
+            argumentos.append((socket.name, list(extra_args)))
+            super().__init__(socket, extra_args=extra_args, **k)
+
+    NormalizadorEspia.creados = []
+    monkeypatch.setattr(servicio, "ClienteMpv", MpvEspia)
+    monkeypatch.setattr(servicio, "Normalizador", NormalizadorEspia)
+    musica = tmp_path / "musica"
+    crear_mp3(musica / "A" / "a.mp3", 30, titulo="Tema A")
+    parar = threading.Event()
+    parar.set()
+    rutas = Rutas(tmp_path / "c.toml", tmp_path / "e.json", tmp_path / "cache" / "d.json", dir_corto)
+    servir(Config(raiz_musica=musica, puerto=0, **cfg), rutas, parar=parar, extra_args_mpv=["--ao=null"])
+    return argumentos, rutas
+
+
+def test_normalizar_ya_no_pone_un_filtro_en_vivo_sino_un_normalizador_por_tema(tmp_path, dir_corto, crear_mp3,
+                                                                              monkeypatch):
+    argumentos, rutas = _servir_un_instante(tmp_path, dir_corto, crear_mp3, monkeypatch, normalizar=True)
+    assert not any("dynaudnorm" in a or a.startswith("--af") for _, args in argumentos for a in args)
+    (normalizador,) = NormalizadorEspia.creados
+    assert normalizador.cache == rutas.cache
+    assert normalizador.vistas == [["A"]]       # lo que dejó el primer escaneo
+    assert normalizador.detenido
+
+
+def test_con_normalizar_apagado_no_se_mide_nada(tmp_path, dir_corto, crear_mp3, monkeypatch):
+    argumentos, _ = _servir_un_instante(tmp_path, dir_corto, crear_mp3, monkeypatch, normalizar=False)
+    assert NormalizadorEspia.creados == []
+    assert not any(a.startswith("--af") for _, args in argumentos for a in args)

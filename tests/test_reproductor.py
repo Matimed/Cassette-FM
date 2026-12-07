@@ -878,3 +878,80 @@ def test_fuera_del_aire_no_vale_para_una_emisora_que_no_es_de_piezas(mpv, tmp_pa
     rep = Reproductor(mpv, reloj=lambda: T, estatica=ESTATICA, pitido=PITIDO)
     rep.fuera_del_aire(True)
     assert mpv.comandos == []
+
+
+# ---- ganancia por tema ----
+
+def _ganancias(tabla):
+    return lambda pista: tabla.get(str(pista.ruta), 0.0)
+
+
+def test_cada_tema_local_se_carga_con_su_ganancia_por_archivo(mpv):
+    tabla = {str(S[0][0].ruta): -3.5, str(S[1][0].ruta): 6.0}
+    rep = Reproductor(mpv, reloj=lambda: T, ganancia_de=_ganancias(tabla))
+    rep.sintonizar(E)
+    (p0, desde) = S[0]
+    assert mpv.comandos == [
+        (("loadfile",), {"url": str(p0.ruta), "flags": "replace",
+                         "options": {"start": f"{desde:.3f}", "af": "lavfi=[volume=-3.5dB]"}}),
+        (("loadfile",), {"url": str(S[1][0].ruta), "flags": "append", "options": {"af": "lavfi=[volume=6dB]"}}),
+        (("loadfile",), {"url": str(S[2][0].ruta), "flags": "append"}),      # sin datos: tal cual
+    ]
+
+
+def test_los_temas_que_se_encolan_despues_tambien_llevan_su_ganancia(mpv):
+    tabla = {str(S[3][0].ruta): -2.0}
+    rep = Reproductor(mpv, reloj=lambda: T, ganancia_de=_ganancias(tabla))
+    rep.sintonizar(E)
+    rep.manejar_evento({"event": "start-file", "playlist_entry_id": 1})
+    mpv.comandos.clear()
+    rep.manejar_evento({"event": "start-file", "playlist_entry_id": 2})
+    assert mpv.comandos[-1] == (("loadfile",), {"url": str(S[3][0].ruta), "flags": "append",
+                                               "options": {"af": "lavfi=[volume=-2dB]"}})
+
+
+def test_la_ganancia_se_pide_al_cargar_no_al_sintonizar(mpv):
+    tabla = {}
+    rep = Reproductor(mpv, reloj=lambda: T, ganancia_de=_ganancias(tabla))
+    rep.sintonizar(E)
+    rep.manejar_evento({"event": "start-file", "playlist_entry_id": 1})
+    tabla[str(S[3][0].ruta)] = 4.0      # el normalizador terminó de medirlo mientras sonaba otro
+    rep.manejar_evento({"event": "start-file", "playlist_entry_id": 2})
+    assert mpv.comandos[-1][1]["options"] == {"af": "lavfi=[volume=4dB]"}
+
+
+def test_sin_ganancia_el_loadfile_queda_como_siempre(mpv):
+    rep = Reproductor(mpv, reloj=lambda: T)
+    rep.sintonizar(E)
+    assert all("af" not in n.get("options", {}) for _, n in mpv.comandos)
+
+
+def test_una_ganancia_cero_no_agrega_filtro(mpv):
+    rep = Reproductor(mpv, reloj=lambda: T, ganancia_de=lambda p: 0.0)
+    rep.sintonizar(E)
+    assert all("af" not in n.get("options", {}) for _, n in mpv.comandos)
+
+
+def test_si_pedir_la_ganancia_falla_el_tema_suena_igual(mpv):
+    def rota(pista):
+        raise RuntimeError("x")
+
+    rep = Reproductor(mpv, reloj=lambda: T, ganancia_de=rota)
+    rep.sintonizar(E)
+    assert len(mpv.comandos) == 3
+
+
+def test_la_estatica_no_lleva_ganancia(mpv, tmp_path):
+    rep = Reproductor(mpv, reloj=lambda: T, ganancia_de=lambda p: 5.0)
+    rep.estatica(tmp_path / "e.wav")
+    assert mpv.comandos[-1][1]["options"] == {"loop-file": "inf"}
+
+
+def test_las_piezas_ajenas_no_llevan_ganancia(mpv, tmp_path):
+    piezas = Estacion("P", tuple(Pista(tmp_path / f"{i}.opus", 100, f"t{i}", fuente="pieza", id_pieza=f"{i:032x}")
+                                 for i in range(3)), fuente="pieza")
+    for p in piezas.pistas:
+        p.ruta.write_bytes(b"x")
+    rep = Reproductor(mpv, reloj=lambda: T, ganancia_de=lambda p: 5.0)
+    rep.sintonizar(piezas)
+    assert all("af" not in n.get("options", {}) for _, n in mpv.comandos)
