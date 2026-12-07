@@ -20,7 +20,10 @@ entera (solo se acepta si el sitio no tiene una: migración y emisoras nuevas) s
 `operacion {id, op, usuario, emisora, ...}` con `op` en `pedido_encolado {tema, inicio}`, `pedido_sacado {id}`,
 `pedido_empezo {id, inicio}` y `saltar {en}` (ver `agenda_compartida.py`), de la PC dueña o de una sintonizada en esa
 emisora; contesta `operacion_hecha {id, ok, error?, pedido?}`. El sitio aplica la operación, guarda la agenda y la reparte
-a todos: `agenda_ajena` a los oyentes y `agenda_propia {emisora, agenda}` a la PC que publica de la dueña.
+a todos: `agenda_ajena` a los oyentes y `agenda_propia {emisora, agenda}` a la PC que publica de la dueña. Al conectar,
+la `bienvenida` de la PC que publica trae además `agendas_propias {emisora: agenda completa con su versión}` (Spotify y MP3).
+`saltar` también vale en las emisoras MP3 (sin pedidos) y, de un oyente que no es el dueño, solo para cortar un pedido
+suyo que está sonando.
 
 Audio directo por WebRTC (ntqx): `webrtc {id, sdp, ice_servers}`, del sitio al receptor que pidió la web (sale de
 `POST /api/webrtc`, con el SDP de la oferta y los `iceServers` que armó `turn.py`). La PC contesta `resultado {ok, sdp}` con
@@ -552,10 +555,21 @@ class Receptor:
         versiones = self._cadenas.versiones(self.pc.cuenta_id)
         conexion.mandar({"tipo": "bienvenida", "usuario": cuenta.usuario, "publica": self.pc.publica,
                          "hora": time.time(), "cadena": versiones["cadena"], "agendas": versiones["agendas"],
+                         "agendas_propias": self._agendas_propias(),
                          "piezas": self._grupo.piezas is not None})
         conexion.mandar({"tipo": "demanda", "calidades": self.oyentes.pedidas()})
         self.difundir(*self._grupo.difusion())
         self._grupo.marcar_cambio()
+
+    def _agendas_propias(self) -> dict:
+        """Las agendas completas (`{"version", "corrimiento", "pedidos"}`) de las emisoras de la cuenta (Spotify y MP3), para
+        la PC que publica: la agenda es del sitio, y esta es la que la PC toma al conectar (sin pedirlas una por una). Una PC
+        que no publica no las usa."""
+        if not self.pc.publica:
+            return {}
+        agendas = ((e.nombre, self._cadenas.agenda_de(self.pc.cuenta_id, e.nombre))
+                   for e in self._cadenas.emisoras_de(self.pc.cuenta_id))
+        return {nombre: agenda for nombre, agenda in agendas if agenda is not None}
 
     def _pedir_emisora(self, conexion: _Control, mensaje: dict) -> None:
         """`pedir_emisora` de la PC: el catálogo y la agenda de una emisora de la cadena de otro (o de ella misma).

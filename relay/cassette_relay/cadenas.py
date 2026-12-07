@@ -383,12 +383,11 @@ class Cadenas:
         (ver `agenda_compartida.aplicar`). Además de esos, `"no_existe"` (la emisora no está), `"sin_agenda"` (el sitio
         todavía no tiene la de la emisora: la PC dueña la publica entera al conectar, y hasta entonces no se opera) y
         `"cerrada"` (la emisora no acepta pedidos y quien pide no es el dueño; se mira acá, con el catálogo actual). El
-        `saltar` de quien no es el dueño no vale: un oyente salta solo su copia."""
+        `saltar` de quien no es el dueño solo vale para cortar un pedido suyo que suena (lo decide
+        `agenda_compartida.aplicar`); en cualquier otro caso un oyente salta solo su copia."""
         # los módulos de acá abajo importan este: se traen al usarlos
         from .agenda_compartida import aplicar
         from .presencia import version
-        if op.get("op") == "saltar" and not es_dueno:
-            return "invalida"
         async with self._lock(cuenta_dueno):
             catalogo = self.catalogo_de(cuenta_dueno, nombre)
             if not self._existe(cuenta_dueno) or catalogo is None:

@@ -53,6 +53,7 @@ class _Estacion:
     pistas: tuple[_Pista, ...]
     corrimiento: float = 0.0
     pedidos: tuple[_Pedido, ...] = ()
+    orden_fijo: bool = False        # las pistas ya están en el orden base (las de una emisora MP3, en el del dueño)
 
 
 # --- la agenda (copia de src/cassette_fm/agenda.py sobre las formas de acá) ---
@@ -65,7 +66,7 @@ def _mezcla(base: list[_Pista], nombre: str, k: int) -> list[_Pista]:
 
 
 def _orden_ciclo(estacion: _Estacion, k: int) -> list[_Pista]:
-    base = sorted(estacion.pistas, key=lambda p: p.clave)       # las de Spotify no usan `orden_fijo`
+    base = list(estacion.pistas) if estacion.orden_fijo else sorted(estacion.pistas, key=lambda p: p.clave)
     if len(base) <= 2:
         return base
     orden = _mezcla(base, estacion.nombre, k)
@@ -186,10 +187,11 @@ def _estacion(nombre: str, catalogo: dict, agenda: dict) -> _Estacion | None:
     temas = catalogo.get("temas") if isinstance(catalogo, dict) else None
     if not temas:
         return None
-    pistas = tuple(_Pista(t["uri"], float(t["duracion"])) for t in temas)
+    pistas = tuple(_Pista(t.get("uri") or t["id"], float(t["duracion"])) for t in temas)
     pedidos = tuple(_Pedido(p.get("id") or _id_nuevo(), _Pista(p["tema"]["uri"], float(p["tema"]["duracion"])),
                             p["inicio"], p["tema"], p.get("de")) for p in agenda.get("pedidos") or ())
-    return _Estacion(nombre, pistas, float(agenda.get("corrimiento") or 0.0), pedidos)
+    return _Estacion(nombre, pistas, float(agenda.get("corrimiento") or 0.0), pedidos,
+                     orden_fijo=catalogo.get("tipo") == "mp3")
 
 
 def _agenda(estacion: _Estacion) -> dict:
@@ -203,17 +205,18 @@ def _agenda(estacion: _Estacion) -> dict:
 def aplicar(agenda: dict, op: dict, de: str, ahora: float, catalogo: dict, es_dueno: bool) -> dict | str:
     """La agenda nueva (`{"corrimiento", "pedidos"}`) que resulta de aplicar `op` (la limpia de `validar_operacion`) de
     parte de `de`, o el motivo del rechazo: `"tope"` (ya tiene un pedido sin terminar), `"largo"` (más de 600 s), `"lleno"`,
-    `"no_existe"` (el pedido no está) o `"invalida"` (no se puede hacer). `ahora` es el reloj del sitio. Con
+    `"no_existe"` (el pedido no está) o `"invalida"` (no se puede hacer). `ahora` es el reloj del sitio. Las emisoras
+    MP3 solo aceptan `saltar` (no tienen pedidos). Con
     `pedido_encolado`, el resultado trae además `"pedido"`: el id que se le dio. Los pedidos vencidos se pliegan por su
     duración nominal."""
     tipo = op.get("op")
-    if tipo not in OPERACIONES or catalogo.get("tipo", "spotify") != "spotify":
+    if tipo not in OPERACIONES or (catalogo.get("tipo", "spotify") != "spotify" and tipo != "saltar"):
         return "invalida"
     estacion = _estacion(op.get("emisora", ""), catalogo, agenda)
     if estacion is None:
         return "invalida"
     if tipo == "saltar":
-        return _op_saltar(estacion, op, ahora)
+        return _op_saltar(estacion, op, de, ahora, es_dueno)
     estacion = _plegar_vencidos(estacion, ahora)
     if tipo == "pedido_encolado":
         return _op_encolar(estacion, op, de, ahora, es_dueno)
@@ -259,9 +262,12 @@ def _op_empezo(estacion: _Estacion, op: dict, ahora: float) -> dict | str:
                                                    for p in estacion.pedidos)))
 
 
-def _op_saltar(estacion: _Estacion, op: dict, ahora: float) -> dict | str:
+def _op_saltar(estacion: _Estacion, op: dict, de: str, ahora: float, es_dueno: bool) -> dict | str:
     en = op.get("en")
     if not _numero(en) or abs(en - ahora) > MAX_SALTO:
+        return "invalida"
+    # un oyente que no es el dueño solo corta lo suyo: el pedido propio que suena en `en` (como cortarlo desde la app)
+    if not es_dueno and not any(p.de == de and p.inicio <= en < p.inicio + p.pista.duracion for p in estacion.pedidos):
         return "invalida"
     return _agenda(_saltar(estacion, en))          # el instante que vio quien salta, no el de llegada
 

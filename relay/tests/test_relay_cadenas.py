@@ -675,6 +675,30 @@ def test_entre_cadenas_por_defecto_son_10_segundos():
     assert Ajustes(codigo_grupo="x" * 8, clave_admin="y" * 8).entre_cadenas == 10.0
 
 
+def test_la_bienvenida_trae_las_agendas_propias_completas():
+    async def escenario(m):
+        cuenta, _, token = await m.cuenta("ana")
+        otra, token_otra = await m.otra_pc(cuenta)                   # una PC que no publica
+        ws = await m.pc_en_linea(token)
+        await ws.send_json(cadena("v1", emisora("Rock"), emisora_mp3("Carpeta")))
+        await ws.send_json(agenda("Rock", "a1"))
+        await ws.send_json(agenda("Carpeta", "a2", pedidos=[]))
+        assert await esperar(lambda: m.cadenas.versiones(cuenta.id)["agendas"] == {"Rock": "a1", "Carpeta": "a2"})
+        await ws.close()
+
+        ws = await m.conectar("/casa/control", token)
+        await ws.send_json({"tipo": "hola", "protocolo": 4, "calidades": [96]})
+        bienvenida = await recibir(ws, "bienvenida")
+        propias = bienvenida["agendas_propias"]
+        assert set(propias) == {"Rock", "Carpeta"}
+        assert propias["Rock"] == {"version": "a1", "corrimiento": 12.5, "pedidos": m.cadenas.agenda_de(cuenta.id, "Rock")["pedidos"]}
+        assert propias["Carpeta"]["version"] == "a2" and propias["Carpeta"]["pedidos"] == []
+        ws2 = await m.conectar("/casa/control", token_otra)
+        await ws2.send_json({"tipo": "hola", "protocolo": 4, "calidades": [96]})
+        assert (await recibir(ws2, "bienvenida"))["agendas_propias"] == {}      # no publica: no las necesita
+    correr(escenario, con_cadenas)
+
+
 def test_reconexion_no_resube_lo_que_no_cambio():
     async def escenario(m):
         cuenta, _, token = await m.cuenta("ana")
@@ -830,15 +854,15 @@ def test_operar_rechazado_no_toca_nada():
         assert await operar_ana(cadenas, "pedido_sacado", id="no-esta") == "no_existe"
         assert await cadenas.operar(1, "Jazz", {"op": "saltar", "usuario": "ana", "emisora": "Jazz", "en": AHORA},
                                     "ana", True) == "no_existe"
-        assert await cadenas.operar(1, "Carpeta", {"op": "saltar", "usuario": "ana", "emisora": "Carpeta", "en": AHORA},
-                                    "ana", True) == "invalida"             # las de carpetas no tienen pedidos
+        assert await cadenas.operar(1, "Carpeta", {"op": "pedido_sacado", "usuario": "ana", "emisora": "Carpeta",
+                                                   "id": "x"}, "ana", True) == "invalida"     # sin pedidos
         assert await cadenas.operar(2, "Rock", {"op": "saltar", "usuario": "x", "emisora": "Rock", "en": AHORA},
                                     "x", True) == "no_existe"
         assert cadenas.agenda_de(1, "Rock") == antes and avisos == []
     correr_con_reloj(escenario, lambda: AHORA)
 
 
-def test_saltar_de_un_oyente_no_vale_en_el_sitio():
+def test_saltar_de_un_oyente_solo_vale_si_corta_un_pedido_suyo():
     async def escenario(almacen, cadenas):
         assert await cadenas.publicar(1, cadena("v1", emisora("Rock")))
         await con_agenda(cadenas)
@@ -847,6 +871,22 @@ def test_saltar_de_un_oyente_no_vale_en_el_sitio():
         assert cadenas.agenda_de(1, "Rock") == antes
         r = await operar_ana(cadenas, "saltar", de="ana", es_dueno=True, en=AHORA)
         assert isinstance(r, dict) and cadenas.agenda_de(1, "Rock") != antes
+        # un pedido de beto que suena: lo corta él, no carla
+        await operar_ana(cadenas, "pedido_encolado", tema=tema(), inicio=AHORA - 5)
+        assert await operar_ana(cadenas, "saltar", de="carla", en=AHORA) == "invalida"
+        r = await operar_ana(cadenas, "saltar", en=AHORA)
+        assert isinstance(r, dict) and r["pedidos"] == []
+    correr_con_reloj(escenario, lambda: AHORA)
+
+
+def test_saltar_en_una_emisora_mp3_vale_para_el_dueno():
+    async def escenario(almacen, cadenas):
+        assert await cadenas.publicar(1, cadena("v1", emisora_mp3("Carpeta")))
+        await con_agenda(cadenas, "Carpeta")
+        r = await cadenas.operar(1, "Carpeta", {"op": "saltar", "usuario": "ana", "emisora": "Carpeta", "en": AHORA},
+                                 "ana", True)
+        assert isinstance(r, dict) and r["pedidos"] == [] and r["corrimiento"] != 12.5
+        assert cadenas.agenda_de(1, "Carpeta")["version"] == r["version"]
     correr_con_reloj(escenario, lambda: AHORA)
 
 

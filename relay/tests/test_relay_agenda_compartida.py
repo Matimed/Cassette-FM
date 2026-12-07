@@ -237,6 +237,62 @@ def test_saltar_sin_temas_en_el_catalogo_es_invalido():
     assert aplicar(vacia(), op("saltar", en=AHORA), "ana", AHORA, sin_temas, True) == "invalida"
 
 
+def _catalogo_mp3(duraciones=(200.0, 180.0, 240.0, 210.0)):
+    """Los temas en un orden que no es el de sus ids: la agenda de una MP3 respeta el orden del dueño."""
+    ids = ["f" * 32, "a" * 32, "c" * 32, "b" * 32]
+    return {"tipo": "mp3", "dj": {"voz": "v", "idioma": "es"},
+            "temas": [{"id": i, "duracion": d, "titulo": "t", "artista": None, "cancion": None, "album": None,
+                       "isrc": None} for i, d in zip(ids, duraciones)]}
+
+
+def _estacion_mp3_pc(corrimiento: float) -> Estacion:
+    pistas = tuple(Pista(ruta=None, duracion=t["duracion"], titulo=t["id"], fuente="carpeta", uri=t["id"])
+                   for t in _catalogo_mp3()["temas"])
+    return Estacion("Rock", pistas, fuente="carpeta", corrimiento=corrimiento, orden_fijo=True)
+
+
+def test_saltar_en_una_mp3_da_lo_mismo_que_agenda_saltar():
+    nueva = aplicar({"corrimiento": 12.0, "pedidos": []}, op("saltar", en=AHORA), "ana", AHORA, _catalogo_mp3(), True)
+    assert isinstance(nueva, dict) and nueva["pedidos"] == []
+    pc = agenda_pc.saltar(_estacion_mp3_pc(12.0), AHORA)
+    assert nueva["corrimiento"] == pc.corrimiento
+    antes = next(agenda_pc.secuencia(_estacion_mp3_pc(12.0), AHORA))
+    despues = next(agenda_pc.secuencia(_estacion_mp3_pc(nueva["corrimiento"]), AHORA))
+    assert despues[0].uri != antes[0].uri and despues[1] == 0.0
+
+
+def test_las_mp3_siguen_sin_pedidos():
+    tema_mp3 = {**tema(), "id": "a" * 32}
+    del tema_mp3["uri"]
+    for operacion in (op("pedido_encolado", tema=tema_mp3, inicio=AHORA + 10), op("pedido_sacado", id="x"),
+                      op("pedido_empezo", id="x", inicio=AHORA)):
+        assert aplicar(vacia(), operacion, "ana", AHORA, _catalogo_mp3(), True) == "invalida"
+
+
+# --- saltar de un oyente: solo cortar lo suyo ---
+
+def test_oyente_corta_su_pedido_que_suena():
+    agenda = con_pedido(de="beto", inicio=AHORA - 60, duracion=200.0)
+    nueva = aplicar(agenda, op("saltar", en=AHORA), "beto", AHORA, catalogo(), False)
+    assert isinstance(nueva, dict) and nueva["pedidos"] == []
+    assert nueva["corrimiento"] == pytest.approx(60.0)             # el pedido se pliega con lo que sonó
+
+
+def test_oyente_no_corta_el_pedido_de_otro_ni_la_agenda():
+    ajeno = con_pedido(de="carla", inicio=AHORA - 60, duracion=200.0)
+    assert aplicar(ajeno, op("saltar", en=AHORA), "beto", AHORA, catalogo(), False) == "invalida"
+    assert aplicar(vacia(), op("saltar", en=AHORA), "beto", AHORA, catalogo(), False) == "invalida"
+    futuro = con_pedido(de="beto", inicio=AHORA + 100, duracion=200.0)       # todavía no suena
+    assert aplicar(futuro, op("saltar", en=AHORA), "beto", AHORA, catalogo(), False) == "invalida"
+    vencido = con_pedido(de="beto", inicio=AHORA - 400, duracion=200.0)      # ya terminó
+    assert aplicar(vencido, op("saltar", en=AHORA), "beto", AHORA, catalogo(), False) == "invalida"
+
+
+def test_oyente_en_una_mp3_no_salta():
+    assert aplicar({"corrimiento": 0.0, "pedidos": []}, op("saltar", en=AHORA), "beto", AHORA, _catalogo_mp3(),
+                   False) == "invalida"
+
+
 # --- plegado ---
 
 def test_vencidos_se_pliegan_por_duracion_nominal():
