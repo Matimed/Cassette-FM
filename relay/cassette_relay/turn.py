@@ -1,5 +1,6 @@
 """Los `iceServers` para el audio directo por WebRTC: STUN siempre y, si el sitio tiene la clave de Cloudflare TURN
-(`CF_TURN_KEY_ID` y `CF_TURN_KEY_SECRET`), credenciales TURN temporales (1 h) generadas por pedido con su API.
+(`CF_TURN_KEY_ID` y `CF_TURN_KEY_SECRET`), credenciales TURN temporales (1 h) generadas con su API, una tanda por
+cuenta (`customIdentifier` es el id de la cuenta), con caché por cuenta y un tope de pedidos nuevos por hora y por cuenta.
 
 El secreto de la clave TURN (el que Cloudflare muestra una sola vez al crearla) no sale de acá: no va a la web, a la PC ni a ningún log (tampoco el texto de un error de la red, que
 podría traerlo). Si Cloudflare no contesta, se cae a solo STUN con un warning y se vuelve a probar a los 60 s."""
@@ -11,6 +12,8 @@ from collections.abc import Callable
 import aiohttp
 from aiohttp import web
 
+from .emisoras_nuevas import TopePorHora
+
 _log = logging.getLogger("cassette_relay.turn")
 
 STUN = "stun:stun.cloudflare.com:3478"
@@ -18,6 +21,7 @@ BASE = "https://rtc.live.cloudflare.com"
 TTL = 3600                   # s de validez de las credenciales que pide el sitio
 CACHE = 30 * 60              # s que el sitio reusa las que ya tiene (a las que les queda la mitad de vida)
 REINTENTO = 60               # s que se espera para volver a pedirlas después de un fallo
+PEDIDOS_POR_HORA = 20        # pedidos nuevos a Cloudflare por hora y por cuenta; pasado esto, esa cuenta recibe solo STUN
 _PLAZO = aiohttp.ClientTimeout(total=5)
 _PREFIJOS = ("stun:", "turn:", "turns:")
 _MAX_SERVIDORES = 4
@@ -67,30 +71,38 @@ class Turn:
         self._base = base.rstrip("/")
         self._reloj = reloj
         self._sesion: aiohttp.ClientSession | None = None
-        self._cache: tuple[float, list[dict]] | None = None     # (hasta cuándo vale, servidores)
-        self._candado = asyncio.Lock()
+        self._cache: dict[int, tuple[float, list[dict]]] = {}     # cuenta -> (hasta cuándo vale, servidores)
+        self._candados: dict[int, asyncio.Lock] = {}              # uno por cuenta: pedidos a la vez de una cuenta hacen una llamada
+        self._pedidos = TopePorHora(PEDIDOS_POR_HORA, reloj)
 
-    async def ice_servers(self) -> list[dict]:
-        """Los `iceServers` para la web y la PC: con TURN si se puede, y si no solo STUN."""
+    async def ice_servers(self, cuenta_id: int) -> list[dict]:
+        """Los `iceServers` para la web y la PC de esa cuenta: con TURN si se puede, y si no solo STUN."""
         sin_turn = [{"urls": [STUN]}]
         if not self._clave_id or not self._token:
             return sin_turn
-        async with self._candado:
-            if self._cache is not None and self._reloj() < self._cache[0]:
-                return self._cache[1]
-            servidores = await self._pedir()
-            if servidores is None:
-                self._cache = (self._reloj() + REINTENTO, sin_turn)
+        async with self._candados.setdefault(cuenta_id, asyncio.Lock()):
+            guardado = self._cache.get(cuenta_id)
+            if guardado is not None and self._reloj() < guardado[0]:
+                return guardado[1]
+            if not self._pedidos.disponible(cuenta_id):
+                # tope de la hora: sin llamar y sin recordarlo, así vuelve a poder apenas se libera un lugar
+                _log.warning("la cuenta %d pidió demasiadas credenciales TURN en una hora: recibe solo STUN", cuenta_id)
                 return sin_turn
-            self._cache = (self._reloj() + CACHE, servidores)
+            self._pedidos.contar(cuenta_id)
+            servidores = await self._pedir(cuenta_id)
+            if servidores is None:
+                self._cache[cuenta_id] = (self._reloj() + REINTENTO, sin_turn)
+                return sin_turn
+            self._cache[cuenta_id] = (self._reloj() + CACHE, servidores)
             return servidores
 
-    async def _pedir(self) -> list[dict] | None:
+    async def _pedir(self, cuenta_id: int) -> list[dict] | None:
         if self._sesion is None:
             self._sesion = aiohttp.ClientSession(timeout=_PLAZO)
         url = f"{self._base}/v1/turn/keys/{self._clave_id}/credentials/generate-ice-servers"
+        cuerpo = {"ttl": TTL, "customIdentifier": str(cuenta_id)}
         try:
-            async with self._sesion.post(url, json={"ttl": TTL}, headers={"Authorization": f"Bearer {self._token}"}) as r:
+            async with self._sesion.post(url, json=cuerpo, headers={"Authorization": f"Bearer {self._token}"}) as r:
                 if r.status >= 300:
                     _log.warning("Cloudflare TURN contestó %d: el audio directo usa solo STUN", r.status)
                     return None

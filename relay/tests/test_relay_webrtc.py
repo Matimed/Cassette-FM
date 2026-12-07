@@ -65,17 +65,24 @@ def test_ice_sin_turn_es_solo_stun_y_no_se_guarda(relay):
 
 
 def test_ice_con_turn_devuelve_lo_que_arma_turn(relay):
-    async def falso():
+    llamadas = []
+
+    async def falso(cuenta_id):
+        llamadas.append(cuenta_id)
         return SERVIDORES
     relay.app[TURN].ice_servers = falso
     sesion = entrar(relay, registrar(relay, "ana"))
     assert _json(relay.pedir("GET", "/api/webrtc/ice", headers=sesion)) == {"iceServers": SERVIDORES}
+    assert llamadas == [relay.app[CUENTAS].por_usuario("ana").id]     # las credenciales se piden por cuenta
 
 
 # --- la oferta ---
 
 def test_la_oferta_llega_a_la_pc_con_los_ice_servers_y_vuelve_su_respuesta(relay):
-    async def falso():
+    llamadas = []
+
+    async def falso(cuenta_id):
+        llamadas.append(cuenta_id)
         return SERVIDORES
     relay.app[TURN].ice_servers = falso
     token, sesion, ws = _pc(relay)
@@ -85,6 +92,7 @@ def test_la_oferta_llega_a_la_pc_con_los_ice_servers_y_vuelve_su_respuesta(relay
     hilo.hilo.join(2)
     assert {k: v for k, v in hilo.recibido.items() if k != "id"} == {
         "tipo": "webrtc", "sdp": OFERTA, "ice_servers": SERVIDORES}
+    assert llamadas == [relay.app[CUENTAS].por_usuario("ana").id]
 
 
 def test_la_pc_dice_que_no_se_puede_y_la_web_recibe_409_con_el_motivo(relay):

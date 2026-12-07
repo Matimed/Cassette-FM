@@ -500,7 +500,7 @@ class Api:
     async def webrtc_ice(self, request: web.Request) -> web.Response:
         """Los `iceServers` para armar la conexión: STUN y, si el sitio tiene la clave de Cloudflare, TURN con credenciales
         de 1 h. Nunca se guardan en el navegador."""
-        return web.json_response({"iceServers": await request.app[TURN].ice_servers()},
+        return web.json_response({"iceServers": await request.app[TURN].ice_servers(request[CUENTA].id)},
                                  headers={"Cache-Control": "no-store"})
 
     async def webrtc(self, request: web.Request) -> web.Response:
@@ -524,7 +524,7 @@ class Api:
         if not self._ofertas.disponible(cuenta.id):
             return _error(429, _DEMASIADAS_OFERTAS)
         self._ofertas.contar(cuenta.id)
-        status, respuesta = await receptor.orden("webrtc", sdp=sdp, ice_servers=await request.app[TURN].ice_servers())
+        status, respuesta = await receptor.orden("webrtc", sdp=sdp, ice_servers=await request.app[TURN].ice_servers(cuenta.id))
         return web.json_response(respuesta, status=status)
 
     # --- cadenas y presencia ---
