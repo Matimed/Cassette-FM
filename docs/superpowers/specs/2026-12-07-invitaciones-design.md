@@ -134,10 +134,9 @@ copia en memoria como el resto de `Cuentas`.
 - El estado de la PC informa los oyentes **por invitación** (`{id: cantidad}`), para el centro de conexiones.
 - Mientras haya invitados conectados la radio no se duerme (ya pasa: cada conexión es un oyente de la red), y un invitado que
   llega con la radio dormida la despierta en la última emisora.
-- *Mi decisión (revisión):* los invitados **no cuentan en los `oyentes` que la PC informa al sitio**; van aparte, en
-  `oyentes_invitados` por id. Si contaran, la presencia mostraría al dueño "escuchando X" con él ausente, y
-  `Receptores.en_orden`/`elegido` preferirían esa PC por gente que no es de la cuenta. Para dormir la radio, en cambio, sí
-  cuentan (`oyentes_red` local los suma).
+- Los invitados **cuentan en los `oyentes` que la PC informa al sitio**, como hoy (decisión del usuario, revisión): lo que
+  oyen sale de la cuenta de Spotify del dueño, así que la presencia muestra **al dueño** escuchando esa emisora aunque él no
+  esté. Además la PC informa el detalle por invitación (`{id: cantidad}`) para el centro de conexiones.
 
 ### 4. Privacidad de las IPs (TURN obligatorio para invitados)
 
@@ -186,8 +185,9 @@ Lucía              solo oír   sin límite      1 oyente   [Cortar]
 
 ### 6. Presencia
 
-*Mi decisión:* los invitados **no aparecen** en la presencia que ven los demás (no tienen cuenta ni nombre). Solo el dueño los
-ve, en el centro de conexiones.
+Decisión del usuario (revisión): con invitados colgados, **el dueño aparece escuchando** la emisora que suena en su PC,
+esté o no él escuchando: la música sale de su cuenta. Los invitados no aparecen con nombre propio ni como oyentes aparte; el
+detalle de quién está colgado lo ve solo el dueño, en el centro de conexiones.
 
 ## Pruebas
 
