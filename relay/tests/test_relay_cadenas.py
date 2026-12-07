@@ -132,6 +132,50 @@ def test_validar_cadena_rechaza(malo):
     assert validar_cadena(malo) is None
 
 
+DJ_COMPLETO = {"voz": "ef_dora", "idioma": "es", "velocidad": 1.2, "personalidad": "cálido",
+               "frecuencia": {"modo": "minutos", "min": 5, "max": 9}, "posicion_voz": "entre",
+               "fraccion_entre_min": 0.2, "fraccion_entre_max": 0.6, "final_antes_min_segundos": 0.5,
+               "final_antes_max_segundos": 3.0, "duracion_maxima_segundos": 20, "retraso_voz_segundos": 2,
+               "margen_minutos": 8, "recientes_cantidad": 4, "ubicacion": {"lat": -34.6, "lon": -58.4}}
+
+
+def test_validar_cadena_guarda_el_dj_publicado_completo():
+    [e] = validar_cadena(cadena("v1", emisora(dj={**DJ_COMPLETO, "basura": 1})))
+    assert e["catalogo"]["dj"] == DJ_COMPLETO
+
+
+def test_validar_cadena_dj_sin_los_campos_nuevos_vale_y_no_los_inventa():
+    [e] = validar_cadena(cadena("v1", emisora(dj={"voz": "v", "idioma": "es"})))
+    assert e["catalogo"]["dj"] == {"voz": "v", "idioma": "es"}
+
+
+def test_validar_cadena_dj_acepta_velocidad_y_ubicacion_nulas():
+    [e] = validar_cadena(cadena("v1", emisora(dj={**DJ_COMPLETO, "velocidad": None, "ubicacion": None})))
+    assert e["catalogo"]["dj"]["velocidad"] is None and e["catalogo"]["dj"]["ubicacion"] is None
+
+
+@pytest.mark.parametrize("campo, valor", [
+    ("velocidad", 0.4), ("velocidad", 2.1), ("velocidad", "1"), ("velocidad", True), ("velocidad", float("nan")),
+    ("personalidad", "p" * 301), ("personalidad", 3), ("personalidad", None),
+    ("frecuencia", "temas"), ("frecuencia", {"modo": "horas", "min": 1, "max": 2}),
+    ("frecuencia", {"modo": "temas", "min": 0, "max": 2}), ("frecuencia", {"modo": "temas", "min": 3, "max": 2}),
+    ("frecuencia", {"modo": "temas", "min": 1, "max": 121}), ("frecuencia", {"modo": "temas", "min": 1}),
+    ("frecuencia", {"modo": "temas", "min": True, "max": 2}),
+    ("posicion_voz", "arriba"), ("posicion_voz", 1),
+    ("fraccion_entre_min", -0.1), ("fraccion_entre_max", 1.1), ("fraccion_entre_min", "0"),
+    ("final_antes_min_segundos", -1), ("final_antes_max_segundos", 31),
+    ("duracion_maxima_segundos", 0.5), ("duracion_maxima_segundos", 61),
+    ("retraso_voz_segundos", -1), ("retraso_voz_segundos", 11),
+    ("margen_minutos", 0.5), ("margen_minutos", 31),
+    ("recientes_cantidad", -1), ("recientes_cantidad", 21), ("recientes_cantidad", 2.5),
+    ("ubicacion", "Buenos Aires"), ("ubicacion", {"lat": 1.0}), ("ubicacion", {"lat": 91.0, "lon": 0.0}),
+    ("ubicacion", {"lat": 0.0, "lon": 181.0}), ("ubicacion", {"lat": -34.6037, "lon": -58.4}),
+    ("ubicacion", {"lat": 1.0, "lon": float("nan")}), ("ubicacion", {"lat": True, "lon": 1.0}),
+])
+def test_validar_cadena_dj_rechaza_lo_que_no_cumple(campo, valor):
+    assert validar_cadena(cadena("v1", emisora(dj={**DJ_COMPLETO, campo: valor}))) is None
+
+
 def test_validar_cadena_peticiones_por_defecto_true():
     [e] = validar_cadena(cadena("v1", emisora("Rock")))
     assert e["catalogo"]["peticiones"] is True

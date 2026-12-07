@@ -147,7 +147,9 @@ def test_publica_cadena_y_agendas_al_conectar(relay, puente):
     rock, jazz = _emisoras(relay, cuenta_id)
     assert (rock.nombre, jazz.nombre) == ("Rock", "Más Jazz")                # la de carpeta no se publica
     assert [t["uri"] for t in rock.catalogo["temas"]] == [tema(1).uri, tema(2).uri]
-    assert rock.catalogo["dj"] == {"voz": "ef_dora", "idioma": "es"}
+    assert rock.catalogo["dj"]["voz"] == "ef_dora" and rock.catalogo["dj"]["idioma"] == "es"
+    assert rock.catalogo["dj"]["frecuencia"] == {"modo": "temas", "min": 2.0, "max": 3.0}      # lo que decide el dueño
+    assert rock.catalogo["dj"]["ubicacion"] is None
     assert rock.agenda["corrimiento"] == 12.5
     # el sitio le pone id nuevo a cada pedido y no sabe quién lo pidió (la PC no lo dice)
     assert [(p["inicio"], p["de"], len(p["id"])) for p in rock.agenda["pedidos"]] == [(1_800_000_000.0, None, 16)]

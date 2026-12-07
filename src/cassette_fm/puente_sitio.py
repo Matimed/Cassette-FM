@@ -54,6 +54,7 @@ from cassette_fm import publicacion
 from cassette_fm.ajenas import SIN_SITIO, EmisoraAjenaInexistente, SinSitio, SinSpotify
 from cassette_fm.reproductores import SpotifyNoConfigurado
 from cassette_fm.config import ConfigDJ
+from cassette_fm.dj_publicado import publicar_dj
 from cassette_fm.cuenta import _abrir as _abrir_sin_redireccion, url_puente
 from cassette_fm.emisora_web import E_NO_PUBLICA, E_SIN_CREADOR
 from cassette_fm.lan_server import TIPOS_IMAGEN, estado_publico, version_logo
@@ -230,6 +231,7 @@ class PuenteSitio:
         self._publicados: frozenset[str] = frozenset()   # las emisoras de la última cadena que el sitio tiene de esta PC
         # emisoras ajenas: lo conecta el servicio
         self.al_mensaje: Callable[[dict], None] | None = None   # recibe lo que el sitio empuja (`_EMPUJES` y `emisora`)
+        self.ubicacion: Callable[[], tuple[float, float] | None] | None = None   # la del servicio DJ (`UbicacionDelDJ`)
         self.ajenas = None                                       # `Ajenas`: las órdenes de sintonizar emisoras de otros
         # piezas (los conecta el servicio): a quién le tiene que subir (las emisoras MP3 propias con oyentes en otra PC) y
         # las piezas pedidas que el sitio dice que ya están listas; los dos corren en el hilo de las órdenes
@@ -627,11 +629,12 @@ class PuenteSitio:
         """La cadena de estas estaciones; la anterior si nada de lo que la define cambió (armarla y su versión cuestan
         con playlists largas, y se revisa seguido). Las tuplas de temas se comparan primero por identidad."""
         secreto = self._secreto_de_piezas()
-        clave = (secreto is not None,
-                 *((e.nombre, e.pistas, (dj := self._dj_de(e.nombre)).voz, dj.idioma, e.publicar, e.peticiones)
+        ubicacion = self.ubicacion() if self.ubicacion is not None else None
+        clave = (secreto is not None, ubicacion,
+                 *((e.nombre, e.pistas, publicar_dj(self._dj_de(e.nombre), None), e.publicar, e.peticiones)
                    for e in estaciones if e.fuente in ("spotify", "carpeta")))
         if self._cadena_cache is None or self._cadena_cache[0] != clave:
-            self._cadena_cache = (clave, publicacion.cadena(estaciones, self._dj_de, secreto))
+            self._cadena_cache = (clave, publicacion.cadena(estaciones, self._dj_de, secreto, ubicacion))
         return self._cadena_cache[1]
 
     def _secreto_de_piezas(self) -> bytes | None:

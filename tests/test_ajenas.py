@@ -682,3 +682,26 @@ def test_el_empuje_de_una_agenda_mp3_actualiza_la_bajada(tmp_path):
     ajenas.al_mensaje({"tipo": "agenda_ajena", "usuario": "juan", "emisora": "Rock", "agenda": {"corrimiento": 9.0}})
     assert radio.llamadas[-1][0] == "actualizar_ajena" and radio.llamadas[-1][2].corrimiento == 9.0
     assert bajada.llamadas == [("seguir", "juan", "Rock", 4.0)]
+
+
+# --- el DJ publicado de la emisora ajena ---
+
+def test_ajenas_guarda_el_dj_publicado_del_catalogo():
+    dj = {"voz": "ef_dora", "idioma": "es", "personalidad": "cálido", "ubicacion": {"lat": -34.6, "lon": -58.4}}
+    ajenas, _, _ = armar(sitio=Sitio(respuesta(catalogo={**CATALOGO, "dj": dj})))
+    assert ajenas.dj_publicado("juan", "Rock") is None             # antes de sintonizar no se sabe
+    ajenas.sintonizar("juan", "Rock")
+    assert ajenas.dj_publicado("juan", "Rock") == dj
+    assert ajenas.dj_publicado("juan", "Jazz") is None and ajenas.dj_publicado("otro", "Rock") is None
+
+
+def test_ajenas_toma_el_dj_nuevo_con_el_catalogo_nuevo():
+    ajenas, radio = sintonizada()
+    ajenas.al_mensaje({**respuesta(catalogo={**CATALOGO, "dj": {"voz": "otra", "idioma": "en"}}), "id": None})
+    assert ajenas.dj_publicado("juan", "Rock") == {"voz": "otra", "idioma": "en"}
+
+
+def test_ajenas_dj_publicado_ignora_un_dj_roto():
+    ajenas, _, _ = armar(sitio=Sitio(respuesta(catalogo={**CATALOGO, "dj": "roto"})))
+    ajenas.sintonizar("juan", "Rock")
+    assert ajenas.dj_publicado("juan", "Rock") is None

@@ -66,11 +66,72 @@ def _tema(t: object, tipo: str = "spotify") -> dict | None:
             "cancion": t.get("cancion"), "album": t.get("album"), "isrc": t.get("isrc")}
 
 
+_MAX_PERSONALIDAD = 300
+_POSICIONES = ("inicio", "entre", "final", "mixto")
+# el DJ publicado: campo -> (mínimo, máximo) de los números sueltos (los mismos que acota la PC en `dj_publicado.py`)
+_DJ_NUMEROS = {
+    "fraccion_entre_min": (0, 1), "fraccion_entre_max": (0, 1), "final_antes_min_segundos": (0, 30),
+    "final_antes_max_segundos": (0, 30), "duracion_maxima_segundos": (1, 60), "retraso_voz_segundos": (0, 10),
+    "margen_minutos": (1, 30),
+}
+
+
+def _en_rango(valor: object, minimo: float, maximo: float) -> bool:
+    return _numero(valor) and minimo <= valor <= maximo
+
+
+def _dj(dj: dict) -> dict | None:
+    """`{"voz", "idioma", ...}` limpio, o None. `voz` e `idioma` son obligatorios; el resto de lo que decide el dueño
+    (velocidad, personalidad, frecuencia, posición de la voz, duración máxima, márgenes, ubicación redondeada a 1
+    decimal) se valida si viene y no se inventa si falta."""
+    if not _texto(dj.get("voz"), _MAX_DJ) or not _texto(dj.get("idioma"), _MAX_DJ):
+        return None
+    limpio = {"voz": dj["voz"], "idioma": dj["idioma"]}
+    if "velocidad" in dj:
+        v = dj["velocidad"]
+        if v is not None and not _en_rango(v, 0.5, 2):
+            return None
+        limpio["velocidad"] = v
+    if "personalidad" in dj:
+        if not _texto(dj["personalidad"], _MAX_PERSONALIDAD):
+            return None
+        limpio["personalidad"] = dj["personalidad"]
+    if "frecuencia" in dj:
+        f = dj["frecuencia"]
+        if (not isinstance(f, dict) or f.get("modo") not in ("temas", "minutos") or not _numero(f.get("min"))
+                or not _numero(f.get("max")) or not 0 < f["min"] <= f["max"] <= 120):
+            return None
+        limpio["frecuencia"] = {"modo": f["modo"], "min": f["min"], "max": f["max"]}
+    if "posicion_voz" in dj:
+        if dj["posicion_voz"] not in _POSICIONES:
+            return None
+        limpio["posicion_voz"] = dj["posicion_voz"]
+    for campo, (minimo, maximo) in _DJ_NUMEROS.items():
+        if campo in dj:
+            if not _en_rango(dj[campo], minimo, maximo):
+                return None
+            limpio[campo] = dj[campo]
+    if "recientes_cantidad" in dj:
+        n = dj["recientes_cantidad"]
+        if not isinstance(n, int) or isinstance(n, bool) or not 0 <= n <= 20:
+            return None
+        limpio["recientes_cantidad"] = n
+    if "ubicacion" in dj:
+        u = dj["ubicacion"]
+        if u is not None:
+            if (not isinstance(u, dict) or not _en_rango(u.get("lat"), -90, 90) or not _en_rango(u.get("lon"), -180, 180)
+                    or round(u["lat"], 1) != u["lat"] or round(u["lon"], 1) != u["lon"]):
+                return None
+            u = {"lat": u["lat"], "lon": u["lon"]}
+        limpio["ubicacion"] = u
+    return limpio
+
+
 def _emisora(e: object) -> dict | None:
     if not isinstance(e, dict) or not _texto(e.get("nombre"), _MAX_NOMBRE, vacio=False):
         return None
     tipo, dj, temas = e.get("tipo"), e.get("dj"), e.get("temas")
-    if tipo not in TIPOS or not isinstance(dj, dict) or not _texto(dj.get("voz"), _MAX_DJ) or not _texto(dj.get("idioma"), _MAX_DJ):
+    if tipo not in TIPOS or not isinstance(dj, dict) or (dj := _dj(dj)) is None:
         return None
     if not isinstance(temas, list) or len(temas) > MAX_TEMAS:
         return None
@@ -81,7 +142,7 @@ def _emisora(e: object) -> dict | None:
     if not isinstance(peticiones, bool):
         return None
     return {"nombre": e["nombre"],
-            "catalogo": {"tipo": tipo, "dj": {"voz": dj["voz"], "idioma": dj["idioma"]}, "peticiones": peticiones,
+            "catalogo": {"tipo": tipo, "dj": dj, "peticiones": peticiones,
                          "temas": limpios}}
 
 
@@ -89,7 +150,7 @@ def validar_cadena(mensaje: object) -> list[dict] | None:
     """Las emisoras como `{"nombre", "catalogo": {"tipo", "dj", "peticiones", "temas"}}` (lo que guarda el almacén), o
     None si algo no cumple. Cada emisora dice su `tipo` (`"spotify"` con temas por URI, `"mp3"` con temas por id de 32
     hex; sin tipo no vale: protocolo 3) y puede decir `peticiones` (bool: si acepta pedidos del público; si falta,
-    `true`). Una cadena sin emisoras es válida: es lo que queda cuando se borran todas."""
+    `true`). Su `dj` lleva lo que decide el dueño para las voces compartidas (ver `_dj`). Una cadena sin emisoras es válida: es lo que queda cuando se borran todas."""
     if not isinstance(mensaje, dict) or not _texto(mensaje.get("version"), _MAX_VERSION, vacio=False):
         return None
     emisoras = mensaje.get("emisoras")

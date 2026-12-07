@@ -13,10 +13,12 @@ import logging
 import math
 import re
 from collections.abc import Callable
+from dataclasses import replace
 
 from cassette_fm import piezas
 from cassette_fm.biblioteca import Estacion
 from cassette_fm.config import ConfigDJ
+from cassette_fm.dj_publicado import MAX_PERSONALIDAD, publicar_dj
 from cassette_fm.radio import agenda_de
 
 _log = logging.getLogger("cassette_fm")
@@ -135,9 +137,20 @@ def _temas_de(e: Estacion, secreto: bytes | None) -> list[dict | None]:
                    "cancion": p.cancion, "album": p.album, "isrc": p.isrc}, e.nombre) for p in e.pistas]
 
 
-def cadena(estaciones: list[Estacion], dj_de: Callable[[str], ConfigDJ], secreto: bytes | None = None) -> dict:
-    """`{"version", "emisoras": [{"nombre", "tipo", "peticiones", "dj": {"voz", "idioma"}, "temas"}]}` con las emisoras de Spotify y,
-    con `secreto`, las de carpetas; cada una con sus temas (los de carpetas, por id y en el orden de su `clave`)."""
+def _dj(dj: ConfigDJ, ubicacion, emisora: str) -> dict:
+    """La config del DJ de una emisora como va en la cadena (`dj_publicado.publicar_dj`), con los textos largos
+    recortados y avisados como el resto."""
+    dj = replace(dj, voz=_recortar(dj.voz, _MAX_DJ, emisora), idioma=_recortar(dj.idioma, _MAX_DJ, emisora),
+                 personalidad=_recortar(dj.personalidad, MAX_PERSONALIDAD, emisora))
+    return publicar_dj(dj, ubicacion)
+
+
+def cadena(estaciones: list[Estacion], dj_de: Callable[[str], ConfigDJ], secreto: bytes | None = None,
+           ubicacion: tuple[float, float] | None = None) -> dict:
+    """`{"version", "emisoras": [{"nombre", "tipo", "peticiones", "dj", "temas"}]}` con las emisoras de Spotify y,
+    con `secreto`, las de carpetas; cada una con sus temas (los de carpetas, por id y en el orden de su `clave`). El
+    `dj` es lo que decide el dueño (ver `dj_publicado.publicar_dj`); `ubicacion` es la de su servicio DJ (con 1
+    decimal, para el clima de las voces compartidas)."""
     emisoras = []
     for e in _publicables(estaciones, secreto):
         temas = _temas_de(e, secreto)
@@ -149,10 +162,8 @@ def cadena(estaciones: list[Estacion], dj_de: Callable[[str], ConfigDJ], secreto
             _avisar((e.nombre, "muchos"), "la emisora %r tiene %d temas: el sitio acepta hasta %d, se publican los "
                     "primeros", e.nombre, len(validos), MAX_TEMAS)
             validos = validos[:MAX_TEMAS]
-        dj = dj_de(e.nombre)
         emisoras.append({"nombre": e.nombre, "tipo": _tipo(e), "peticiones": e.peticiones, "temas": validos,
-                         "dj": {"voz": _recortar(dj.voz, _MAX_DJ, e.nombre),
-                                "idioma": _recortar(dj.idioma, _MAX_DJ, e.nombre)}})
+                         "dj": _dj(dj_de(e.nombre), ubicacion, e.nombre)})
     return {"version": version(emisoras), "emisoras": emisoras}
 
 

@@ -9,7 +9,8 @@ import pytest
 
 from cassette_fm import piezas, publicacion
 from cassette_fm.biblioteca import Estacion, Pedido, Pista
-from cassette_fm.config import ConfigDJ
+from cassette_fm.config import ConfigDJ, Frecuencia
+from cassette_fm.dj_publicado import publicar_dj
 
 
 def uri(n: int) -> str:
@@ -36,7 +37,8 @@ def test_cadena_solo_spotify_y_version_estable():
     c = publicacion.cadena(estaciones, dj_de)
     assert [e["nombre"] for e in c["emisoras"]] == ["Rock", "Jazz"]
     rock = c["emisoras"][0]
-    assert rock["dj"] == {"voz": "ef_dora", "idioma": "es"}
+    assert rock["dj"] == publicar_dj(dj_de("Rock"), None)
+    assert rock["dj"]["voz"] == "ef_dora" and rock["dj"]["idioma"] == "es"
     assert [t["uri"] for t in rock["temas"]] == [uri(2), uri(1)]          # el orden de la emisora
     assert rock["temas"][0] == {"uri": uri(2), "duracion": 182.0, "titulo": "Artista 2 - Tema 2", "artista": "Artista 2",
                                 "cancion": "Tema 2", "album": "Disco 2", "isrc": "ISRC00000002"}
@@ -150,7 +152,7 @@ def test_cadena_publica_las_de_carpetas_sin_rutas():
                                 "titulo": "Artista - alfa", "artista": "Artista", "cancion": "alfa", "album": "Disco",
                                 "isrc": None}
     assert all("uri" not in t for t in rock["temas"])
-    assert rock["dj"] == {"voz": "ef_dora", "idioma": "es"}
+    assert rock["dj"] == publicar_dj(dj_de("Rock"), None)
     assert c["emisoras"][1]["tipo"] == "spotify" and "uri" in c["emisoras"][1]["temas"][0]
 
 
@@ -256,6 +258,38 @@ def test_la_publicacion_de_spotify_solo_suma_el_tipo():
     c = publicacion.cadena(estaciones, dj_de, SECRETO)
     assert [e["tipo"] for e in c["emisoras"]] == ["spotify", "spotify"]
     sin = [{k: v for k, v in e.items() if k not in ("tipo", "peticiones")} for e in c["emisoras"]]
-    assert sin == [{"nombre": "Rock", "temas": c["emisoras"][0]["temas"], "dj": {"voz": "ef_dora", "idioma": "es"}},
-                   {"nombre": "Jazz", "temas": c["emisoras"][1]["temas"], "dj": {"voz": "af_heart", "idioma": "en"}}]
+    assert sin == [{"nombre": "Rock", "temas": c["emisoras"][0]["temas"], "dj": publicar_dj(dj_de("Rock"), None)},
+                   {"nombre": "Jazz", "temas": c["emisoras"][1]["temas"], "dj": publicar_dj(dj_de("Jazz"), None)}]
     assert validar_cadena(c) is not None                                           # el sitio de hoy ignora `tipo`
+
+
+def test_la_cadena_publica_la_config_del_dj_de_cada_emisora():
+    dj = lambda nombre: ConfigDJ(voz="ef_dora", idioma="es", personalidad=f"de {nombre}", velocidad=1.1,
+                                 frecuencia=Frecuencia("minutos", 4, 6), posicion_voz="final")
+    c = publicacion.cadena([spotify("Rock", tema(1)), spotify("Jazz", tema(2))], dj)
+    assert c["emisoras"][0]["dj"]["personalidad"] == "de Rock" and c["emisoras"][1]["dj"]["personalidad"] == "de Jazz"
+    assert c["emisoras"][0]["dj"]["frecuencia"] == {"modo": "minutos", "min": 4, "max": 6}
+    guardadas = validar_cadena(c)
+    assert [e["catalogo"]["dj"] for e in guardadas] == [e["dj"] for e in c["emisoras"]]
+
+
+def test_la_cadena_publica_la_ubicacion_con_un_decimal():
+    c = publicacion.cadena([spotify("Rock", tema(1))], dj_de, ubicacion=(-34.6037, -58.3816))
+    assert c["emisoras"][0]["dj"]["ubicacion"] == {"lat": -34.6, "lon": -58.4}
+    assert validar_cadena(c)[0]["catalogo"]["dj"]["ubicacion"] == {"lat": -34.6, "lon": -58.4}
+    assert publicacion.cadena([spotify("Rock", tema(1))], dj_de)["emisoras"][0]["dj"]["ubicacion"] is None
+
+
+def test_cambiar_el_dj_cambia_la_version_de_la_cadena():
+    base = publicacion.cadena([spotify("Rock", tema(1))], dj_de)["version"]
+    otro = publicacion.cadena([spotify("Rock", tema(1))], lambda n: ConfigDJ(voz="ef_dora", idioma="es",
+                                                                           posicion_voz="inicio"))["version"]
+    con_ubicacion = publicacion.cadena([spotify("Rock", tema(1))], dj_de, ubicacion=(1.0, 2.0))["version"]
+    assert len({base, otro, con_ubicacion}) == 3
+
+
+def test_lo_de_quien_escucha_no_cambia_la_cadena():
+    base = publicacion.cadena([spotify("Rock", tema(1))], dj_de)["version"]
+    otra = publicacion.cadena([spotify("Rock", tema(1))], lambda n: ConfigDJ(
+        voz="ef_dora", idioma="es", ganancia_voz_db=0.0, nivel_musica_con_voz=0.2, url="http://x"))["version"]
+    assert base == otra

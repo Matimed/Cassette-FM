@@ -160,6 +160,14 @@ class Ajenas:
         with self._lock:
             self._presencia = None
 
+    def dj_publicado(self, usuario: str, nombre: str) -> dict | None:
+        """El `dj` que el dueño publicó para esa emisora (el del catálogo guardado, de la sintonizada o recién dejada):
+        la config con la que se fabrica su voz (ver `dj_publicado.config_de`). None si no se sabe."""
+        with self._lock:
+            catalogo = self._catalogos.get((usuario, nombre))
+        dj = catalogo.get("dj") if isinstance(catalogo, dict) else None
+        return dj if isinstance(dj, dict) else None
+
     def _guardar_catalogo(self, usuario: str, nombre: str, catalogo: dict) -> None:
         with self._lock:
             self._catalogos.pop((usuario, nombre), None)

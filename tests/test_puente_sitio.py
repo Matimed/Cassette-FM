@@ -2207,3 +2207,18 @@ def test_la_cadena_del_puente_se_rearma_si_cambia_aceptar_peticiones():
     cerrada = Estacion("Rock", abierta.pistas, fuente="spotify", peticiones=False)
     assert p._cadena([abierta])["emisoras"][0]["peticiones"] is True
     assert p._cadena([cerrada])["emisoras"][0]["peticiones"] is False
+
+
+def test_la_cadena_del_puente_lleva_el_dj_y_la_ubicacion_y_se_rearma_si_cambian():
+    dj = {"personalidad": "cálido"}
+    p = PuenteSitio(RadioFalsa(), None, "https://x.test", lambda: CLAVE, True, lambda n: ConfigDJ(**dj))
+    rock = _rock_spotify()
+    assert p._cadena([rock])["emisoras"][0]["dj"]["ubicacion"] is None
+    ubicacion = [None]
+    p.ubicacion = lambda: ubicacion[0]
+    ubicacion[0] = (-34.6037, -58.3816)
+    assert p._cadena([rock])["emisoras"][0]["dj"]["ubicacion"] == {"lat": -34.6, "lon": -58.4}
+    assert p._cadena([rock]) is p._cadena([rock])
+    dj["personalidad"] = "serio"
+    assert p._cadena([rock])["emisoras"][0]["dj"]["personalidad"] == "serio"
+    assert p._cadena([rock]) is p._cadena([rock])
