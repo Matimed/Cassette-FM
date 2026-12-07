@@ -1,11 +1,11 @@
 ---
 # CASSETTE-FM-lc3r
 title: 'Oyentes sin Spotify Premium: emisoras de Spotify visibles pero deshabilitadas'
-status: in-progress
+status: completed
 type: feature
 priority: normal
 created_at: 2026-12-06T16:10:22Z
-updated_at: 2026-12-06T23:28:37Z
+updated_at: 2026-12-07T00:08:01Z
 parent: CASSETTE-FM-k960
 ---
 
@@ -36,3 +36,7 @@ Tiene que verse así en el applet, el dial (logos y terminal), la web, el contro
 - `_emisora_hecho` cuenta solo las emisoras de Spotify.
 
 Cuidado: `estaciones.json` se llena solo con las subcarpetas de `~/Música`, así que contar cualquier emisora saltearía siempre el paso.
+
+
+
+**Hecho (06/12/2026):** plan en `docs/superpowers/plans/2026-12-06-oyentes-sin-premium.md`, commits 861c2d0..e21620d. Falta verlo en pantalla (applet de Cinnamon, dial GTK y web en el teléfono). Las PCs con Spotify ya conectado tienen que repetir `cassette spotify login` (se sumó el permiso `user-read-private`) para que se detecte una cuenta sin Premium.
