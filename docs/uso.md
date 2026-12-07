@@ -155,6 +155,7 @@ Las emisoras viven en `~/.config/cassette-fm/estaciones.json`, una lista en el o
 | `cassette borrar "sing"` | la saca de `estaciones.json`, preguntando antes (`--si` no pregunta); si sonaba, pasa a la primera. No toca la música ni la caché de Spotify |
 | `cassette renombrar "sing" "Cantemos"` | le cambia el nombre (si sonaba, sigue en ella). El orden de los temas sale del nombre: después de renombrarla queda en otro punto de su lista |
 | `cassette icono "Power F.M." ~/Descargas/power.png` | le pone un logo (`--quitar` se lo saca) |
+| `cassette peticiones "sing" no` | activa (`si`) o desactiva (`no`) que la emisora acepte peticiones del público: imprime «"sing": peticiones del público activadas\|desactivadas». La radio lo toma con el rescan, como cualquier cambio de `estaciones.json`. En `cassette nueva`, `--sin-peticiones` la crea cerrada |
 | `cassette voces` | lista los alias de voz que puede usar una emisora nueva, con su idioma y las emisoras que ya los usan (`--json`, para el applet) |
 
 El nombre de las emisoras se busca sin importar mayúsculas. También se puede editar `estaciones.json` a mano y aplicarlo
@@ -329,12 +330,27 @@ cassette tune juan/Rock      # la emisora «Rock» de la cadena de juan
   Spotify, o con las piezas que baja tu PC si es una de carpetas (ver abajo). Si el dueño pide un tema o corre la agenda,
   te llega solo. Tu volumen y tu escucha son tuyos.
 - Si Soloist no puede cargar un tema, lo saltea solo en tu receptor y en el próximo corte te reenganchás con la agenda.
-- Un pedido que hagas en una ajena es solo para vos: no lo ve nadie más y se pierde al volver a sintonizarla o cuando el dueño cambia su agenda.
+- Un pedido que hagas en una ajena de Spotify **suena para todos** los que la escuchan (y para su dueño) si la emisora acepta
+  peticiones del público (la casilla «Acepta peticiones del público», marcada por defecto): tu PC se lo manda al sitio y
+  el sitio lo agrega a la agenda de la emisora. Hay un tope de **un pedido pendiente por persona** y por emisora (hasta que
+  suena), y el tema no puede durar más de 10 minutos. Si el sitio no lo acepta (el tope, un tema muy largo, o la emisora
+  cerrada a peticiones), el pedido **suena solo para vos** y la radio te deja un aviso: «Tu pedido en "<emisora>" suena solo para vos:
+  <motivo>». En una emisora que no acepta peticiones, o sin conexión con el sitio, también queda solo para vos; ese pedido
+  local se pierde al volver a sintonizarla.
 - Si el dueño la borra o la renombra, tu radio se apaga con un aviso. Sin conexión con el sitio, la que suena sigue y
   sintonizar otra ajena falla con «no hay conexión con el sitio central» (tus emisoras andan igual); al volver la conexión
   se pone al día sola. Para escuchar una ajena **de Spotify** hace falta Spotify con una cuenta Premium; para una de carpetas, no
   (ver «Sin Spotify Premium»).
 - Nadie puede cambiarte la emisora, ni vos a nadie: cada cuenta maneja solo sus propios receptores.
+
+### Peticiones del público en tus emisoras
+
+En una emisora tuya **de Spotify** que publicás, lo que encole un oyente (desde su Spotify) suena para todos, igual que lo
+que encolás vos. Se maneja por emisora con la casilla «Acepta peticiones del público» (formulario de la web y ventana de
+emisora nueva) o con `cassette peticiones "<emisora>" si|no`; si la cerrás, los oyentes pueden encolar pero solo les suena
+a ellos. Tus propios pedidos y tus saltos (`cassette saltar`, o el que hace la radio cuando Soloist no logra cargar un tema) también
+pasan por el sitio, así que valen para todos los oyentes. Si tu PC está apagada, los pedidos del público quedan en la agenda
+del sitio y tu PC los toma al volver a conectarse.
 
 ### Emisoras de carpetas en la cadena
 

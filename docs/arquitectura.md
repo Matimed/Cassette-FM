@@ -299,9 +299,20 @@ sistema de claves).
     Cuando el dueño pide un tema o corre la agenda, `agenda_ajena` llega en menos de un segundo y la radio se reacomoda sin
     cortar el tema. **Sin DJ ni planificador**: el DJ solo trabaja las emisoras propias. Si Soloist no logra cargar un
     tema, el **salteo es local y transitorio** (no corre la agenda compartida) y en el próximo corte de la agenda el
-    receptor se reengancha con ella; lo mismo vale para las propias *publicadas*. Un pedido en una ajena corre solo en tu
-    receptor: no se publica, no se guarda en `Estado` y se pierde al volver a sintonizarla y con cualquier cambio de agenda
-    del dueño (la agenda que llega la reemplaza entera).
+    receptor se reengancha con ella. Un pedido en una ajena sin peticiones del público (o rechazado por el sitio) corre solo
+    en tu receptor: no se publica, no se guarda en `Estado`, y la agenda que llega del sitio no lo borra mientras suena.
+  - **El sitio es la autoridad de la agenda de lo publicado** (protocolo 4). Una PC no manda la agenda entera de una emisora
+    que el sitio ya tiene (solo la primera vez, o una emisora nueva: las de carpetas con `pedidos: []`); manda
+    **operaciones** `operacion {id, op, usuario, emisora, ...}` por el mismo control, tanto la PC dueña como una que escucha
+    esa emisora: `pedido_encolado {tema, inicio}` (al encolar en la app de Spotify), `pedido_sacado {id}` (lo sacaron de la
+    cola), `pedido_empezo {id, inicio}` (el pedido empezó a sonar; con |inicio − ahora| ≤ 120 s) y `saltar {en}` (el salto, también el
+    que hace la radio cuando Soloist no carga un tema: si no, la próxima agenda del sitio devolvería el tema que falla). El
+    sitio valida y aplica (un pedido pendiente por persona, hasta 10 minutos, solo si la emisora acepta peticiones y quien opera
+    la tiene sintonizada), guarda la agenda con ids de pedido y quién los hizo, y contesta `operacion_hecha {id, ok, error?}`.
+    Después reparte la agenda: `agenda_ajena` a los oyentes y `agenda_propia {emisora, agenda}` a la PC que publica de la
+    dueña. Las PC aplican una agenda nueva reacomodando la que suena sin re-sintonizar lo que sigue valiendo (si el pedido ya
+    empezó localmente, se conserva su inicio). La PC encola hasta 50 operaciones sin conexión y las manda tras la `bienvenida`; al
+    reconectar la PC que publica toma la agenda que el sitio ya tiene (`pedir_emisora` de lo suyo) si no es la última que vio.
   - **Casos borde.** Si el dueño borra o renombra la emisora, la radio de quien la escucha se apaga con un aviso («la
     emisora … ya no está en la cadena de …»). Con el dueño desconectado se sigue sintonizando con lo último publicado (los
     pedidos vencidos se pliegan solos). Si se corta la conexión con el sitio, la ajena sigue con lo último que llegó;
