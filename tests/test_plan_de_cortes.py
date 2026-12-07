@@ -197,15 +197,48 @@ def test_una_transicion_justo_en_el_borde_de_la_ventana_cuenta_para_la_que_empie
     assert [x for x in plan(e, c, W, W + 7200) if x.inicio_tema == W] == [x for x in cortes if x.inicio_tema == W]
 
 
-def test_cambiar_la_agenda_cambia_los_ids():
+def test_el_id_sale_de_la_ventana_la_transicion_y_el_destino_no_del_instante():
     e, c = emisora(), cfg()
     antes = plan(e, c, W, W + 3600)
-    despues = plan(replace(e, corrimiento=37.0), c, W, W + 3600)
-    assert antes and despues and not ({x.id for x in antes} & {x.id for x in despues})
-    # el id depende del tema destino y del corte (1 decimal)
     x = antes[0]
-    esperado = hashlib.sha256(f"Rock\x00{round(x.inicio_tema, 1)}\x00{x.destino.clave}".encode()).hexdigest()[:16]
+    k = 1 + sum(1 for _, i in takewhile(lambda t: t[1] < x.inicio_tema, transiciones(e, W - 0.001)) if i >= W - 0.0005)
+    esperado = hashlib.sha256(f"Rock\x00plan\x00{int(W)}\x00{k}\x00{x.destino.clave}".encode()).hexdigest()[:16]
     assert x.id == esperado and len(x.id) == 16
+
+
+def test_un_corrimiento_chico_de_la_agenda_no_cambia_los_ids():
+    e, c = emisora(), cfg()
+    antes = plan(e, c, W, W + 3600)
+    despues = plan(replace(e, corrimiento=3.0), c, W, W + 3600)
+    assert len(antes) > 2
+    assert [(x.id, x.posicion, x.destino) for x in antes][1:] == [(x.id, x.posicion, x.destino) for x in despues][1:len(antes)]
+    assert all(abs(d.inicio_tema - a.inicio_tema - 3.0) < 1e-6 for a, d in zip(antes[1:], despues[1:]))
+
+
+def test_un_pedido_que_empieza_unos_segundos_despues_deja_los_ids_de_los_cortes_siguientes():
+    base = emisora()
+    p1 = Pedido(pista(99), W + 1000, "p1", "juan")
+    a = plan(replace(base, pedidos=(p1,)), cfg(), W, W + 3600)
+    b = plan(replace(base, pedidos=(replace(p1, inicio=W + 1003),)), cfg(), W, W + 3600)
+    assert [x.id for x in a] == [x.id for x in b]
+    assert next(x for x in a if x.peticion).id == next(x for x in b if x.peticion).id
+
+
+def test_dos_cortes_del_plan_de_la_misma_ventana_no_caen_a_menos_de_la_distancia_minima():
+    # temas de 20 s y un corte cada tema: la distancia mínima (2 * (15 + 1) s) deja uno cada dos
+    e = Estacion("Rock", tuple(pista(i, 20.0) for i in range(30)), fuente="spotify")
+    c = cfg(frecuencia=Frecuencia("temas", 1, 1), duracion_maxima_segundos=15.0, retraso_voz_segundos=1.0)
+    cortes = plan(e, c, W, W + 3600)
+    assert cortes and all(b.inicio_tema - a.inicio_tema >= 32.0 for a, b in zip(cortes, cortes[1:]))
+    assert len(cortes) < 3600 / 20           # sin la regla serían uno por tema
+
+
+def test_el_borde_de_la_ventana_no_exige_distancia_con_el_corte_anterior():
+    e = Estacion("Rock", tuple(pista(i, 16.0) for i in range(30)), fuente="spotify")
+    c = cfg(frecuencia=Frecuencia("temas", 1, 1), duracion_maxima_segundos=15.0, retraso_voz_segundos=1.0)
+    cortes = plan(e, c, W, W + 3 * 3600)
+    cerca = [(a, b) for a, b in zip(cortes, cortes[1:]) if b.inicio_tema - a.inicio_tema < 32.0]
+    assert cerca and all(b.inicio_tema % 3600 == (W % 3600) and a.inicio_tema < b.inicio_tema for a, b in cerca)
 
 
 def test_el_id_de_dos_emisoras_con_la_misma_musica_es_distinto():

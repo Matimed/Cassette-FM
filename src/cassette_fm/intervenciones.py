@@ -64,6 +64,19 @@ class RegistroIntervenciones:
             self._items.append(i)
             self._guardar()
 
+    def reemplazar(self, vieja: Intervencion, nueva: Intervencion) -> None:
+        """`nueva` toma el lugar de `vieja` (la misma voz con otro momento): el clip no se borra. ValueError si ahora se
+        superpone con otra."""
+        with self._lock:
+            if vieja not in self._items:
+                raise ValueError("la intervención no está en el registro")
+            for otra in self._items:
+                if otra is not vieja and otra.estacion == nueva.estacion and nueva.inicio < otra.fin and otra.inicio < nueva.fin:
+                    raise ValueError(f"la intervención se superpone con otra de {nueva.estacion!r} "
+                                     f"({otra.inicio:.0f}–{otra.fin:.0f})")
+            self._items[self._items.index(vieja)] = nueva
+            self._guardar()
+
     def todas(self) -> list[Intervencion]:
         with self._lock:
             return sorted(self._items, key=lambda i: i.inicio)

@@ -56,15 +56,43 @@ class Locutor:
                              f"{cfg.duracion_maxima_segundos:g} s")
         with self._lock:
             self._registro.agregar(i)
-            ahora = self._reloj()
-            if self._sintonizada != i.estacion:
+            self._disparar_si_toca(i, cfg)
+
+    def _disparar_si_toca(self, i: Intervencion, cfg: ConfigDJ) -> None:
+        ahora = self._reloj()
+        if self._sintonizada != i.estacion:
+            return
+        if i.inicio <= ahora < i.fin:
+            self._hablar(i, ahora - i.inicio)
+        elif (i.inicio > ahora and i.inicio < i.corte_estimado(cfg.retraso_voz_segundos)
+                and self._actual is not None and self._actual[0] == i.pista_origen):
+            # la voz empieza antes del corte y el tema de origen ya está sonando: nadie va a avisar su arranque
+            self._anclar(i, i.inicio - (ahora - self._actual[1]), self._sesion)
+
+    def reubicar(self, i: Intervencion) -> None:
+        """La intervención `i.id` ya registrada se corrió unos segundos (el corte de una emisora compartida se corrió por un
+        `pedido_empezo`): toma el `inicio` y el `corte` nuevos sin salir del registro ni cortar la voz que esté sonando. ValueError
+        si no está registrada o si ahora se superpone con otra."""
+        cfg = self._configuracion(i.estacion)
+        with self._lock:
+            vieja = next((x for x in self._registro.todas() if x.estacion == i.estacion and x.id == i.id), None)
+            if vieja is None:
+                raise ValueError("la intervención no está registrada")
+            self._registro.reemplazar(vieja, i)
+            if self._en_voz is vieja:
+                self._en_voz = i             # suena: sigue sonando, el resto se mueve
                 return
-            if i.inicio <= ahora < i.fin:
-                self._hablar(i, ahora - i.inicio)
-            elif (i.inicio > ahora and i.inicio < i.corte_estimado(cfg.retraso_voz_segundos)
-                    and self._actual is not None and self._actual[0] == i.pista_origen):
-                # la voz empieza antes del corte y el tema de origen ya está sonando: nadie va a avisar su arranque
-                self._anclar(i, i.inicio - (ahora - self._actual[1]), self._sesion)
+            quedan = []
+            for t, x in self._anclajes:
+                if x is vieja:
+                    t.cancel()
+                    if i.id not in self._sonadas:
+                        self._reproducidas.discard(i.id)
+                else:
+                    quedan.append((t, x))
+            self._anclajes = quedan
+            if i.id not in self._sonadas:
+                self._disparar_si_toca(i, cfg)
 
     def al_sintonizar(self, estacion: str | None) -> None:
         """Con `None` (una emisora de otra cadena) no queda ninguna sintonizada: no habla hasta la próxima."""

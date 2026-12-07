@@ -91,6 +91,7 @@ class PuenteFalso:
         self.sin_sitio = False
         self.pedidos_de_voces = []
         self.respuesta_voces = {"ok": True, "estado": "ok", "voces": []}
+        self.vence_antes = 20.0               # la reserva vence tantos segundos antes del corte
 
     def pedir_voces(self, usuario, emisora, timeout=10.0):
         if self.sin_sitio:
@@ -104,7 +105,7 @@ class PuenteFalso:
         self.reservas.append((usuario, emisora, corte, inicio_tema, extra))
         if self.respuestas_reserva:
             return self.respuestas_reserva.pop(0)
-        return {"ok": True, "recientes": ["viejo"], "vence": inicio_tema - 20}
+        return {"ok": True, "recientes": ["viejo"], "vence": inicio_tema - self.vence_antes}
 
     def subir_voz(self, usuario, emisora, corte, tamano, timeout=10.0):
         self.subidas.append((usuario, emisora, corte, tamano))
@@ -125,7 +126,7 @@ class PuenteFalso:
 
 class LocutorFalso:
     def __init__(self):
-        self.registradas, self.quitadas = [], []
+        self.registradas, self.quitadas, self.reubicadas = [], [], []
         self.error = None
 
     def registrar(self, i):
@@ -135,6 +136,9 @@ class LocutorFalso:
 
     def quitar(self, estacion, ids):
         self.quitadas.append((estacion, set(ids)))
+
+    def reubicar(self, i):
+        self.reubicadas.append(i)
 
     def audios_registrados(self):
         return {i.audio for i in self.registradas if i.id not in {x for _, ids in self.quitadas for x in ids}}
@@ -483,7 +487,7 @@ def test_voz_de_corte_que_ya_no_esta(mundo):
     mundo.dj.al_voz(voz_de(corte, "juan"))
     mundo.dj.paso()
     assert len(mundo.locutor.registradas) == 1
-    mundo.dj.al_cambiar_agenda(replace(mundo.estacion, corrimiento=37.3), "juan")
+    mundo.dj.al_cambiar_agenda(replace(mundo.estacion, corrimiento=1234.5), "juan")
     mundo.dj.procesar_eventos()
     assert mundo.locutor.quitadas == [("juan/Rock", {f"voz-{corte.id}"})]
 
@@ -702,6 +706,7 @@ def test_posicion_final_que_ya_no_llega_pasa_a_inicio(tmp_path):
     dj = publicar_dj(local, None)
     m.sintonizar(dj=dj)
     corte = m.cortes(cfg=config_de(dj, local))[0]
+    m.puente.vence_antes = 0.0                               # (que la reserva no venza antes que el corte)
     m.antes_del_corte(corte, 70.0)
     m.dj.paso()
     m.cliente.listo(duracion=10.0)
@@ -741,7 +746,7 @@ def test_el_cambio_de_agenda_suelta_el_corte_que_ya_no_esta(mundo):
     corte = mundo.cortes()[0]
     mundo.antes_del_corte(corte)
     mundo.dj.paso()
-    mundo.dj.al_cambiar_agenda(replace(mundo.estacion, corrimiento=37.3))
+    mundo.dj.al_cambiar_agenda(replace(mundo.estacion, corrimiento=1234.5))
     mundo.dj.paso()
     assert ("ana", "Rock", corte.id) in mundo.puente.soltados
 
@@ -965,13 +970,13 @@ def test_el_extra_tampoco_cae_sobre_una_voz_ya_registrada(mundo):
     assert abs(r["inicio"] + DESFASE - corte.inicio_tema) >= _umbral()
 
 
-def test_el_anticipo_minimo_es_un_minuto(mundo):
+def test_el_anticipo_minimo_es_lo_que_vence_antes_la_reserva_mas_45_s(mundo):
     mundo.sintonizar()
     corte = mundo.cortes()[0]
-    mundo.antes_del_corte(corte, 59.0)
+    mundo.antes_del_corte(corte, 64.0)
     mundo.dj.paso()
-    assert mundo.puente.reservas == []                      # a menos de 60 s ya no se prepara
-    mundo.antes_del_corte(corte, 61.0)
+    assert mundo.puente.reservas == []                      # a menos de 65 s ya no se prepara (20 s de `vence` + 45 s de trabajo)
+    mundo.antes_del_corte(corte, 66.0)
     mundo.dj.paso()
     assert mundo.puente.reservas[0][2] == corte.id
 
@@ -1060,7 +1065,7 @@ def test_al_volver_no_se_registran_las_que_ya_no_valen(mundo):
     mundo.dj.al_voz(voz_de(corte, "juan"))
     mundo.dj.paso()
     mundo.dj.al_apagar()
-    mundo.dj.al_cambiar_agenda(replace(mundo.estacion, corrimiento=37.3), "juan")      # la agenda cambió mientras no hablaba
+    mundo.dj.al_cambiar_agenda(replace(mundo.estacion, corrimiento=1234.5), "juan")      # la agenda cambió mientras no hablaba
     mundo.dj.al_sintonizar("juan", mundo.estacion, DJ, False)
     mundo.dj.procesar_eventos()
     assert len(mundo.locutor.registradas) == 1 and mundo.dj.estado()["voces"] == 0
@@ -1074,7 +1079,7 @@ def test_al_sintonizar_una_emisora_nueva_revisa_las_voces_guardadas(mundo):
     mundo.dj.paso()
     mundo.dj.al_sintonizar("ana", emisora("Jazz"), DJ, True)                 # otra emisora
     mundo.dj.procesar_eventos()
-    mundo.dj.al_cambiar_agenda(replace(mundo.estacion, corrimiento=37.3), "juan")   # no suena: solo se guarda
+    mundo.dj.al_cambiar_agenda(replace(mundo.estacion, corrimiento=1234.5), "juan")   # no suena: solo se guarda
     mundo.dj.al_sintonizar("juan", mundo.estacion, DJ, False)
     mundo.dj.procesar_eventos()
     assert mundo.dj.estado()["voces"] == 0
@@ -1194,6 +1199,7 @@ def test_si_se_hace_tarde_durante_la_subida_no_avisa_voz_lista_y_suelta(mundo):
 
 
 def test_si_se_hace_tarde_entre_dos_voz_lista_no_insiste_y_suelta(mundo):
+    mundo.puente.vence_antes = 0.0
     corte = _con_clip_listo(mundo)
     mundo.reloj.t = corte.inicio_tema + 1.0 - 10.0 - DESFASE
     mundo.puente.respuestas_lista = [{"ok": False, "estado": "no_llego"}] * 3
@@ -1218,7 +1224,7 @@ def test_una_voz_que_suena_con_su_corte_en_el_plan_local_no_se_corta(mundo):
     mundo.dj.procesar_eventos()
     assert mundo.locutor.quitadas == []
     mundo.dj.agenda_local_distinta(False)
-    mundo.dj.agenda_local_distinta(True, replace(mundo.estacion, corrimiento=37.3))  # ahora el corte ya no está
+    mundo.dj.agenda_local_distinta(True, replace(mundo.estacion, corrimiento=1234.5))  # ahora el corte ya no está
     mundo.dj.procesar_eventos()
     assert mundo.locutor.quitadas == [("juan/Rock", {f"voz-{corte.id}"})]
 
@@ -1476,3 +1482,122 @@ def test_ida_y_vuelta_entre_el_planificador_y_el_compartido(tmp_path):
     m.dj.al_sintonizar("ana", est, DJ, True)
     m.dj.procesar_eventos()
     assert [i.id for i in registro.todas()] == [f"voz-{corte.id}"]
+
+
+# -- los ids no dependen del instante: un corrimiento chico de la agenda no saca las voces
+
+def test_un_pedido_que_empieza_unos_segundos_despues_no_saca_su_anuncio_ni_las_voces_siguientes(tmp_path):
+    local = replace(LOCAL, frecuencia=Frecuencia("temas", 2, 3))
+    m = Mundo(tmp_path)
+    m.dj = DJCompartido(m.cliente, m.locutor, m.puente, lambda clave: local, m.rutas, m.reloj,
+                        recodificar_a=m._recodificar, bajar=m._bajar, subir=m._subir, dormir=lambda s: None)
+    e = emisora(pedidos=(Pedido(pista(99), W + 1000, "p1", "juan"),))
+    m.sintonizar(e, dj=publicar_dj(local, None))
+    cortes = plan_de_cortes(e, config_de(publicar_dj(local, None), local), W, W + 3600)
+    anuncio = next(c for c in cortes if c.peticion)
+    siguiente = next(c for c in cortes if c.inicio_tema > W + 1100)
+    for c in (anuncio, siguiente):
+        m.dj.al_voz(voz_de(c, inicio_voz=c.inicio_tema + 1.0, duracion=6.0))
+    m.reloj.t = anuncio.inicio_tema - 100 - DESFASE
+    m.dj.paso()
+    assert len(m.locutor.registradas) == 2
+    # el que pidió ve empezar el pedido 3 s después de lo estimado: la agenda nueva
+    e2 = emisora(pedidos=(Pedido(pista(99), W + 1003, "p1", "juan"),))
+    m.dj.al_cambiar_agenda(e2, None)
+    m.dj.procesar_eventos()
+    assert m.locutor.quitadas == []
+    # el anuncio se corre con su pedido; el corte siguiente conserva su id, su voz y su momento
+    assert [(i.id, i.inicio, i.corte) for i in m.locutor.reubicadas] == [
+        (f"voz-{anuncio.id}", W + 1004 - DESFASE, W + 1003 - DESFASE)]
+    assert m.dj.estado()["voces"] == 2
+
+
+def test_el_trabajo_en_curso_sobrevive_a_un_corrimiento_chico(tmp_path):
+    local = replace(LOCAL, frecuencia=Frecuencia("temas", 100, 100))
+    m = Mundo(tmp_path)
+    m.dj = DJCompartido(m.cliente, m.locutor, m.puente, lambda clave: local, m.rutas, m.reloj,
+                        recodificar_a=m._recodificar, bajar=m._bajar, subir=m._subir, dormir=lambda s: None)
+    e = emisora(pedidos=(Pedido(pista(99), W + 1000, "p1", "juan"),))
+    m.sintonizar(e, dj=publicar_dj(local, None))
+    m.reloj.t = W + 900 - DESFASE
+    m.dj.paso()
+    assert m.dj.estado()["en_curso"] is not None
+    m.dj.al_cambiar_agenda(emisora(pedidos=(Pedido(pista(99), W + 1003, "p1", "juan"),)), None)
+    m.dj.procesar_eventos()
+    assert m.dj.estado()["en_curso"] is not None and m.puente.soltados == []
+
+
+def test_el_anuncio_ya_fabricado_no_se_quita_cuando_el_pedido_empieza_unos_segundos_despues(tmp_path):
+    local = replace(LOCAL, frecuencia=Frecuencia("temas", 100, 100))
+    m = Mundo(tmp_path)
+    m.dj = DJCompartido(m.cliente, m.locutor, m.puente, lambda clave: local, m.rutas, m.reloj,
+                        recodificar_a=m._recodificar, bajar=m._bajar, subir=m._subir, dormir=lambda s: None)
+    e = emisora(pedidos=(Pedido(pista(99), W + 1000, "p1", "juan"),))
+    m.sintonizar(e, dj=publicar_dj(local, None))
+    m.reloj.t = W + 900 - DESFASE
+    m.dj.paso()
+    m.cliente.listo()
+    m.dj.paso()
+    assert len(m.locutor.registradas) == 1
+    m.reloj.t = W + 1003 - DESFASE
+    m.dj.al_cambiar_agenda(emisora(pedidos=(Pedido(pista(99), W + 1003, "p1", "juan"),)), None)
+    m.dj.procesar_eventos()
+    assert m.locutor.quitadas == [] and len(m.locutor.reubicadas) == 1
+
+
+# -- el `vence` de la reserva: hay que entregar antes de `vence` y antes de `inicio_voz`
+
+def test_a_una_reserva_que_vence_en_menos_de_45_s_no_se_le_fabrica_y_se_suelta(mundo):
+    mundo.sintonizar()
+    corte = mundo.cortes()[0]
+    mundo.antes_del_corte(corte, 100.0)
+    mundo.puente.respuestas_reserva = [{"ok": True, "recientes": [], "vence": corte.inicio_tema - 100.0 + 44.0}]
+    mundo.dj.paso()
+    assert len(mundo.puente.reservas) == 1 and mundo.cliente.enviados == []
+    assert mundo.puente.soltados == [("ana", "Rock", corte.id)]
+    mundo.dj.paso()
+    assert len(mundo.puente.reservas) == 1                                           # y no vuelve a probar ese corte
+
+
+def test_a_una_reserva_que_vence_en_45_s_o_mas_si_se_le_fabrica(mundo):
+    mundo.sintonizar()
+    corte = mundo.cortes()[0]
+    mundo.antes_del_corte(corte, 100.0)
+    mundo.puente.respuestas_reserva = [{"ok": True, "recientes": [], "vence": corte.inicio_tema - 100.0 + 46.0}]
+    mundo.dj.paso()
+    assert len(mundo.cliente.enviados) == 1 and mundo.puente.soltados == []
+
+
+def test_el_extra_con_una_reserva_que_vence_muy_pronto_deja_un_aviso(mundo):
+    avisos = []
+    mundo.dj.avisar = lambda emisora, texto: avisos.append((emisora, texto))
+    mundo.sintonizar()
+    mundo.dj.pedir_ahora(20.0)
+    mundo.puente.respuestas_reserva = [{"ok": True, "recientes": [], "vence": mundo.sitio + 30.0}]
+    mundo.dj.paso()
+    assert mundo.cliente.enviados == [] and len(avisos) == 1 and mundo.puente.soltados != []
+
+
+def test_si_falta_menos_de_3_s_para_vence_no_se_sigue_aunque_falte_para_inicio_voz(mundo):
+    corte = _con_clip_listo(mundo)                                                   # vence = corte − 20; inicio_voz = corte + 1
+    mundo.reloj.t = corte.inicio_tema - 20.0 + 2.0 - DESFASE                         # a 2 s de `vence`, a 19 s de la voz
+    mundo.dj.paso()
+    assert mundo.puente.subidas == [] and mundo.puente.soltados == [("ana", "Rock", corte.id)]
+
+
+def test_si_la_reserva_vence_durante_la_subida_no_avisa_voz_lista_y_suelta(mundo):
+    corte = _con_clip_listo(mundo)
+    mundo.reloj.t = corte.inicio_tema - 20.0 - 10.0 - DESFASE
+
+    def subir(url, encabezados, datos):
+        mundo.reloj.t += 8.0                                                         # el PUT tardó: ya casi vence
+    mundo.dj._subir = subir
+    mundo.dj.paso()
+    assert mundo.puente.listas == [] and mundo.puente.soltados == [("ana", "Rock", corte.id)]
+
+
+def test_con_tiempo_hasta_vence_y_hasta_la_voz_se_entrega(mundo):
+    corte = _con_clip_listo(mundo)
+    mundo.reloj.t = corte.inicio_tema - 20.0 - 10.0 - DESFASE
+    mundo.dj.paso()
+    assert len(mundo.puente.listas) == 1 and mundo.puente.soltados == []

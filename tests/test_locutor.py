@@ -647,3 +647,42 @@ def test_descartar_estacion_deja_las_voces_del_dj_compartido(mundo):
     mundo.locutor.descartar_estacion("E")
     assert mundo.registro.todas() == [compartida]
     assert mundo.locutor.audios_registrados() == {compartida.audio}
+
+
+# -- reubicar: el corte se corrió unos segundos
+
+def test_reubicar_cambia_el_momento_sin_sacarla_del_registro_ni_borrar_el_clip(mundo):
+    i = mundo.iv(T0 + 100, corte=T0 + 99)
+    mundo.locutor.registrar(i)
+    nueva = replace(i, inicio=T0 + 103, corte=T0 + 102)
+    mundo.locutor.reubicar(nueva)
+    assert mundo.registro.todas() == [nueva] and nueva.audio.exists()
+
+
+def test_reubicar_la_que_esta_sonando_no_la_corta(mundo):
+    mundo.locutor.al_sintonizar("E")
+    i = mundo.iv(T0 - 2, dur=10.0, corte=T0 - 3)
+    mundo.locutor.registrar(i)
+    assert mundo.locutor.hablando
+    mundo.locutor.reubicar(replace(i, inicio=T0 - 1))
+    assert mundo.locutor.hablando and (("stop",), {}) not in mundo.voz.comandos
+
+
+def test_reubicar_una_que_no_esta_o_que_se_pisa_con_otra_da_valueerror(mundo):
+    a, b = mundo.iv(T0 + 100), mundo.iv(T0 + 300)
+    with pytest.raises(ValueError):
+        mundo.locutor.reubicar(a)
+    mundo.locutor.registrar(a)
+    mundo.locutor.registrar(b)
+    with pytest.raises(ValueError):
+        mundo.locutor.reubicar(replace(a, inicio=T0 + 295))
+    assert a in mundo.registro.todas()
+
+
+def test_reubicar_la_que_ya_esta_anclada_la_vuelve_a_anclar_en_su_momento_nuevo(mundo):
+    mundo.locutor.al_sintonizar("E")
+    mundo.locutor.pista_iniciada(_origen(), "E", 0.0)
+    i = _final(mundo, 5.0, 5.5)
+    mundo.locutor.registrar(i)                             # anclada para dentro de 5 s
+    mundo.locutor.reubicar(replace(i, inicio=i.inicio - 4.8))
+    assert esperar(lambda: mundo.voz.cargas())             # ahora sale a los ~0,2 s

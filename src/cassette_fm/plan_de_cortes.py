@@ -15,8 +15,12 @@ El algoritmo está fijado así para que coincidan (cambiarlo desfasa a quien ten
   de un extra se descartan.
 - Una transición exactamente en el borde de una ventana cuenta para la que empieza ahí (con una tolerancia de
   `TOLERANCIA`, por el redondeo de los floats).
-- El id de un corte (y con él la posición de la voz) sale de la identidad del tema destino, que en una emisora de
-  carpetas del dueño es el id que publica (`clave_de`), no la ruta de su disco."""
+- El id de un corte del plan (y con él la posición de la voz) sale de la ventana `W`, del número `k` de la transición
+  (contada desde `W`) en la que cae y de la identidad del tema destino, que en una emisora de carpetas del dueño es el id
+  que publica (`clave_de`), no la ruta de su disco. No depende del instante: un corrimiento chico de la agenda (el
+  `pedido_empezo` de unos segundos) no cambia los ids. El corte extra de un pedido sale del `id` del pedido.
+- Un corte del plan a menos de `2 * (duracion_maxima + retraso_voz)` del corte anterior de la misma ventana se saltea (la
+  cuenta de frecuencia sigue como si saliera). Entre ventanas no hace falta: el borde ya las separa."""
 import hashlib
 import math
 import random
@@ -35,7 +39,7 @@ TOLERANCIA = 0.0005          # s: una transición a menos de esto del borde de u
 
 @dataclass(frozen=True)
 class Corte:
-    id: str                       # sha256(f"{emisora}\0{round(inicio_tema, 1)}\0{clave del destino}")[:16]
+    id: str                       # plan: sha256(emisora, "plan", W, k, clave del destino)[:16]; extra: sha256(emisora, "pedido", id)
     inicio_tema: float            # el corte (epoch): cuándo termina el origen y empieza el destino
     destino: Pista                # el tema que empieza
     origen: Pista                 # el que termina
@@ -80,32 +84,37 @@ def _de_la_ventana_en_orden(estacion: Estacion, w: float) -> Iterator[tuple[Pist
         yield pista, inicio
 
 
-def _de_la_ventana(estacion: Estacion, cfg: ConfigDJ, w: float) -> list[tuple[Pista, float]]:
-    """(destino, inicio) de los cortes que caen en la ventana que empieza en `w`."""
+def _de_la_ventana(estacion: Estacion, cfg: ConfigDJ, w: float) -> list[tuple[Pista, float, int]]:
+    """(destino, inicio, k) de los cortes que caen en la ventana que empieza en `w`; `k` es el número de la transición (la
+    primera de la ventana es la 1) en la que cae cada uno."""
     azar = semilla(estacion.nombre, "ventana", w)
     f = cfg.frecuencia
-    cortes: list[tuple[Pista, float]] = []
+    umbral = 2 * (cfg.duracion_maxima_segundos + cfg.retraso_voz_segundos)
+    cortes: list[tuple[Pista, float, int]] = []
+
+    def agregar(pista: Pista, inicio: float, k: int) -> None:
+        if not cortes or inicio - cortes[-1][1] >= umbral:         # muy cerca del anterior: se saltea (no habla)
+            cortes.append((pista, inicio, k))
+
     if f.modo == "minutos":
         objetivo = w + azar.uniform(f.min, f.max) * 60
-        for pista, inicio in _de_la_ventana_en_orden(estacion, w):
+        for k, (pista, inicio) in enumerate(_de_la_ventana_en_orden(estacion, w), 1):
             if inicio >= objetivo and _tiene_nombre(pista):
-                cortes.append((pista, inicio))
+                agregar(pista, inicio, k)
                 objetivo = inicio + azar.uniform(f.min, f.max) * 60
         return cortes
     minimo = max(1, int(f.min))
     maximo = max(minimo, int(f.max))
     faltan = azar.randint(minimo, maximo)
-    for pista, inicio in _de_la_ventana_en_orden(estacion, w):
+    for k, (pista, inicio) in enumerate(_de_la_ventana_en_orden(estacion, w), 1):
         faltan -= 1
         if faltan <= 0 and _tiene_nombre(pista):
-            cortes.append((pista, inicio))
+            agregar(pista, inicio, k)
             faltan = azar.randint(minimo, maximo)
     return cortes
 
 
-def _corte(estacion: Estacion, cfg: ConfigDJ, destino: Pista, inicio: float,
-           clave_de: Callable[[Pista], str] | None, **campos) -> Corte:
-    id_ = campos.pop("id", None) or _id(estacion.nombre, round(inicio, 1), (clave_de or _clave)(destino))
+def _corte(estacion: Estacion, cfg: ConfigDJ, destino: Pista, inicio: float, id_: str, **campos) -> Corte:
     return Corte(id_, inicio, destino, _origen(estacion, inicio),
                  sortear_posicion(cfg, semilla(estacion.nombre, "pos", id_)), **campos)
 
@@ -134,12 +143,13 @@ def plan_de_cortes(estacion: Estacion, cfg: ConfigDJ, desde: float, hasta: float
 
     del_plan: list[Corte] = []
     for w in _inicios_de_ventana(desde, hasta):
-        for destino, inicio in _de_la_ventana(estacion, cfg, w):
+        for destino, inicio, k in _de_la_ventana(estacion, cfg, w):
             if inicio < desde or inicio >= hasta or any(abs(inicio - e) < umbral for e in inicios_extra):
                 continue
-            del_plan.append(_corte(estacion, cfg, destino, inicio, clave_de))
+            id_ = _id(estacion.nombre, "plan", int(round(w)), k, (clave_de or _clave)(destino))
+            del_plan.append(_corte(estacion, cfg, destino, inicio, id_))
         if len(del_plan) >= MAX_CORTES:
             break
-    del_extras = [_corte(estacion, cfg, p.pista, p.inicio, clave_de, id=id_, peticion="antes", de=p.de)
+    del_extras = [_corte(estacion, cfg, p.pista, p.inicio, id_, peticion="antes", de=p.de)
                   for p, id_ in extras if desde <= p.inicio < hasta]
     return sorted(del_plan + del_extras, key=lambda c: c.inicio_tema)[:MAX_CORTES]
