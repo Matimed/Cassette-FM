@@ -3,10 +3,15 @@
 cuenta (`customIdentifier` es el id de la cuenta), con caché por cuenta y un tope de pedidos nuevos por hora y por cuenta.
 
 El secreto de la clave TURN (el que Cloudflare muestra una sola vez al crearla) no sale de acá: no va a la web, a la PC ni a ningún log (tampoco el texto de un error de la red, que
-podría traerlo). Si Cloudflare no contesta, se cae a solo STUN con un warning y se vuelve a probar a los 60 s."""
+podría traerlo). Si Cloudflare no contesta, se cae a solo STUN con un warning y se vuelve a probar a los 60 s.
+
+Los invitados (gente sin cuenta con un link de invitación) no comparten ese juego: `ice_servers_invitado` les pide a
+Cloudflare credenciales propias de 15 min en cada pedido (sin caché, `customIdentifier` `inv-<id>`), solo con URLs
+`turn:`/`turns:`, y anota sus usuarios; `revocar_invitacion` los revoca cuando la invitación se corta o vence."""
 import asyncio
 import logging
 import time
+import urllib.parse
 from collections.abc import Callable
 
 import aiohttp
@@ -23,8 +28,10 @@ TTL = 3600                   # s de validez de las credenciales que pide el siti
 CACHE = 30 * 60              # s que el sitio reusa las que ya tiene (a las que les queda la mitad de vida)
 REINTENTO = 60               # s que se espera para volver a pedirlas después de un fallo
 PEDIDOS_POR_HORA = 20        # pedidos nuevos a Cloudflare por hora y por cuenta; pasado esto, esa cuenta recibe solo STUN
+TTL_INVITADO = 900           # s de validez de las credenciales de un invitado: alcanzan para negociar y se revocan al cortar
 _PLAZO = aiohttp.ClientTimeout(total=5)
 _PREFIJOS = ("stun:", "turn:", "turns:")
+_PREFIJOS_TURN = ("turn:", "turns:")
 _MAX_SERVIDORES = 4
 _MAX_URLS = 8
 _MAX_TEXTO = 512
@@ -64,6 +71,16 @@ def _servidores(respuesta: object) -> list[dict] | None:
     return None if None in servidores else servidores
 
 
+def _solo_turn(servidores: list[dict]) -> list[dict]:
+    """Los servidores sin sus URLs `stun:`, y sin los que se quedan sin URLs o sin credenciales (un TURN sin ellas no sirve)."""
+    solos = []
+    for s in servidores:
+        urls = [u for u in s["urls"] if u.startswith(_PREFIJOS_TURN)]
+        if urls and "username" in s and "credential" in s:
+            solos.append({**s, "urls": urls})
+    return solos
+
+
 class Turn:
     def __init__(self, clave_id: str | None, token: str | None, base: str = BASE,
                  reloj: Callable[[], float] = time.monotonic, contador: ContadorTurn | None = None):
@@ -76,19 +93,27 @@ class Turn:
         self._sesion: aiohttp.ClientSession | None = None
         self._cache: dict[int, tuple[float, list[dict]]] = {}     # cuenta -> (hasta cuándo vale, servidores)
         self._candados: dict[int, asyncio.Lock] = {}              # uno por cuenta: pedidos a la vez de una cuenta hacen una llamada
-        self._pedidos = TopePorHora(PEDIDOS_POR_HORA, reloj)
+        self._pedidos = TopePorHora(PEDIDOS_POR_HORA, reloj)     # por cuenta (id) y por invitación (`inv-<id>`)
+        self._entregadas: dict[int, set[str]] = {}     # invitación -> usuarios de TURN que se le dieron (para revocarlos)
+        self._cortes: dict[int, int] = {}              # invitación -> veces que se revocó (para pedidos que quedaron en el aire)
+
+    def _tope_alcanzado(self) -> bool:
+        """El tope de TURN del mes: se avisa una sola vez por corte (vuelve a avisar si se agota otra vez)."""
+        if self._contador is not None and self._contador.agotado():
+            if not self._corte_avisado:
+                _log.warning("se alcanzó el tope de TURN del mes: no se dan credenciales TURN hasta el mes que viene")
+                self._corte_avisado = True
+            return True
+        self._corte_avisado = False
+        return False
 
     async def ice_servers(self, cuenta_id: int) -> list[dict]:
         """Los `iceServers` para la web y la PC de esa cuenta: con TURN si se puede, y si no solo STUN."""
         sin_turn = [{"urls": [STUN]}]
         if not self._clave_id or not self._token:
             return sin_turn
-        if self._contador is not None and self._contador.agotado():
-            if not self._corte_avisado:
-                _log.warning("se alcanzó el tope de TURN del mes: el audio directo usa solo STUN hasta el mes que viene")
-                self._corte_avisado = True
+        if self._tope_alcanzado():
             return sin_turn
-        self._corte_avisado = False
         async with self._candados.setdefault(cuenta_id, asyncio.Lock()):
             guardado = self._cache.get(cuenta_id)
             if guardado is not None and self._reloj() < guardado[0]:
@@ -98,31 +123,83 @@ class Turn:
                 _log.warning("la cuenta %d pidió demasiadas credenciales TURN en una hora: recibe solo STUN", cuenta_id)
                 return sin_turn
             self._pedidos.contar(cuenta_id)
-            servidores = await self._pedir(cuenta_id)
+            servidores = await self._pedir(TTL, str(cuenta_id), "el audio directo usa solo STUN")
             if servidores is None:
                 self._cache[cuenta_id] = (self._reloj() + REINTENTO, sin_turn)
                 return sin_turn
             self._cache[cuenta_id] = (self._reloj() + CACHE, servidores)
             return servidores
 
-    async def _pedir(self, cuenta_id: int) -> list[dict] | None:
+    async def ice_servers_invitado(self, invitacion_id: int) -> list[dict] | None:
+        """Credenciales TURN propias para un invitado, o None si no se pueden dar. Siempre pide nuevas (sin caché, con vida
+        de `TTL_INVITADO`) y devuelve solo URLs `turn:`/`turns:`: nunca cae a STUN. Es None sin TURN configurado, con el
+        tope del mes alcanzado, con el tope de pedidos por hora de esa invitación alcanzado, o si Cloudflare falla."""
+        if not self._clave_id or not self._token or self._tope_alcanzado():
+            return None
+        clave = f"inv-{invitacion_id}"
+        if not self._pedidos.disponible(clave):
+            _log.warning("la invitación %d pidió demasiadas credenciales TURN en una hora: no recibe más", invitacion_id)
+            return None
+        self._pedidos.contar(clave)
+        cortes = self._cortes.get(invitacion_id, 0)
+        servidores = await self._pedir(TTL_INVITADO, clave, "no se le dan credenciales al invitado")
+        propios = [] if servidores is None else _solo_turn(servidores)
+        if servidores is not None and not propios:
+            _log.warning("Cloudflare TURN no dio ningún servidor TURN: no se le dan credenciales al invitado")
+        usuarios = {s["username"] for s in propios}
+        if self._cortes.get(invitacion_id, 0) != cortes:
+            # la invitación se cortó con este pedido en el aire: lo recién entregado no sirve para nada
+            await asyncio.gather(*(self._revocar(u) for u in usuarios))
+            return None
+        if not propios:
+            return None
+        self._entregadas.setdefault(invitacion_id, set()).update(usuarios)
+        return propios
+
+    async def revocar_invitacion(self, invitacion_id: int) -> None:
+        """Revoca las credenciales que se le dieron a la invitación y las olvida. Nunca lanza: si Cloudflare falla, se
+        loguea el tipo del error y queda como defensa la vida corta de las credenciales (`TTL_INVITADO`).
+
+        La ruta es la de la documentación de Cloudflare Realtime TURN (`POST /v1/turn/keys/{clave}/credentials/{usuario}/
+        revoke`, con el secreto de la clave como Bearer; contesta 204). Ojo: borrar la clave entera NO invalidó al
+        instante credenciales ya dadas (comprobado el 07/12/2026), así que no es una forma de cortar; la defensa de fondo
+        es la vida de 900 s."""
+        self._cortes[invitacion_id] = self._cortes.get(invitacion_id, 0) + 1
+        usuarios = self._entregadas.pop(invitacion_id, set())
+        if usuarios:
+            await asyncio.gather(*(self._revocar(u) for u in usuarios))
+
+    async def _revocar(self, usuario: str) -> None:
+        if self._sesion is None:
+            self._sesion = aiohttp.ClientSession(timeout=_PLAZO)
+        url = (f"{self._base}/v1/turn/keys/{self._clave_id}/credentials/"
+               f"{urllib.parse.quote(usuario, safe='')}/revoke")
+        try:
+            async with self._sesion.post(url, headers={"Authorization": f"Bearer {self._token}"}) as r:
+                if r.status >= 300:
+                    _log.warning("Cloudflare TURN contestó %d al revocar unas credenciales: vencen solas", r.status)
+        except (aiohttp.ClientError, asyncio.TimeoutError) as e:
+            _log.warning("no se pudieron revocar unas credenciales de Cloudflare TURN (%s): vencen solas",
+                         type(e).__name__)
+
+    async def _pedir(self, ttl: int, identificador: str, consecuencia: str) -> list[dict] | None:
+        """Pide credenciales a Cloudflare; `consecuencia` es lo que pasa si no hay (va al log de cada fallo)."""
         if self._sesion is None:
             self._sesion = aiohttp.ClientSession(timeout=_PLAZO)
         url = f"{self._base}/v1/turn/keys/{self._clave_id}/credentials/generate-ice-servers"
-        cuerpo = {"ttl": TTL, "customIdentifier": str(cuenta_id)}
+        cuerpo = {"ttl": ttl, "customIdentifier": identificador}
         try:
             async with self._sesion.post(url, json=cuerpo, headers={"Authorization": f"Bearer {self._token}"}) as r:
                 if r.status >= 300:
-                    _log.warning("Cloudflare TURN contestó %d: el audio directo usa solo STUN", r.status)
+                    _log.warning("Cloudflare TURN contestó %d: %s", r.status, consecuencia)
                     return None
                 servidores = _servidores(await r.json(content_type=None))
         except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as e:
             # solo el tipo del error: el texto podría traer la URL o algo del pedido
-            _log.warning("no se pudo pedir credenciales a Cloudflare TURN (%s): el audio directo usa solo STUN",
-                         type(e).__name__)
+            _log.warning("no se pudo pedir credenciales a Cloudflare TURN (%s): %s", type(e).__name__, consecuencia)
             return None
         if servidores is None:
-            _log.warning("Cloudflare TURN contestó algo que no se entiende: el audio directo usa solo STUN")
+            _log.warning("Cloudflare TURN contestó algo que no se entiende: %s", consecuencia)
         return servidores
 
     async def cerrar(self) -> None:

@@ -7,7 +7,7 @@ import pytest
 
 from aiohttp import web
 
-from cassette_relay.turn import STUN, Turn
+from cassette_relay.turn import STUN, TTL_INVITADO, Turn
 
 CLAVE_ID = "0123456789abcdef0123456789abcdef"
 TOKEN = "token-secretisimo-de-cloudflare"
@@ -33,6 +33,8 @@ def _con_servidor(falso, escenario, contador=None):
     async def principal():
         app = web.Application()
         app.router.add_post("/v1/turn/keys/{clave}/credentials/generate-ice-servers", falso.generar)
+        if hasattr(falso, "revocar"):
+            app.router.add_post("/v1/turn/keys/{clave}/credentials/{usuario}/revoke", falso.revocar)
         runner = web.AppRunner(app, access_log=None)
         await runner.setup()
         await web.TCPSite(runner, "127.0.0.1", 0).start()
@@ -265,3 +267,217 @@ def test_turn_agotado_tambien_corta_lo_que_ya_estaba_en_cache():
         assert await turn.ice_servers(1) == [{"urls": [STUN]}]
         assert len(falso.pedidos) == 1
     _con_servidor(falso, escenario, contador)
+
+
+# --- credenciales propias de los invitados ---
+
+class CloudflareConRevocacion(CloudflareFalso):
+    """El usuario de la respuesta de siempre cambia en cada pedido (`usuario-1`, `usuario-2`, …) y se anotan las revocaciones."""
+
+    def __init__(self, status_revocar=204, **kw):
+        super().__init__(**kw)
+        self.revocaciones = []                       # (ruta, Authorization) de cada pedido de revocación
+        self.status_revocar = status_revocar
+        self.pedido_llegado = asyncio.Event()
+        self.soltar = None                           # un Event: si está, el pedido de credenciales espera a que se active
+
+    async def generar(self, request: web.Request) -> web.Response:
+        n = len(self.pedidos) + 1
+        self.pedidos.append((request.path, request.headers.get("Authorization"), await request.json()))
+        self.pedido_llegado.set()
+        if self.soltar is not None:
+            await self.soltar.wait()
+        servidores = [dict(s, username=f"usuario-{n}") if s.get("username") == "usuario-temporal" else s for s in self.cuerpo["iceServers"]]
+        return web.json_response({"iceServers": servidores}, status=self.status)
+
+    async def revocar(self, request: web.Request) -> web.Response:
+        self.revocaciones.append((request.raw_path, request.headers.get("Authorization")))
+        return web.Response(status=self.status_revocar)
+
+
+def _urls(servidores):
+    return [u for s in servidores for u in s["urls"]]
+
+
+def test_invitado_recibe_credenciales_propias_sin_stun():
+    falso = CloudflareConRevocacion()
+
+    async def escenario(turn):
+        primeras = await turn.ice_servers_invitado(7)
+        segundas = await turn.ice_servers_invitado(7)
+        assert primeras == [{"urls": ["turn:turn.cloudflare.com:3478?transport=udp",
+                                      "turns:turn.cloudflare.com:5349?transport=tcp"],
+                             "username": "usuario-1", "credential": "credencial-temporal"}]
+        assert segundas[0]["username"] == "usuario-2"            # sin caché: cada pedido es una credencial nueva
+        assert not any(u.startswith("stun:") for u in _urls(primeras + segundas))
+    _con_servidor(falso, escenario)
+    assert len(falso.pedidos) == 2
+    for ruta, auth, cuerpo in falso.pedidos:
+        assert ruta == f"/v1/turn/keys/{CLAVE_ID}/credentials/generate-ice-servers"
+        assert auth == f"Bearer {TOKEN}" and cuerpo == {"ttl": 900, "customIdentifier": "inv-7"}
+    assert TTL_INVITADO == 900
+
+
+def test_invitado_quita_solo_las_urls_stun_de_un_servidor_mixto():
+    falso = CloudflareConRevocacion(cuerpo={"iceServers": [
+        {"urls": ["stun:stun.cloudflare.com:3478", "turn:turn.cloudflare.com:3478"], "username": "u",
+         "credential": "c"}]})
+
+    async def escenario(turn):
+        return await turn.ice_servers_invitado(1)
+    assert _con_servidor(falso, escenario) == [{"urls": ["turn:turn.cloudflare.com:3478"], "username": "u",
+                                                "credential": "c"}]
+
+
+def test_invitado_sin_turn_da_none_sin_llamar():
+    falso = CloudflareConRevocacion()
+
+    async def sin_clave():
+        turn = Turn(None, None)
+        return await turn.ice_servers_invitado(7)
+    assert asyncio.run(sin_clave()) is None
+
+    async def agotado(turn):
+        assert await turn.ice_servers_invitado(7) is None
+    _con_servidor(falso, agotado, ContadorFalso(True))
+    assert falso.pedidos == []
+
+
+@pytest.mark.parametrize("cuerpo, status", [
+    ({"error": "roto"}, 500), ({"error": "no existe"}, 404), ({"iceServers": "mal"}, 200),
+    ({"iceServers": [{"urls": ["stun:stun.cloudflare.com:3478"]}]}, 200)])        # solo STUN: nunca se le pasa
+def test_invitado_con_cloudflare_roto_o_sin_turn_da_none(cuerpo, status, caplog):
+    caplog.set_level(logging.DEBUG)
+    falso = CloudflareConRevocacion(status=status, cuerpo=cuerpo)
+
+    async def escenario(turn):
+        assert await turn.ice_servers_invitado(7) is None
+        await turn.revocar_invitacion(7)                       # y no quedó nada que revocar
+    _con_servidor(falso, escenario)
+    assert falso.revocaciones == []
+    assert TOKEN not in caplog.text and CLAVE_ID not in caplog.text
+
+
+def test_invitado_con_cloudflare_inalcanzable_da_none(caplog):
+    caplog.set_level(logging.DEBUG)
+
+    async def principal():
+        turn = Turn(CLAVE_ID, TOKEN, base="http://127.0.0.1:1")
+        try:
+            assert await turn.ice_servers_invitado(7) is None
+            await turn.revocar_invitacion(7)
+        finally:
+            await turn.cerrar()
+    asyncio.run(principal())
+    assert TOKEN not in caplog.text and CLAVE_ID not in caplog.text
+
+
+def test_tope_por_invitacion():
+    falso = CloudflareConRevocacion()
+
+    async def escenario(turn):
+        for _ in range(20):
+            assert await turn.ice_servers_invitado(7) is not None
+        assert await turn.ice_servers_invitado(7) is None          # el pedido 21 de la hora: sin llamar
+        assert len(falso.pedidos) == 20
+        assert await turn.ice_servers_invitado(8) is not None      # otra invitación sigue pudiendo
+        assert len(falso.pedidos) == 21
+        falso.reloj[0] += 3600                                      # pasada la hora, vuelve a poder
+        assert await turn.ice_servers_invitado(7) is not None
+    _con_servidor(falso, escenario)
+
+
+def test_el_tope_de_los_invitados_no_toca_el_de_las_cuentas():
+    falso = CloudflareConRevocacion()
+
+    async def escenario(turn):
+        for _ in range(20):
+            await turn.ice_servers_invitado(7)
+        assert await turn.ice_servers_invitado(7) is None
+        assert (await turn.ice_servers(7))[1]["username"].startswith("usuario-")      # la cuenta 7 es otra cosa
+    _con_servidor(falso, escenario)
+    assert falso.pedidos[-1][2] == {"ttl": 3600, "customIdentifier": "7"}
+
+
+def test_revocar_invitacion_revoca_lo_dado():
+    falso = CloudflareConRevocacion()
+
+    async def escenario(turn):
+        await turn.ice_servers_invitado(7)
+        await turn.ice_servers_invitado(7)
+        await turn.ice_servers_invitado(9)                      # de otra invitación: no se toca
+        await turn.revocar_invitacion(7)
+        assert sorted(falso.revocaciones) == [
+            (f"/v1/turn/keys/{CLAVE_ID}/credentials/usuario-1/revoke", f"Bearer {TOKEN}"),
+            (f"/v1/turn/keys/{CLAVE_ID}/credentials/usuario-2/revoke", f"Bearer {TOKEN}")]
+        await turn.revocar_invitacion(7)                        # lo dado ya se olvidó: no hace nada
+        assert len(falso.revocaciones) == 2
+        await turn.revocar_invitacion(9)
+        assert len(falso.revocaciones) == 3
+        await turn.revocar_invitacion(1234)                     # una que nunca pidió nada
+        assert len(falso.revocaciones) == 3
+    _con_servidor(falso, escenario)
+
+
+def test_revocar_escapa_el_usuario_en_la_ruta():
+    falso = CloudflareConRevocacion(cuerpo={"iceServers": [
+        {"urls": ["turn:turn.cloudflare.com:3478"], "username": "a/b c?d#e", "credential": "c"}]})
+
+    async def escenario(turn):
+        await turn.ice_servers_invitado(7)
+        await turn.revocar_invitacion(7)
+    _con_servidor(falso, escenario)
+    assert [r[0] for r in falso.revocaciones] == [f"/v1/turn/keys/{CLAVE_ID}/credentials/a%2Fb%20c%3Fd%23e/revoke"]
+
+
+@pytest.mark.parametrize("status", [401, 404, 500])
+def test_revocar_que_falla_no_propaga_ni_filtra_secretos(status, caplog):
+    caplog.set_level(logging.DEBUG)
+    falso = CloudflareConRevocacion(status_revocar=status)
+
+    async def escenario(turn):
+        await turn.ice_servers_invitado(7)
+        await turn.revocar_invitacion(7)                        # no lanza
+        await turn.revocar_invitacion(7)                        # y lo dado se olvidó igual: no insiste
+    _con_servidor(falso, escenario)
+    assert len(falso.revocaciones) == 1
+    assert [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert TOKEN not in caplog.text and CLAVE_ID not in caplog.text and "usuario-1" not in caplog.text
+    assert "credencial-temporal" not in caplog.text
+
+
+def test_revocar_sin_turn_solo_olvida():
+    async def principal():
+        turn = Turn(None, None)
+        await turn.revocar_invitacion(7)
+    asyncio.run(principal())
+
+
+def test_revocar_mientras_se_pide_revoca_lo_que_llega_y_da_none():
+    falso = CloudflareConRevocacion()
+
+    async def escenario(turn):
+        falso.soltar = asyncio.Event()
+        pedido = asyncio.create_task(turn.ice_servers_invitado(7))
+        await falso.pedido_llegado.wait()
+        await turn.revocar_invitacion(7)                        # se corta la invitación con el pedido en el aire
+        falso.soltar.set()
+        assert await pedido is None                             # el invitado ya no vale: no se le entrega nada
+        assert [r[0].split("/")[-2] for r in falso.revocaciones] == ["usuario-1"]    # y lo que llegó se revoca
+    _con_servidor(falso, escenario)
+
+
+def test_las_cuentas_no_cambian():
+    falso = CloudflareConRevocacion()
+
+    async def escenario(turn):
+        cuenta = await turn.ice_servers(7)
+        assert cuenta[0] == CLOUDFLARE["iceServers"][0]                  # con su STUN
+        assert await turn.ice_servers(7) == cuenta and len(falso.pedidos) == 1         # y su caché de 30 min
+        await turn.ice_servers_invitado(7)
+        await turn.revocar_invitacion(7)
+        assert await turn.ice_servers(7) == cuenta and len(falso.pedidos) == 2       # lo de los invitados no la toca
+        assert await Turn(None, None).ice_servers(1) == [{"urls": [STUN]}]
+    _con_servidor(falso, escenario)
+    assert falso.pedidos[0][2] == {"ttl": 3600, "customIdentifier": "7"}
+    assert falso.pedidos[1][2] == {"ttl": 900, "customIdentifier": "inv-7"}
