@@ -194,6 +194,26 @@ def buscar(emisoras: list[dict], nombre: str) -> int:
     raise ErrorConfig(f"no hay ninguna emisora que se llame «{nombre.strip()}» (hay: {', '.join(nombres) or 'ninguna'})")
 
 
+def destino_de_mover(donde: str, i: int, n: int) -> int:
+    """El índice (0-based) al que va la emisora que hoy está en `i` de `n`: `arriba` (una menos), `abajo` (una más) o una
+    posición 1-based de 1 a `n`. `arriba` en la primera y `abajo` en la última se quedan donde están; una posición fuera
+    de rango es un error (no se acota: pedir la 7 de 3 casi seguro es un error de tipeo)."""
+    donde = donde.strip().casefold()
+    if donde == "arriba":
+        return max(i - 1, 0)
+    if donde == "abajo":
+        return min(i + 1, n - 1)
+    if donde.isascii() and donde.isdigit() and 1 <= int(donde) <= n:
+        return int(donde) - 1
+    raise ErrorConfig(f"«{donde}» no sirve para mover: se puede arriba, abajo o una posición de 1 a {n}")
+
+
+def mover_a(emisoras: list[dict], i: int, destino: int) -> list[dict]:
+    """Una lista nueva con la emisora `i` en el índice `destino` y las demás en el mismo orden relativo."""
+    resto = emisoras[:i] + emisoras[i + 1:]
+    return resto[:destino] + [emisoras[i]] + resto[destino:]
+
+
 def describir(emisora: dict) -> str:
     """De dónde sale la música de la emisora, para preguntar antes de borrarla."""
     fuente = emisora.get("fuente") if isinstance(emisora, dict) else None

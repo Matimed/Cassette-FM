@@ -421,3 +421,23 @@ def test_crear_toma_el_lock_hasta_escribir_y_lo_suelta_aunque_falle(tmp_path, mo
     with pytest.raises(ErrorConfig):                  # un nombre repetido falla dentro del lock
         emisora_nueva.crear(rutas, cfg, "Rock", str(_carpeta_con_musica(tmp_path, "Otra")))
     assert not _lock_tomado(rutas.emisoras)
+
+
+@pytest.mark.parametrize("donde,i,n,esperado", [
+    ("arriba", 2, 3, 1), ("abajo", 0, 3, 1), ("arriba", 0, 3, 0), ("abajo", 2, 3, 2),
+    (" ARRIBA ", 1, 3, 0), ("1", 2, 3, 0), ("3", 0, 3, 2), ("2", 1, 3, 1)])
+def test_destino_de_mover(donde, i, n, esperado):
+    assert emisora_nueva.destino_de_mover(donde, i, n) == esperado
+
+
+@pytest.mark.parametrize("donde", ["0", "4", "-1", "mitad", "", "1.5"])
+def test_destino_de_mover_invalido_dice_que_se_puede(donde):
+    with pytest.raises(ErrorConfig, match="arriba, abajo o una posición de 1 a 3"):
+        emisora_nueva.destino_de_mover(donde, 0, 3)
+
+
+def test_mover_a_cambia_solo_el_orden():
+    lista = [{"nombre": "a"}, {"nombre": "b", "icono": "x.png"}, {"nombre": "c"}]
+    assert emisora_nueva.mover_a(lista, 0, 2) == [lista[1], lista[2], lista[0]]
+    assert emisora_nueva.mover_a(lista, 2, 0) == [lista[2], lista[0], lista[1]]
+    assert lista[0]["nombre"] == "a"       # no toca la original

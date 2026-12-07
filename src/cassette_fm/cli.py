@@ -196,6 +196,9 @@ def _armar_parser() -> argparse.ArgumentParser:
     renombrar = sub.add_parser("renombrar", parents=[comun], help="le cambia el nombre a una emisora")
     renombrar.add_argument("nombre", help="el nombre actual (sin importar mayúsculas)")
     renombrar.add_argument("nuevo", help="el nombre nuevo")
+    mover = sub.add_parser("mover", parents=[comun], help="cambia el orden de una emisora (en el dial y en el menú)")
+    mover.add_argument("nombre", help="el nombre de la emisora (sin importar mayúsculas)")
+    mover.add_argument("donde", help="arriba (una más cerca de la primera), abajo, o la posición que va a ocupar (1 es la primera)")
     icono = sub.add_parser("icono", parents=[comun], help="le pone o le saca el logo a una emisora")
     icono.add_argument("nombre", help="el nombre de la emisora (sin importar mayúsculas)")
     icono.add_argument("ruta", nargs="?", help="una imagen PNG, JPG o SVG (se copia a la carpeta de la config)")
@@ -1173,6 +1176,42 @@ def _renombrar(args, rutas, puerto: int) -> int:
     return 0
 
 
+def _mover(args, rutas, puerto: int) -> int:
+    """Cambia el lugar de una emisora en `estaciones.json` (lo demás del archivo queda igual) y le pide a la radio que
+    relea: el dial, el applet y la cadena publicada toman el orden nuevo. Si ya está donde se pide, no toca nada."""
+    from cassette_fm import emisora_nueva
+    try:
+        emisoras = emisora_nueva.leer_crudo(rutas.emisoras)
+        i = emisora_nueva.buscar(emisoras, args.nombre)
+        nombre = emisoras[i]["nombre"].strip()
+        destino = emisora_nueva.destino_de_mover(args.donde, i, len(emisoras))
+        if destino == i:
+            if args.donde.strip().casefold() == "arriba":
+                print(f"«{nombre}» ya es la primera.")
+            elif args.donde.strip().casefold() == "abajo":
+                print(f"«{nombre}» ya es la última.")
+            else:
+                print(f"«{nombre}» ya está en la posición {destino + 1}.")
+            return 0
+        with emisora_nueva.bloqueado(rutas.emisoras):       # se vuelve a leer: entre la primera lectura y ahora pudo cambiar
+            emisoras = emisora_nueva.leer_crudo(rutas.emisoras)
+            i = emisora_nueva.buscar(emisoras, nombre)
+            destino = emisora_nueva.destino_de_mover(args.donde, i, len(emisoras))
+            emisora_nueva.escribir(rutas.emisoras, emisora_nueva.mover_a(emisoras, i, destino))
+    except config.ErrorConfig as e:
+        print(e, file=sys.stderr)
+        return 1
+    print(f"↕ {nombre} · posición {destino + 1} de {len(emisoras)}")
+    try:
+        print(_linea_estado(_llamar(puerto, "POST", "/rescan", timeout=120)))
+    except _ServicioCaido:
+        print("La radio no está corriendo: el cambio se ve al prenderla.")
+    except _ErrorCli as e:
+        print(f"La emisora quedó movida, pero la radio no pudo releer las emisoras: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def _voces(args, rutas) -> int:
     from cassette_fm import emisora_nueva
     from cassette_fm.dj.config import cargar_config_dj, rutas_dj
@@ -1259,6 +1298,8 @@ def main(argv: list[str] | None = None) -> int:
         return _voces(args, rutas)
     if args.comando == "borrar":
         return _borrar(args, rutas, getattr(args, "puerto", cfg.puerto))
+    if args.comando == "mover":
+        return _mover(args, rutas, getattr(args, "puerto", cfg.puerto))
     if args.comando == "icono":
         return _icono(args, rutas, getattr(args, "puerto", cfg.puerto))
     if args.comando == "peticiones":

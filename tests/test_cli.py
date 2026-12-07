@@ -1848,3 +1848,94 @@ def test_dj_limpiar_sin_radio_borra_tambien_las_voces_compartidas(tmp_path, monk
     assert main(["dj", "limpiar", "Alfa", "--puerto", puerto_libre]) == 0
     assert not audio.exists() and sobrante.exists()
     assert "2 intervenciones y 2 clips" in capsys.readouterr().out
+
+
+OTRA = {"nombre": "Otra", "fuente": {"carpeta": "/musica/otra"}}
+
+
+def _mover(monkeypatch, tmp_path, servidor_http, llamar=None):
+    import json as _json
+    from cassette_fm import cli
+    r, _ = _nueva(monkeypatch, tmp_path, servidor_http)
+    r.emisoras.write_text(_json.dumps(HAPPY + [SING, OTRA], ensure_ascii=False))
+    rutas = []
+
+    def respuesta(puerto, metodo, ruta, cuerpo=None, timeout=10):
+        rutas.append((ruta, cuerpo))
+        return {"encendida": True, "estacion": "Happy Eighties", "pista": None, "volumen": 60, "fuente": "spotify"}
+    monkeypatch.setattr(cli, "_llamar", llamar or respuesta)
+    return r, rutas
+
+
+def _nombres(r):
+    import json as _json
+    return [e["nombre"] for e in _json.loads(r.emisoras.read_text())]
+
+
+def test_mover_arriba_sube_una_y_rescanea(tmp_path, monkeypatch, capsys, servidor_http):
+    import json as _json
+    r, rutas = _mover(monkeypatch, tmp_path, servidor_http)
+    assert main(["mover", " SING ", "arriba"]) == 0
+    assert _json.loads(r.emisoras.read_text()) == [SING] + HAPPY + [OTRA]       # el resto de cada emisora, intacto
+    assert "↕ Sing · posición 1 de 3" in capsys.readouterr().out
+    assert [ruta for ruta, _ in rutas] == ["/rescan"]
+
+
+def test_mover_abajo_baja_una(tmp_path, monkeypatch, capsys, servidor_http):
+    r, _ = _mover(monkeypatch, tmp_path, servidor_http)
+    assert main(["mover", "Happy Eighties", "abajo"]) == 0
+    assert _nombres(r) == ["Sing", "Happy Eighties", "Otra"]
+
+
+def test_mover_a_una_posicion(tmp_path, monkeypatch, capsys, servidor_http):
+    r, _ = _mover(monkeypatch, tmp_path, servidor_http)
+    assert main(["mover", "otra", "1"]) == 0
+    assert _nombres(r) == ["Otra", "Happy Eighties", "Sing"]
+    assert main(["mover", "otra", "3"]) == 0
+    assert _nombres(r) == ["Happy Eighties", "Sing", "Otra"]
+
+
+@pytest.mark.parametrize("emisora,donde,mensaje", [
+    ("Happy Eighties", "arriba", "«Happy Eighties» ya es la primera"),
+    ("Otra", "abajo", "«Otra» ya es la última"),
+    ("Sing", "2", "«Sing» ya está en la posición 2")])
+def test_mover_donde_ya_esta_no_cambia_nada_y_lo_dice(tmp_path, monkeypatch, capsys, servidor_http, emisora, donde, mensaje):
+    r, rutas = _mover(monkeypatch, tmp_path, servidor_http)
+    antes = r.emisoras.read_text()
+    assert main(["mover", emisora, donde]) == 0
+    assert mensaje in capsys.readouterr().out and r.emisoras.read_text() == antes and rutas == []
+
+
+@pytest.mark.parametrize("donde", ["0", "4", "primera"])
+def test_mover_a_una_posicion_fuera_de_rango_es_error(tmp_path, monkeypatch, capsys, servidor_http, donde):
+    r, rutas = _mover(monkeypatch, tmp_path, servidor_http)
+    antes = r.emisoras.read_text()
+    assert main(["mover", "Sing", donde]) == 1
+    assert "de 1 a 3" in capsys.readouterr().err and r.emisoras.read_text() == antes and rutas == []
+
+
+def test_mover_una_que_no_existe_lista_las_que_hay(tmp_path, monkeypatch, capsys, servidor_http):
+    _mover(monkeypatch, tmp_path, servidor_http)
+    assert main(["mover", "Nada", "arriba"]) == 1
+    assert "Happy Eighties" in capsys.readouterr().err
+
+
+def test_mover_con_la_radio_apagada_lo_dice(tmp_path, monkeypatch, capsys, servidor_http):
+    from cassette_fm import cli
+
+    def caido(*a, **k):
+        raise cli._ServicioCaido("cassette-fm no está corriendo")
+    r, _ = _mover(monkeypatch, tmp_path, servidor_http, llamar=caido)
+    assert main(["mover", "Sing", "arriba"]) == 0
+    assert _nombres(r)[0] == "Sing"
+    assert "La radio no está corriendo: el cambio se ve al prenderla." in capsys.readouterr().out
+
+
+def test_mover_con_un_rescan_que_falla_lo_dice(tmp_path, monkeypatch, capsys, servidor_http):
+    from cassette_fm import cli
+
+    def roto(*a, **k):
+        raise cli._ErrorCli("no pude releer")
+    r, _ = _mover(monkeypatch, tmp_path, servidor_http, llamar=roto)
+    assert main(["mover", "Sing", "arriba"]) == 1
+    assert _nombres(r)[0] == "Sing" and "quedó movida" in capsys.readouterr().err
