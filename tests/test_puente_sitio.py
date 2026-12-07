@@ -1879,6 +1879,14 @@ class ReceptorWebRTCFalso:
         self.disponible = disponible
         self.falla = falla
         self.soltar = None                  # un Event: la respuesta espera a que lo seteen
+        self.turn = []                      # lo que va a devolver `bytes_turn_desde_ultima`, uno por lectura (0 si se acaba)
+        self.lecturas = 0
+
+    def bytes_turn_desde_ultima(self):
+        self.lecturas += 1
+        if isinstance(self.turn, Exception):
+            raise self.turn
+        return self.turn.pop(0) if self.turn else 0
 
     def responder(self, sdp, ice_servers=None, timeout=10.0):
         self.recibidos.append((sdp, ice_servers, timeout))
@@ -2466,3 +2474,56 @@ def test_al_conexion_avisa_cuando_se_corta_y_cuando_vuelve(relay, armar):
     p.reconectar()
     assert esperar(lambda: avisos[-2:] == [False, True])
     assert p.conectado()
+
+
+# --- webrtc: los bytes que pasan por TURN (protocolo 5) ---
+
+def test_manda_turn_bytes_cada_intervalo_y_solo_si_es_mayor_que_cero(relay, armar):
+    receptor = ReceptorWebRTCFalso()
+    receptor.turn = [0, 1234, 0, 5678]
+    puente = armar(intervalo_turn=0.2)
+    puente.webrtc = receptor
+    c = relay.control()
+    assert relay.recibir_tipo(c, "turn_bytes", timeout=3) == {"tipo": "turn_bytes", "bytes": 1234}
+    assert relay.recibir_tipo(c, "turn_bytes", timeout=3) == {"tipo": "turn_bytes", "bytes": 5678}
+    assert esperar(lambda: receptor.lecturas >= 5)          # siguió leyendo, y los 0 no se mandaron
+    with pytest.raises(AssertionError):
+        relay.recibir_tipo(c, "turn_bytes", timeout=0.5)
+
+
+def test_turn_bytes_se_acota_a_cien_millones(relay, armar):
+    receptor = ReceptorWebRTCFalso()
+    receptor.turn = [250_000_000]
+    puente = armar(intervalo_turn=0.2)
+    puente.webrtc = receptor
+    c = relay.control()
+    assert relay.recibir_tipo(c, "turn_bytes", timeout=3) == {"tipo": "turn_bytes", "bytes": 100_000_000}
+
+
+def test_sin_receptor_webrtc_no_manda_turn_bytes(relay, armar):
+    armar(intervalo_turn=0.1)                              # el servicio no conectó ningún receptor
+    c = relay.control()
+    with pytest.raises(AssertionError):
+        relay.recibir_tipo(c, "turn_bytes", timeout=0.6)
+
+
+def test_sin_aiortc_no_lee_ni_manda_turn_bytes(relay, armar):
+    receptor = ReceptorWebRTCFalso(disponible=False)
+    receptor.turn = [999]
+    puente = armar(intervalo_turn=0.1)
+    puente.webrtc = receptor
+    c = relay.control()
+    with pytest.raises(AssertionError):
+        relay.recibir_tipo(c, "turn_bytes", timeout=0.6)
+    assert receptor.lecturas == 0
+
+
+def test_un_receptor_que_falla_al_leer_no_corta_el_control(relay, armar):
+    receptor = ReceptorWebRTCFalso()
+    receptor.turn = RuntimeError("boom")
+    puente = armar(intervalo_turn=0.1)
+    puente.webrtc = receptor
+    c = relay.control()
+    assert esperar(lambda: receptor.lecturas >= 3)
+    receptor.turn = [77]
+    assert relay.recibir_tipo(c, "turn_bytes", timeout=3) == {"tipo": "turn_bytes", "bytes": 77}

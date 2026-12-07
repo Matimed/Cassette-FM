@@ -3,6 +3,7 @@ import io
 import logging
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -393,3 +394,147 @@ def test_sin_aiortc_la_orden_dice_que_falta(banco, monkeypatch):
         receptor.responder(OFERTA, [])
     assert str(e.value) == SIN_WEBRTC == "esta PC no tiene WebRTC (falta aiortc)"
     assert banco.procesos == [] and banco.avisos == 0
+
+
+# --- los bytes que pasan por TURN (se informan al sitio, que los cuenta contra el tope de Cloudflare) ---
+
+class PistaFalsa:
+    def stop(self):
+        pass
+
+
+class PcFalso:
+    """Un RTCPeerConnection que solo sabe contestar `getStats` como aiortc: el transporte, el par elegido y sus candidatos."""
+
+    def __init__(self, enviados=0, local="host", remoto="host", reporte=None, falla=None):
+        self.enviados = enviados
+        self.local, self.remoto = local, remoto
+        self.reporte = reporte
+        self.falla = falla
+        self.connectionState = "connected"
+
+    async def getStats(self):
+        if self.falla is not None:
+            raise self.falla
+        if self.reporte is not None:
+            return self.reporte
+        return reporte_de_stats(self.enviados, self.local, self.remoto)
+
+    async def close(self):
+        self.connectionState = "closed"
+
+
+N = SimpleNamespace
+
+
+def reporte_de_stats(enviados, local="host", remoto="host", par="par"):
+    return {"transport": N(type="transport", id="transport", bytesSent=enviados, selectedCandidatePairId=par),
+            "outbound-rtp": N(type="outbound-rtp", id="outbound-rtp", bytesSent=enviados // 2),
+            "par": N(type="candidate-pair", id="par", localCandidateId="loc", remoteCandidateId="rem", nominated=True),
+            "loc": N(type="local-candidate", id="loc", candidateType=local),
+            "rem": N(type="remote-candidate", id="rem", candidateType=remoto)}
+
+
+def _con_pc(receptor, **kw):
+    conexion = webrtc_pc._Conexion(PcFalso(**kw), PistaFalsa())
+    receptor._asegurar_loop()                      # las conexiones de verdad viven en el loop de aiortc
+    receptor._conexiones.append(conexion)
+    return conexion
+
+
+def test_sin_conexiones_no_hay_bytes_de_turn_ni_se_arma_el_loop(receptor):
+    assert receptor.bytes_turn_desde_ultima() == 0
+    assert receptor._loop is None
+
+
+def test_una_conexion_sin_relay_suma_cero(receptor):
+    _con_pc(receptor, enviados=50_000, local="host", remoto="srflx")
+    assert receptor.bytes_turn_desde_ultima() == 0
+
+
+def test_con_relay_de_un_lado_suma_el_delta_desde_la_ultima_lectura(receptor):
+    conexion = _con_pc(receptor, enviados=50_000, local="relay", remoto="host")
+    assert receptor.bytes_turn_desde_ultima() == 50_000
+    assert receptor.bytes_turn_desde_ultima() == 0                       # nada nuevo
+    conexion.pc.enviados = 53_500
+    assert receptor.bytes_turn_desde_ultima() == 3_500
+    conexion.pc.local, conexion.pc.remoto = "host", "relay"             # el relay del lado de la web también cuenta
+    conexion.pc.enviados = 54_000
+    assert receptor.bytes_turn_desde_ultima() == 500
+
+
+def test_con_relay_en_los_dos_lados_cuenta_el_doble(receptor):
+    _con_pc(receptor, enviados=40_000, local="relay", remoto="relay")
+    assert receptor.bytes_turn_desde_ultima() == 80_000
+
+
+def test_suma_todas_las_conexiones(receptor):
+    _con_pc(receptor, enviados=1_000, local="relay")
+    _con_pc(receptor, enviados=2_000, remoto="relay")
+    _con_pc(receptor, enviados=4_000)
+    assert receptor.bytes_turn_desde_ultima() == 3_000
+
+
+def test_una_conexion_que_se_cierra_no_pierde_sus_bytes(receptor):
+    conexion = _con_pc(receptor, enviados=7_000, local="relay")
+    asyncio.run_coroutine_threadsafe(receptor._cerrar(conexion), receptor._loop).result(5)
+    assert receptor.cantidad_oyentes() == 0
+    assert receptor.bytes_turn_desde_ultima() == 7_000
+    assert receptor.bytes_turn_desde_ultima() == 0
+
+
+def test_lo_que_se_leyo_antes_de_cerrar_no_se_cuenta_dos_veces(receptor):
+    conexion = _con_pc(receptor, enviados=7_000, local="relay")
+    assert receptor.bytes_turn_desde_ultima() == 7_000
+    conexion.pc.enviados = 7_500
+    asyncio.run_coroutine_threadsafe(receptor._cerrar(conexion), receptor._loop).result(5)
+    assert receptor.bytes_turn_desde_ultima() == 500
+
+
+@pytest.mark.parametrize("reporte", [
+    {"transport": N(type="transport", id="t", bytesSent=9_000,
+                                                      selectedCandidatePairId=None)},       # todavía sin par elegido
+    {"transport": N(type="transport", id="t", bytesSent=9_000,
+                                                      selectedCandidatePairId="no-existe")},
+    {"transport": N(type="transport", id="t", bytesSent=9_000)},   # sin el campo
+])
+def test_si_no_se_puede_saber_si_hay_relay_se_cuenta_de_mas(receptor, reporte):
+    _con_pc(receptor, reporte=reporte)
+    assert receptor.bytes_turn_desde_ultima() == 18_000                  # lo prudente: como si fuera relay en los dos lados
+
+
+def test_si_la_funcion_que_mira_los_pares_se_rompe_se_cuenta_de_mas(receptor, monkeypatch):
+    def rota(reporte):
+        raise AttributeError("aiortc cambió por dentro")
+    monkeypatch.setattr(webrtc_pc, "lados_relay", rota)
+    _con_pc(receptor, enviados=5_000)
+    assert receptor.bytes_turn_desde_ultima() == 10_000
+
+
+def test_sin_el_transporte_se_usan_los_bytes_del_rtp_saliente(receptor):
+    reporte = reporte_de_stats(0, local="relay")
+    del reporte["transport"]
+    reporte["outbound-rtp"] = N(type="outbound-rtp", id="o", bytesSent=1_234)
+    _con_pc(receptor, reporte=reporte)
+    assert receptor.bytes_turn_desde_ultima() == 1_234 * 2               # sin transporte tampoco se sabe el par: de más
+
+
+def test_si_getstats_falla_no_lanza_ni_cuenta_ni_se_pierde_lo_demas(receptor, caplog):
+    _con_pc(receptor, falla=RuntimeError("boom"))
+    _con_pc(receptor, enviados=3_000, local="relay")
+    assert receptor.bytes_turn_desde_ultima() == 3_000
+    assert "boom" not in caplog.text
+
+
+def test_una_conexion_real_sin_relay_suma_cero_y_se_lee_el_par_de_verdad(banco, receptor):
+    async def prueba():
+        web, pista, _ = await _web(receptor)
+        await asyncio.wait_for(pista.recv(), 10)
+        loop = asyncio.get_running_loop()
+        conexion = receptor._conexiones[0]
+        reporte = await loop.run_in_executor(None, lambda: asyncio.run_coroutine_threadsafe(
+            conexion.pc.getStats(), receptor._loop).result(5))
+        assert webrtc_pc.lados_relay(reporte) == 0                       # sin excepción: la forma real del reporte se entiende
+        assert await loop.run_in_executor(None, receptor.bytes_turn_desde_ultima) == 0
+        await web.close()
+    correr(prueba())

@@ -27,12 +27,17 @@ publica manda `origenes {carpetas: [{id, nombre}], voces: [{alias, idioma}]}` al
 misma PC la orden `crear_emisora {id, nombre, spotify: <id de playlist>, peticiones?}` o `{id, nombre, carpeta: <id>, voz?, idioma?, peticiones?}`; la PC
 la valida con textos fijos de error, contesta enseguida `resultado {ok}` («aceptada») y lo lento corre aparte: el resultado
 llega por el `aviso` del estado y una notificación de escritorio. Son mensajes nuevos que un sitio o una PC viejos ignoran:
-sigue siendo el protocolo 4 (el 5 suma `turn_bytes`: ver más abajo).
+sigue siendo el protocolo 4.
 
 Escuchar el receptor por WebRTC: el sitio manda la orden `webrtc {id, sdp, ice_servers}` (la oferta de la web, ya sin trickle, y los
 servidores STUN/TURN que ella usó) y la PC contesta `resultado {ok: true, sdp}` con la respuesta ya con sus candidatos, o
 `{ok: false, error}` con un texto fijo (ver webrtc_pc.py). La negociación puede tardar unos segundos: corre en su propio hilo para
-no demorar un `sintonizar`. Tampoco cambia el protocolo: un sitio viejo no manda la orden y una PC vieja la ignora."""
+no demorar un `sintonizar`. Tampoco cambia el protocolo: un sitio viejo no manda la orden y una PC vieja la ignora.
+
+Protocolo 5 (tope del TURN de Cloudflare, 20wa): cada `intervalo_turn` (60 s) la PC manda `turn_bytes {bytes}` con lo que mandó por
+pares de WebRTC que pasan por TURN desde el último informe (`ReceptorWebRTC.bytes_turn_desde_ultima`), solo si es mayor que 0 y
+como mucho 100 000 000. El sitio los suma por mes y corta las credenciales TURN al llegar al tope. Si el control se corta con
+bytes sin informar, se mandan en la próxima conexión. Un sitio con el protocolo viejo corta el `hola` de un 5, así que van juntos."""
 import collections
 import json
 import logging
@@ -89,6 +94,7 @@ _BUFFER_ENVIO_BYTES = 8192     # como en la LAN: que el atraso no se esconda en 
 # lo que el sitio empuja sobre emisoras de otras cadenas y sobre quién escucha: se le pasa a `PuenteSitio.al_mensaje`
 _EMPUJES = ("directorio", "presencia", "agenda_ajena", "agenda_propia", "emisora_quitada", "voz")
 _MAX_OPERACIONES = 50          # operaciones sobre la agenda que se guardan sin conexión con el sitio (las más nuevas)
+_MAX_TURN_BYTES = 100_000_000   # lo más que se informa por TURN en un mensaje (el sitio ignora lo que pasa de esto)
 _EDAD_MAXIMA_OPERACION = 25.0  # s: una operación que esperó más sin conexión ya no vale (describe un momento que pasó)
 # las respuestas a una `consulta` (llevan el `id` del mensaje que contestan); `emisora` y `piezas` sin `id` son empujes
 _RESPUESTAS = ("emisora", "piezas_estado", "reserva", "pieza_verificada", "piezas", "corte_reservado", "voz_subida",
@@ -187,7 +193,8 @@ class PuenteSitio:
                  espera: Espera | None = None, timeout_envio_audio: float = 10.0, latido_segundos: float = 120.0,
                  intervalo_publicacion: float = 5.0, espera_bienvenida: float = 10.0, usuario: str | None = None,
                  entre_cadenas: float = 11.0, hora: Callable[[], float] = time.time,
-                 secreto: bytes | None = None, origenes: Callable[[], dict] | None = None, creador=None):
+                 secreto: bytes | None = None, origenes: Callable[[], dict] | None = None, creador=None,
+                 intervalo_turn: float = 60.0):
         self._radio = radio
         self._secreto = secreto                    # el de los ids de los temas (piezas.py); None: sin emisoras MP3
         self.hay_piezas = False                    # el sitio tiene almacenamiento de piezas (de la bienvenida)
@@ -206,6 +213,8 @@ class PuenteSitio:
         self._gracia_control = gracia_control
         self._espera = espera or Espera()
         self._timeout_envio = timeout_envio_audio
+        self._intervalo_turn = intervalo_turn         # cada cuánto se informan al sitio los bytes que pasaron por TURN
+        self._turn_sin_enviar = 0                     # bytes por TURN leídos que no llegaron a salir (el control se cortó)
         self._latido = latido_segundos               # Render duerme el sitio tras 15 min sin mensajes entrantes
         self._intervalo_publicacion = intervalo_publicacion
         self._espera_bienvenida = espera_bienvenida
@@ -451,7 +460,7 @@ class PuenteSitio:
             self._mandar_operaciones(ws)          # después de la agenda: el sitio no acepta operaciones sobre lo que no tiene
             seq += 1
             self._mandar(ws, self._estado(seq))
-            ultimo = revisado = self._reloj()
+            ultimo = revisado = ultimo_turn = self._reloj()
             oyentes = self._radio.oyentes()
             while not self._parar.is_set():
                 try:
@@ -486,10 +495,34 @@ class PuenteSitio:
                     seq += 1
                     self._mandar(ws, self._estado(seq))
                     ultimo = self._reloj()
+                if self._reloj() - ultimo_turn >= self._intervalo_turn:
+                    ultimo_turn = self._reloj()
+                    self._informar_turn(ws)
                 if self._reloj() - self._ultimo_envio >= self._latido:
                     self._mandar(ws, {"tipo": "latido"})
         except ConnectionClosed:
             pass
+
+    def _informar_turn(self, ws) -> None:
+        """Manda `turn_bytes` con lo que pasó por TURN desde el último informe, si es mayor que 0 y como mucho
+        `_MAX_TURN_BYTES`. Sin receptor WebRTC (o sin aiortc) no hay nada que leer. Si el control se corta al mandarlo, los
+        bytes quedan para la próxima conexión."""
+        webrtc = self.webrtc
+        if webrtc is None or not webrtc.disponible:
+            return
+        try:
+            cantidad = self._turn_sin_enviar + webrtc.bytes_turn_desde_ultima()
+        except Exception as e:
+            _log.warning("puente al sitio: no se pudo leer lo que pasó por TURN (%s)", type(e).__name__)
+            return
+        self._turn_sin_enviar = 0
+        if cantidad <= 0:
+            return
+        try:
+            self._mandar(ws, {"tipo": "turn_bytes", "bytes": min(cantidad, _MAX_TURN_BYTES)})
+        except (ConnectionClosed, OSError):
+            self._turn_sin_enviar = cantidad
+            raise
 
     def _mandar_operaciones(self, ws) -> None:
         """Manda las operaciones encoladas (de a una, con un id nuevo y `usuario` de esta cuenta si no traen otro), salvo las

@@ -8,7 +8,10 @@ opcional (extra `webrtc`): nada de acá lo importa hasta que llega la primera of
 
 Todo lo que llega del sitio es dato no confiable: la oferta se valida (texto, ≤ 16 KB, solo audio), los `iceServers` también
 (≤ 4, URLs `stun:`/`turn:`/`turns:`), hay como mucho 4 conexiones (se cierra la más vieja), la única pista es de audio
-`sendonly` y no se aceptan canales de datos. Las credenciales de TURN no se escriben en ningún log."""
+`sendonly` y no se aceptan canales de datos. Las credenciales de TURN no se escriben en ningún log.
+
+El sitio cuenta contra un tope los bytes que pasan por el TURN de Cloudflare (se factura): `bytes_turn_desde_ultima` suma lo
+que esta PC mandó por pares de conexión que pasan por TURN desde la última lectura y el puente lo informa cada minuto."""
 import asyncio
 import functools
 import importlib.util
@@ -169,10 +172,28 @@ def _cargar():
     return _aiortc
 
 
+def lados_relay(reporte) -> int:
+    """Cuántos extremos del par de candidatos elegido (el local y el remoto) son de tipo `relay`: 0, 1 o 2. Lee el reporte de
+    `getStats()` de aiortc (el transporte, su `selectedCandidatePairId` y los candidatos). Lanza si el reporte no tiene la
+    forma esperada: quien llama cuenta de más en ese caso."""
+    transporte = next(e for e in reporte.values() if e.type == "transport")
+    par = reporte[transporte.selectedCandidatePairId]
+    return sum(reporte[par_id].candidateType == "relay" for par_id in (par.localCandidateId, par.remoteCandidateId))
+
+
+def _bytes_enviados(reporte) -> int:
+    """Los bytes que mandó la conexión: los del transporte o, si el reporte no lo trae, los del RTP saliente."""
+    transportes = [e.bytesSent for e in reporte.values() if e.type == "transport"]
+    if transportes:
+        return sum(transportes)
+    return sum(e.bytesSent for e in reporte.values() if e.type == "outbound-rtp")
+
+
 class _Conexion:
     def __init__(self, pc, pista):
         self.pc = pc
         self.pista = pista
+        self.enviados = 0                         # bytes del transporte que ya se contaron (solo en el loop)
         self.tareas: list[asyncio.Task] = []      # esperas de «no se conectó» y «sigue desconectada»: solo en el loop
 
 
@@ -198,6 +219,7 @@ class ReceptorWebRTC:
         self._segundos_para_conectar = segundos_para_conectar
         self._lock = threading.RLock()
         self._conexiones: list[_Conexion] = []        # de la más vieja a la más nueva (las toca el loop; las lee cualquiera)
+        self._turn_pendiente = 0                      # bytes por TURN ya medidos que `bytes_turn_desde_ultima` todavía no entregó
         self._reservas = 0                            # ofertas en negociación: la fuente no se apaga mientras haya una
         self._proceso = None
         self._fuente_en_uso: str | None = None
@@ -324,12 +346,55 @@ class ReceptorWebRTC:
         for tarea in conexion.tareas:
             if tarea is not actual:
                 tarea.cancel()
+        await self._medir_turn(conexion)          # antes de soltarla: lo que mandó desde la última lectura no se pierde
         conexion.pista.stop()
         try:
             await conexion.pc.close()
         except Exception:
             _log.exception("WebRTC: error al cerrar una conexión")
         await asyncio.get_running_loop().run_in_executor(None, self._apagar_si_vacio)
+
+    # --- los bytes que pasan por TURN ---
+
+    def bytes_turn_desde_ultima(self, timeout: float = 5.0) -> int:
+        """Los bytes que esta PC mandó por TURN desde la última vez que se llamó: para cada conexión viva, lo que creció su
+        `bytesSent` por una conexión con candidato `relay` (el doble si lo son los dos lados), más lo de las que se cerraron
+        en el medio. Si no se puede leer una conexión no se frena el resto. Bloquea hasta `timeout`."""
+        with self._lock:
+            loop = self._loop
+            hay = bool(self._conexiones)
+        if loop is not None and hay:
+            futuro = asyncio.run_coroutine_threadsafe(self._medir_todas(), loop)
+            try:
+                futuro.result(timeout)
+            except Exception as e:
+                futuro.cancel()
+                _log.warning("WebRTC: no se pudo medir lo que pasa por TURN (%s)", type(e).__name__)
+        with self._lock:
+            medidos, self._turn_pendiente = self._turn_pendiente, 0
+        return medidos
+
+    async def _medir_todas(self) -> None:
+        for conexion in list(self._conexiones):
+            await self._medir_turn(conexion)
+
+    async def _medir_turn(self, conexion: _Conexion) -> None:
+        """Suma a lo pendiente el delta de bytes de esta conexión si pasa por TURN. Nunca lanza."""
+        try:
+            reporte = await conexion.pc.getStats()
+            enviados = _bytes_enviados(reporte)
+            try:
+                lados = lados_relay(reporte)
+            except Exception:
+                lados = 2        # la estructura interna cambió o todavía no hay par elegido: lo prudente es contar de más
+            # sin awaits entre leer y guardar `enviados`: dos mediciones a la vez no cuentan lo mismo dos veces
+            delta, conexion.enviados = max(0, enviados - conexion.enviados), max(enviados, conexion.enviados)
+        except Exception as e:
+            _log.debug("WebRTC: no se pudieron leer las estadísticas de una conexión (%s)", type(e).__name__)
+            return
+        if delta and lados:
+            with self._lock:
+                self._turn_pendiente += delta * lados
 
     # --- el loop de aiortc ---
 
