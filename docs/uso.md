@@ -17,12 +17,13 @@ teléfono o los auriculares) o bajar el volumen a 0 es dejar de escuchar: cierra
 |---|---|
 | `cassette on` / `mute` / `toggle` | empezar a escuchar acá, dejar de escuchar acá o alternar (al escuchar suena lo que corresponde *ahora*; si el servicio estaba detenido, `on` lo levanta) |
 | `cassette next` / `prev` | emisora siguiente o anterior (en el orden de `estaciones.json`, con vuelta); si nadie escuchaba, te vuelve el primer oyente |
+| `cassette saltar` (o `skip`) | corta el tema que suena y pasa al siguiente de la agenda. En una emisora tuya que compartís, el salto vale para todos sus oyentes (cambia su agenda, como un pedido); en una de otra cadena, solo para vos. Si el DJ tenía algo preparado para esa emisora, lo descarta. También: el botón «Saltar tema» de la web (o la tecla `s`), «Saltar tema» en el menú del applet y la tecla `s` en los diales |
 | `cassette tune <nombre>` | sintoniza por nombre o por el comienzo (`cassette tune reg`); con `usuario/emisora` sintoniza una emisora de otra cadena (`cassette tune juan/Rock`, ver [Emisoras de otras cadenas](#emisoras-de-otras-cadenas)) |
 | `cassette vol 70` / `+5` / `-5` | volumen; en 0 dejás de escuchar acá (como un mute) y subirlo vuelve a escuchar |
 | `cassette status` | qué suena y cuántos oyentes tiene (`dormida` si nadie escucha) |
 | `cassette list` | emisoras y cantidad de temas |
 | `cassette cadenas` | tu cadena y las de los demás, con sus emisoras y quién escucha cada una (`▶` la que suena) |
-| `cassette dial` (o `cassette sintonizar`) | **el comando para empezar**: lo mismo que `cassette cadenas`, pero para elegir: ↑ ↓ emisora, ← → cadena, Enter sintoniza (también una ajena) y prende la radio para oírla acá si no sonaba, + − volumen, Espacio escuchar/parar, q sale. La lista se refresca sola cada 5 s |
+| `cassette dial` (o `cassette sintonizar`) | **el comando para empezar**: lo mismo que `cassette cadenas`, pero para elegir: ↑ ↓ emisora, ← → cadena, Enter sintoniza (también una ajena) y prende la radio para oírla acá si no sonaba, + − volumen, Espacio escuchar/parar, s salta el tema, q sale. La lista se refresca sola cada 5 s |
 | `cassette dial --ventana` | para un atajo o el clic del módulo de Waybar: abre el dial de logos (el del applet de Cinnamon, si el sistema tiene GTK3) o, si no, este mismo dial en su propia terminal, donde Enter sintoniza y la cierra; si ya está abierto, lo cierra (ver [Waybar y Hyprland](#waybar-y-hyprland)) |
 | `cassette rescan` | vuelve a leer `estaciones.json` y la música de cada emisora |
 | `cassette stop` / `start` | apaga o levanta todo (radio, Soloist, DJ y el contenedor de Ollama); `stop` libera la memoria, sobre todo la del DJ |
