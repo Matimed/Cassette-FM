@@ -75,6 +75,15 @@ def crear_app(ajustes: Ajustes, almacen: Almacen, web_dir: Path | None = None, s
                      contador=contador_turn)
 
     tareas: list[asyncio.Task] = []     # referencias fuertes: el loop solo guarda referencias débiles
+    revocaciones: set[asyncio.Task] = set()
+
+    def revocar_turn(invitacion) -> None:
+        """Una invitación dejó de valer: se le revocan en Cloudflare las credenciales de TURN que se le dieron."""
+        tarea = asyncio.get_running_loop().create_task(app[TURN].revocar_invitacion(invitacion.id),
+                                                       name="invitaciones-revocar-turn")
+        revocaciones.add(tarea)
+        tarea.add_done_callback(revocaciones.discard)
+    invitaciones.escuchar_cortes(revocar_turn)
 
     async def cargar_y_reconciliar() -> None:
         """Carga el índice de la base y lo reconcilia con el bucket, y si algo no contesta reintenta cada
@@ -122,9 +131,9 @@ def crear_app(ajustes: Ajustes, almacen: Almacen, web_dir: Path | None = None, s
 
     async def al_terminar(app: web.Application) -> None:
         # en on_cleanup, cuando ya no queda ningún pedido en curso que pueda sumar tráfico o usar la base
-        for tarea in tareas:
+        for tarea in [*tareas, *revocaciones]:
             tarea.cancel()
-        for tarea in tareas:
+        for tarea in [*tareas, *revocaciones]:
             with contextlib.suppress(asyncio.CancelledError):
                 await tarea
         await app[TURN].cerrar()

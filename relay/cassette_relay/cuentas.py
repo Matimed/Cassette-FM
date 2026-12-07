@@ -23,7 +23,7 @@ _log = logging.getLogger("cassette_relay.cuentas")
 
 DURACION_SESION = 180 * 24 * 3600
 RESERVADOS = {"api", "casa", "admin", "web", "entrar", "asociar", "salud", "favicon.ico", "manifest.webmanifest",
-              "sw.js"}
+              "sw.js", "invitado"}
 _USUARIO = re.compile(r"[a-z0-9](?:[a-z0-9-]{1,30}[a-z0-9])")
 _MAX_NOMBRE = 60
 _MAX_DIGITOS = 12

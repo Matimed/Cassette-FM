@@ -135,6 +135,10 @@ class Invitaciones:
         invitacion = self._por_id.get(invitacion_id)
         return invitacion if invitacion is not None and self._vale(invitacion) else None
 
+    def restante(self, invitacion: Invitacion) -> float | None:
+        """Los segundos que le quedan (nunca negativos), o None si no vence."""
+        return None if invitacion.vence is None else max(0.0, invitacion.vence - self._reloj())
+
     def vigentes_de_cuenta(self, cuenta_id: int) -> list[Invitacion]:
         """Las más nuevas primero."""
         return sorted((i for i in self._por_id.values() if i.cuenta_id == cuenta_id and self._vale(i)),

@@ -9,6 +9,7 @@ import hmac
 import html
 import json
 import logging
+import math
 import socket
 import urllib.parse
 
@@ -20,6 +21,7 @@ from .config import CALIDADES, Ajustes
 from . import emisoras_nuevas
 from .contador_turn import CONTADOR_TURN
 from .cuentas import DURACION_SESION, Cuentas, ErrorCuenta
+from .invitaciones import INVITACIONES
 from .piezas import Piezas
 from .presencia import directorio, escuchando
 from .receptores import Receptor, Receptores
@@ -29,6 +31,8 @@ from .turn import TURN
 _log = logging.getLogger("cassette_relay.api")
 
 COOKIE = "sesion"
+COOKIE_INVITADO = "invitado"
+VIDA_INVITADO_SIN_LIMITE = 30 * 24 * 3600     # la cookie de una invitación sin límite
 CUENTA = web.RequestKey("cuenta", Cuenta)    # la cuenta de la sesión, en cada pedido a /api/ que la pide
 _SIN_SESION = ("/api/registro", "/api/asociar")
 _MAX_CUERPO = 4 * 1024          # los pedidos JSON son chicos
@@ -129,6 +133,34 @@ _ENCABEZADOS_ENTRAR = {
     "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
 }
 
+_PAGINA_INVITADO = """<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Escuchar en cassette-fm</title>
+<style>
+body {{ margin: 0; min-height: 100vh; display: grid; place-items: center; background: #0e0e13; color: #eee;
+       font: 16px/1.5 system-ui, sans-serif; }}
+main {{ text-align: center; padding: 24px; }}
+button {{ font: inherit; font-size: 1.1em; padding: 12px 28px; border: 0; border-radius: 8px; background: #e8a33d;
+         color: #0e0e13; cursor: pointer; }}
+</style>
+</head>
+<body>
+<main>
+<h1>cassette-fm</h1>
+<p>Te invitaron a escuchar una radio de cassette-fm.</p>
+<form method="post" action="/invitado">
+<input type="hidden" name="secreto" value="{secreto}">
+<button type="submit">Escuchar</button>
+</form>
+</main>
+</body>
+</html>
+"""
+
 
 def _a_la_pagina(destino: str) -> web.Response:
     return web.Response(status=303, headers={"Location": destino, **_SIN_RASTRO})
@@ -157,6 +189,11 @@ class Api:
         r.add_post("/api/asociar", self.asociar)
         r.add_get("/entrar/{link}", self.pagina_entrar)
         r.add_post("/entrar", self.entrar)
+        r.add_get("/invitado/{secreto}", self.pagina_invitado)
+        r.add_post("/invitado", self.entrar_invitado)
+        r.add_post("/api/invitaciones", self.crear_invitacion)
+        r.add_get("/api/invitaciones", self.listar_invitaciones)
+        r.add_delete("/api/invitaciones/{id}", self.cortar_invitacion)
         r.add_post("/api/salir", self.salir)
         r.add_get("/api/estado", self.estado)
         r.add_post("/api/sintonizar", self.sintonizar)
@@ -298,22 +335,29 @@ class Api:
         return web.Response(text=cuerpo, content_type="text/html", charset="utf-8",
                             headers=_ENCABEZADOS_ENTRAR)
 
+    @staticmethod
+    async def _formulario(request: web.Request) -> tuple[dict | None, web.Response | None]:
+        """Los campos de un formulario del navegador (el botón de una página de link), o el error: 403 si viene de
+        otro sitio (un formulario ajeno metería al navegador en la cuenta de otro), 415, 413 o 400."""
+        origen = request.headers.get("Origin")
+        if origen is not None and urllib.parse.urlsplit(origen).netloc != request.host:
+            return None, _error(403, "pedido de otro sitio")
+        if request.content_type != "application/x-www-form-urlencoded":
+            return None, _error(415, "el pedido tiene que ser un formulario")
+        crudo = await _leer_acotado(request, _MAX_CUERPO)
+        if crudo is None:
+            return None, _error(413, "pedido demasiado grande")
+        try:
+            return urllib.parse.parse_qs(crudo.decode("utf-8", "replace"), max_num_fields=10), None
+        except ValueError:
+            return None, _error(400, "formulario inválido")
+
     async def entrar(self, request: web.Request) -> web.Response:
         """`POST /entrar` (el botón de la página): gasta el link web, pone la cookie y manda a la página. Nunca se
         registra el link."""
-        origen = request.headers.get("Origin")
-        if origen is not None and urllib.parse.urlsplit(origen).netloc != request.host:
-            # un formulario de otro sitio metería al navegador en la cuenta de otro (el dueño del link)
-            return _error(403, "pedido de otro sitio")
-        if request.content_type != "application/x-www-form-urlencoded":
-            return _error(415, "el pedido tiene que ser un formulario")
-        crudo = await _leer_acotado(request, _MAX_CUERPO)
-        if crudo is None:
-            return _error(413, "pedido demasiado grande")
-        try:
-            campos = urllib.parse.parse_qs(crudo.decode("utf-8", "replace"), max_num_fields=10)
-        except ValueError:
-            return _error(400, "formulario inválido")
+        campos, error = await self._formulario(request)
+        if error is not None:
+            return error
         link = campos.get("link", [""])[0]
         if self._cuentas.intentos.bloqueado():
             return _a_la_pagina("/?entrar=bloqueado")
@@ -326,6 +370,91 @@ class Api:
         respuesta.set_cookie(COOKIE, self._cuentas.sesion(cuenta), max_age=DURACION_SESION, path="/",
                              httponly=True, samesite="Lax", secure=request.secure or _esquema(request) == "https")
         return respuesta
+
+    # --- invitaciones ---
+
+    async def pagina_invitado(self, request: web.Request) -> web.Response:
+        """`GET /invitado/<secreto>`: la página con el botón, como `/entrar/<link>`. No mira el secreto (las apps de
+        mensajería abren los links para la vista previa): eso pasa en el POST."""
+        cuerpo = _PAGINA_INVITADO.format(secreto=html.escape(request.match_info["secreto"], quote=True))
+        return web.Response(text=cuerpo, content_type="text/html", charset="utf-8", headers=_ENCABEZADOS_ENTRAR)
+
+    async def entrar_invitado(self, request: web.Request) -> web.Response:
+        """`POST /invitado` (el botón de la página): con el secreto de una invitación vigente pone la cookie de invitado.
+        Quien ya tiene sesión de cuenta (el dueño probando su link) vuelve a `/` sin tocar nada. Un secreto que no sirve
+        cuenta como fallo del límite de intentos, y con el límite activo da el bloqueo aunque el secreto sea bueno. Nunca
+        se registra el secreto."""
+        campos, error = await self._formulario(request)
+        if error is not None:
+            return error
+        if self._cuentas.cuenta_de_sesion(request.cookies.get(COOKIE)) is not None:
+            return _a_la_pagina("/")
+        if self._cuentas.intentos.bloqueado():
+            return _a_la_pagina("/?invitacion=bloqueado")
+        invitaciones = request.app[INVITACIONES]
+        invitacion = invitaciones.de_secreto(campos.get("secreto", [""])[0])
+        if invitacion is None:
+            _log.warning("intento de entrar con una invitación que no vale o ya venció")
+            return _a_la_pagina("/?invitacion=vencida")
+        restante = invitaciones.restante(invitacion)
+        vida = VIDA_INVITADO_SIN_LIMITE if restante is None else max(1, math.ceil(restante))
+        respuesta = _a_la_pagina("/")
+        respuesta.set_cookie(COOKIE_INVITADO, invitaciones.cookie(invitacion), max_age=vida, path="/",
+                             httponly=True, samesite="Lax", secure=request.secure or _esquema(request) == "https")
+        return respuesta
+
+    def _fila_invitacion(self, request: web.Request, invitacion) -> dict:
+        """Lo que ve el dueño de una invitación suya. `oyentes` lo llena la PC con lo que informa (Task 6)."""
+        invitaciones = request.app[INVITACIONES]
+        pc = next((p for p in self._cuentas.pcs_de(invitacion.cuenta_id) if p.id == invitacion.pc_id), None)
+        receptor = next((r for r in self._receptores.de_cuenta(invitacion.cuenta_id) if r.pc.id == invitacion.pc_id), None)
+        restante = invitaciones.restante(invitacion)
+        return {"id": invitacion.id, "nombre": invitacion.nombre, "control": invitacion.control,
+                "vence_en": None if restante is None else int(restante),
+                "pc": invitacion.pc_id, "pc_nombre": pc.nombre if pc is not None else "",
+                "en_linea": receptor is not None and receptor.en_linea, "oyentes": 0}
+
+    async def crear_invitacion(self, request: web.Request) -> web.Response:
+        """`POST /api/invitaciones`: crea la invitación y devuelve el link, que solo se ve esta vez."""
+        cuerpo, error = await _json(request)
+        if error is not None:
+            return error
+        cuenta = request[CUENTA]
+        nombre, control, duracion, pc_id = (cuerpo.get("nombre"), cuerpo.get("control"), cuerpo.get("duracion"),
+                                            cuerpo.get("pc"))
+        if not isinstance(nombre, str) or not isinstance(control, bool) or not isinstance(duracion, str):
+            return _error(400, "hace falta nombre (texto), control (sí o no) y duración")
+        if pc_id is None:
+            elegida = self._a_mostrar(cuenta.id)
+            if elegida is None:
+                return _error(409, "tu cuenta no tiene ninguna PC conectada para prestar")
+            pc_id = elegida.pc.id
+        elif not isinstance(pc_id, int) or isinstance(pc_id, bool):
+            return _error(400, "pc: el número de una PC")
+        try:
+            invitacion, secreto = await request.app[INVITACIONES].crear(cuenta.id, pc_id, nombre, control, duracion)
+        except ErrorCuenta as e:
+            return _error(e.status, e.texto)
+        _log.info("%s hizo la invitación %d", cuenta.usuario, invitacion.id)
+        return web.json_response({"invitacion": self._fila_invitacion(request, invitacion),
+                                  "link": f"{_sitio(request)}/invitado/{secreto}"},
+                                 status=201, headers={"Cache-Control": "no-store"})
+
+    async def listar_invitaciones(self, request: web.Request) -> web.Response:
+        filas = [self._fila_invitacion(request, i)
+                 for i in request.app[INVITACIONES].vigentes_de_cuenta(request[CUENTA].id)]
+        return web.json_response({"invitaciones": filas}, headers={"Cache-Control": "no-store"})
+
+    async def cortar_invitacion(self, request: web.Request) -> web.Response:
+        cuenta = request[CUENTA]
+        try:
+            invitacion_id = int(request.match_info["id"])
+        except ValueError:
+            invitacion_id = 0
+        if not await request.app[INVITACIONES].cortar(cuenta.id, invitacion_id):
+            return _error(404, "esa invitación no existe o ya no vale")
+        _log.info("%s cortó la invitación %d", cuenta.usuario, invitacion_id)
+        return web.json_response({"ok": True})
 
     async def salir(self, request: web.Request) -> web.Response:
         respuesta = web.Response(status=204)
