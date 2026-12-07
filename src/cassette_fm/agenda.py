@@ -11,6 +11,9 @@ EPOCA: float = 1767225600.0
 # lo que un pedido puede durar de más al plegarlo: Spotify tarda en cargar el tema siguiente (o en saltar a la posición
 # al retomarlo); más que esto es una pausa, y la radio sigue siendo un reloj
 HOLGURA_PEDIDO_SEGUNDOS: float = 15.0
+# cuánto puede apartarse el inicio de un pedido que dice el sitio del que vio empezar esta PC (lo mismo que acepta el sitio
+# en `pedido_empezo`)
+CORRECCION_PEDIDO_SEGUNDOS: float = 120.0
 
 
 def _mezcla(base: list[Pista], nombre: str, k: int) -> list[Pista]:
@@ -97,6 +100,37 @@ def con_pedido(estacion: Estacion, pista: Pista, inicio: float) -> Estacion:
     """Empezó un pedido en `inicio`: los que empezaron antes terminaron (se pliegan con lo que sonaron)."""
     plegada = plegar(estacion, inicio)
     return replace(plegada, pedidos=plegada.pedidos + (Pedido(pista, inicio),))
+
+
+def empezar_pedido(estacion: Estacion, pista: Pista, inicio: float, previo: Pedido | None) -> Estacion:
+    """Empezó (en `inicio`) un pedido que la agenda compartida ya tenía (`previo`, con su `id` y su `de`, y un inicio
+    estimado): vuelve a la lista con el inicio real, sin duplicarse ni plegarse a sí mismo. Sin `previo`, es `con_pedido`."""
+    if previo is None:
+        return con_pedido(estacion, pista, inicio)
+    plegada = plegar(replace(estacion, pedidos=tuple(p for p in estacion.pedidos if p != previo)),
+                     inicio)
+    return replace(plegada, pedidos=plegada.pedidos + (Pedido(pista, inicio, previo.id, previo.de),))
+
+
+def conservar_inicios(nueva: Estacion, local: Estacion, ahora: float) -> Estacion:
+    """La agenda que mandó el sitio (`nueva`) puede traer un inicio estimado para un pedido que esta PC ya vio empezar
+    (`local`): ese inicio real vale más, y se queda (si no, la agenda correría al tema que suena y lo re-sintonizaría dos
+    veces: con la agenda del sitio y con la corrección que le sigue). El pedido de `local` sin `id` (empezó antes de que
+    llegara la agenda del sitio) se reconoce por su tema y toma el `id` del sitio."""
+    if not nueva.pedidos or not local.pedidos:
+        return nueva
+    usados: set[int] = set()
+    pedidos = []
+    for p in nueva.pedidos:
+        q = next((q for i, q in enumerate(local.pedidos)
+                  if i not in usados and q.inicio <= ahora and abs(q.inicio - p.inicio) <= CORRECCION_PEDIDO_SEGUNDOS
+                  and ((p.id is not None and q.id == p.id) or (q.id is None and q.pista.clave == p.pista.clave))), None)
+        if q is None:
+            pedidos.append(p)
+            continue
+        usados.add(next(i for i, x in enumerate(local.pedidos) if x is q))
+        pedidos.append(replace(p, inicio=q.inicio, id=p.id or q.id, de=p.de or q.de))
+    return replace(nueva, pedidos=tuple(pedidos))
 
 
 def plegar(estacion: Estacion, hasta: float) -> Estacion:

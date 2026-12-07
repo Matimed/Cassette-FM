@@ -1137,6 +1137,7 @@ class PuenteFalso:
     def iniciar(self): self.iniciado = True
     def cerrar(self): self.cerrado = True
     def publica_emisora(self, nombre): return nombre == "Rock"
+    def operar(self, op): self.operaciones = getattr(self, "operaciones", []) + [op]
     def pedir_emisora(self, usuario, nombre, timeout=10.0): return {"ok": False, "error": "no"}
     def bajar_icono(self, usuario, nombre, version): return ("image/png", f"{usuario}/{nombre}/{version}".encode())
 
@@ -1255,6 +1256,8 @@ def test_iniciar_sitio_conecta_ajenas(tmp_path):
     p = PuenteFalso.creados[0]
     assert isinstance(ajenas, Ajenas) and p.ajenas is ajenas and p.al_mensaje == ajenas.al_mensaje
     assert radio.publicada == p.publica_emisora and radio.rotar_ajena == ajenas.rotar
+    radio.operar_agenda({"op": "saltar"})                  # la agenda compartida va al sitio por el puente
+    assert p.operaciones == [{"op": "saltar"}] and radio.usuario() == "ana"
     # propio y desfase salen del puente
     assert ajenas._propio() == "ana" and ajenas._desfase() == 1.5
     cerrar()

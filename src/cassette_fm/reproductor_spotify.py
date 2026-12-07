@@ -15,7 +15,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from itertools import islice
 
-from cassette_fm.agenda import con_pedido, desfase, plegar, secuencia, transiciones
+from cassette_fm.agenda import CORRECCION_PEDIDO_SEGUNDOS, con_pedido, desfase, empezar_pedido, plegar, secuencia, transiciones
 from cassette_fm.biblioteca import Estacion, Pedido, Pista
 from cassette_fm.spotify.api import ErrorSpotify
 
@@ -74,6 +74,7 @@ class ReproductorSpotify:
     al_cambiar_agenda: Callable[[Estacion, Pedido | None], None] | None = None   # empezó un pedido o terminaron
     al_encolado: Callable[[Pista, Estacion, float], None] | None = None          # (pista, emisora, fin del actual)
     al_desencolado: Callable[[str], None] | None = None   # sacaron de la cola el encolado avisado (su clave)
+    al_salto: Callable[[Estacion, float], None] | None = None   # Soloist saltó un tema que no cargó, en una compartida (emisora, instante)
 
     def __init__(self, control, soloist, reloj: Callable[[], float] = time.time, uris_por_pedido: int = 100,
                  espera_sonido_segundos: float = 10.0, temporizador=_temporizar,
@@ -316,7 +317,7 @@ class ReproductorSpotify:
         if tipo == "error":          # p. ej. no reconoce una orden (set_shuffle…): sin esto el fallo sería mudo
             _log.warning("Soloist rechazó una orden: %s", evento.get("message") or "sin detalle")
             return
-        avisar = sonar = perdido = agenda = encolado = desencolado = None
+        avisar = sonar = perdido = agenda = encolado = desencolado = salto = None
         resintonizar = False
         with self._lock:
             estacion = self._estacion
@@ -365,9 +366,13 @@ class ReproductorSpotify:
                 pedida = None if retomado else self._encolados.pop(pista.clave, None)
                 if pedida is not None:
                     pista, ahora = pedida, self._ahora()
-                    estacion = con_pedido(estacion, pedida, ahora)
-                    agenda = (self._compartir(lambda e: con_pedido(e, pedida, ahora), estacion),
-                              Pedido(pedida, ahora))
+                    # el sitio ya pudo agendarlo (con su id y su de, y un inicio estimado): es ese, no uno nuevo
+                    previo = min((p for p in estacion.pedidos if p.id is not None and p.pista.clave == pedida.clave
+                                  and abs(p.inicio - ahora) <= CORRECCION_PEDIDO_SEGUNDOS),
+                                 key=lambda p: abs(p.inicio - ahora), default=None)
+                    estacion = empezar_pedido(estacion, pedida, ahora, previo)
+                    agenda = (self._compartir(lambda e: empezar_pedido(e, pedida, ahora, previo), estacion),
+                              Pedido(pedida, ahora, previo.id if previo else None, previo.de if previo else None))
                     self._anunciado = self._por_anunciar = None
                 elif not retomado and estacion.pedidos and pista.clave in self._por_clave:
                     ahora = self._ahora()
@@ -383,7 +388,8 @@ class ReproductorSpotify:
                                   estacion.nombre, pista.titulo)
                         estacion = saltada
                         if self._compartida is not None:
-                            self._programar_reenganche()    # local y transitorio: no se avisa a nadie
+                            self._programar_reenganche()    # local y transitorio: la agenda compartida no cambia...
+                            salto = (self._compartida, self._ahora())    # ...salvo que el sitio se entere (`al_salto`)
                         else:
                             agenda = (estacion, None)
                 self._estacion = estacion
@@ -443,6 +449,8 @@ class ReproductorSpotify:
             self.al_cambiar_agenda(*agenda)       # antes que el cambio de tema: la radio mide con la agenda nueva
         if avisar is not None and self.al_cambiar_pista is not None:
             self.al_cambiar_pista(*avisar)
+        if salto is not None and self.al_salto is not None:
+            self.al_salto(*salto)
         if desencolado is not None and self.al_desencolado is not None:
             self.al_desencolado(desencolado)
         if encolado is not None and self.al_encolado is not None:

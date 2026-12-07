@@ -96,17 +96,24 @@ def estacion_de(nombre: str, catalogo: dict, agenda: dict | None, carpeta_piezas
         return Estacion(nombre, tuple(_pista_mp3(t, Path(carpeta_piezas), usuario) for t in temas), fuente="pieza",
                         corrimiento=corrimiento, orden_fijo=True)
     pistas = tuple(_pista(t) for t in temas)
-    corrimiento, pedidos = 0.0, []
-    if agenda is not None and not isinstance(agenda, dict):
+    corrimiento, pedidos = agenda_del_sitio(agenda) if agenda is not None else (0.0, ())
+    return Estacion(nombre, pistas, fuente="spotify", corrimiento=corrimiento, pedidos=pedidos,
+                    peticiones=catalogo.get("peticiones", True) is not False)
+
+
+def agenda_del_sitio(agenda: dict) -> tuple[float, tuple[Pedido, ...]]:
+    """El corrimiento y los pedidos (en orden, con su `id` y su `de` si los trae) de una agenda como la guarda y la manda el
+    sitio. `ValueError` si no tiene la forma esperada."""
+    if not isinstance(agenda, dict):
         raise ValueError("agenda inválida")
-    if agenda is not None:
-        corrimiento = _numero(agenda.get("corrimiento", 0.0))
-        lista = agenda.get("pedidos") or []
-        if not isinstance(lista, list):
-            raise ValueError("pedidos inválidos")
-        pedidos = sorted((Pedido(_pista(p["tema"]), _numero(p["inicio"])) for p in lista
-                          if isinstance(p, dict) and "tema" in p and "inicio" in p), key=lambda p: p.inicio)
-    return Estacion(nombre, pistas, fuente="spotify", corrimiento=corrimiento, pedidos=tuple(pedidos))
+    corrimiento = _numero(agenda.get("corrimiento", 0.0))
+    lista = agenda.get("pedidos") or []
+    if not isinstance(lista, list):
+        raise ValueError("pedidos inválidos")
+    texto = lambda p, campo: p.get(campo) if isinstance(p.get(campo), str) and p[campo] else None
+    pedidos = sorted((Pedido(_pista(p["tema"]), _numero(p["inicio"]), texto(p, "id"), texto(p, "de")) for p in lista
+                      if isinstance(p, dict) and "tema" in p and "inicio" in p), key=lambda p: p.inicio)
+    return corrimiento, tuple(pedidos)
 
 
 class Ajenas:
@@ -170,6 +177,15 @@ class Ajenas:
             if isinstance(mensaje.get("escuchando"), list):
                 with self._lock:
                     self._presencia = mensaje["escuchando"]
+        elif tipo == "agenda_propia":          # la agenda de una emisora de esta cuenta, como la dejó el sitio
+            nombre, agenda = mensaje.get("emisora"), mensaje.get("agenda")
+            if isinstance(nombre, str) and isinstance(agenda, dict):
+                try:
+                    agenda_del_sitio(agenda)      # que tenga la forma: la radio no recibe basura
+                except (ValueError, KeyError, TypeError) as e:
+                    _log.warning("el sitio mandó la agenda de %r y no se entiende (%s); se ignora", nombre[:40], e)
+                    return
+                self._radio.actualizar_propia(nombre, agenda)
         elif tipo in ("agenda_ajena", "emisora", "emisora_quitada"):
             usuario, nombre = mensaje.get("usuario"), mensaje.get("emisora")
             if not isinstance(usuario, str) or not isinstance(nombre, str):

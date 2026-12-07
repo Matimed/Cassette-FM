@@ -1180,6 +1180,7 @@ def test_mensajes_al_mensaje(relay, armar):
     enviados = [{"tipo": "directorio", "version": "d", "cadenas": []},
                 {"tipo": "presencia", "version": "p", "escuchando": []},
                 {"tipo": "agenda_ajena", "usuario": "juan", "emisora": "Rock", "agenda": {}},
+                {"tipo": "agenda_propia", "emisora": "Rock", "agenda": {}},
                 {"tipo": "emisora", "ok": True, "usuario": "juan", "emisora": "Rock"},
                 {"tipo": "emisora_quitada", "usuario": "juan", "emisora": "Rock"}]
     for m in enviados:
@@ -1973,3 +1974,236 @@ def test_una_oferta_webrtc_que_espero_demasiado_detras_de_otra_no_se_arma(relay,
     assert relay.recibir_tipo(c, "resultado") == {"tipo": "resultado", "id": "w2", "ok": False,
                                                   "error": "la oferta WebRTC esperó demasiado"}
     assert len(receptor.recibidos) == 1
+
+
+# --- protocolo 4: la agenda compartida (operaciones hacia el sitio, agenda_propia, agenda entera solo si no la tiene) ---
+
+class RadioCompartida(RadioFalsa):
+    """Una radio con Spotify publicada: anota lo que el puente le avisa de la agenda compartida."""
+
+    def __init__(self, estaciones=None):
+        super().__init__()
+        self._propias = estaciones if estaciones is not None else [_rock_spotify()]
+        self.rechazadas, self.tomadas = [], []
+
+    def estaciones(self):
+        return list(self._propias)
+
+    def operacion_rechazada(self, op, error):
+        self.rechazadas.append((op, error))
+
+    def actualizar_propia(self, nombre, agenda):
+        self.tomadas.append((nombre, agenda))
+
+
+def _rock_spotify(*temas):
+    from cassette_fm.biblioteca import Pista
+    temas = temas or ("a" * 22,)
+    return Estacion("Rock", tuple(Pista(ruta=None, duracion=100.0, titulo="T", fuente="spotify",
+                                        uri="spotify:track:" + t) for t in temas), fuente="spotify")
+
+
+def _operacion(op="saltar", **campos):
+    return {"op": op, "usuario": None, "emisora": "Rock", **({"en": 5.0} if op == "saltar" else {}), **campos}
+
+
+def test_operar_manda_la_operacion_con_un_id_y_el_usuario_de_la_cuenta(relay, armar):
+    p = armar()
+    c = relay.control()
+    relay.recibir_tipo(c, "estado")
+    p.operar(_operacion())
+    p.operar(_operacion(usuario="juan"))                               # sintonizada en una emisora de otro
+    propia, ajena = relay.recibir_tipo(c, "operacion"), relay.recibir_tipo(c, "operacion")
+    assert (propia["usuario"], propia["emisora"], propia["op"], propia["en"]) == ("ana", "Rock", "saltar", 5.0)
+    assert ajena["usuario"] == "juan" and propia["id"] != ajena["id"] and isinstance(propia["id"], str)
+
+
+def test_operaciones_en_cola_salen_tras_la_bienvenida(relay):
+    """Sin conexión la cola guarda hasta 50 (las más nuevas) y salen después de la `hola` y la `bienvenida`."""
+    p = PuenteSitio(RadioFalsa(), None, relay.sitio, lambda: CLAVE, False, lambda n: ConfigDJ(), espera=EsperaCorta())
+    for i in range(60):
+        p.operar(_operacion(en=float(i)))
+    p.iniciar()
+    try:
+        c = relay.control()
+        tipos, operaciones = [], []
+        while len(operaciones) < 50:
+            m = relay.recibir(c)
+            tipos.append(m["tipo"])
+            if m["tipo"] == "operacion":
+                operaciones.append(m)
+        assert tipos[0] == "hola" and [o["en"] for o in operaciones] == [float(i) for i in range(10, 60)]
+        assert all(o["usuario"] == "ana" for o in operaciones)          # el de la bienvenida
+        with pytest.raises(AssertionError):
+            relay.recibir_tipo(c, "operacion", timeout=0.3)
+    finally:
+        p.cerrar()
+
+
+def test_una_operacion_que_no_salio_porque_se_corto_el_control_sale_en_la_reconexion(relay, armar, monkeypatch):
+    p = armar()
+    c = relay.control()
+    relay.recibir_tipo(c, "estado")
+    c.ws.close()
+    p.operar(_operacion(en=7.0))
+    assert esperar(lambda: len([x for x in relay.conexiones if x.ruta == "/casa/control"]) >= 2)
+    assert relay.recibir_tipo(relay.control(), "operacion", timeout=5)["en"] == 7.0
+
+
+def test_operacion_hecha_rechazada_le_avisa_a_la_radio_con_la_operacion(relay, armar):
+    radio = RadioCompartida()
+    p = armar(radio)
+    c = relay.control()
+    relay.recibir_tipo(c, "estado")
+    op = _operacion("pedido_encolado", usuario="juan", tema={"uri": "spotify:track:" + "a" * 22}, inicio=9.0)
+    p.operar(dict(op))
+    enviada = relay.recibir_tipo(c, "operacion")
+    relay.mandar(c, {"tipo": "operacion_hecha", "id": enviada["id"], "ok": False, "error": "tope"})
+    assert esperar(lambda: radio.rechazadas)
+    assert radio.rechazadas == [(op, "tope")]
+
+
+def test_operacion_hecha_que_salio_bien_o_que_no_es_nuestra_no_avisa_nada(relay, armar):
+    radio = RadioCompartida()
+    p = armar(radio)
+    c = relay.control()
+    relay.recibir_tipo(c, "estado")
+    p.operar(_operacion())
+    enviada = relay.recibir_tipo(c, "operacion")
+    relay.mandar(c, {"tipo": "operacion_hecha", "id": "de-otra", "ok": False, "error": "tope"})
+    relay.mandar(c, {"tipo": "operacion_hecha", "id": enviada["id"], "ok": True, "pedido": {"id": "p1"}})
+    relay.mandar(c, {"tipo": "operacion_hecha", "id": enviada["id"], "ok": False, "error": "tope"})      # ya contestada
+    relay.mandar(c, {"tipo": "operacion_hecha", "ok": False})                                            # sin id
+    time.sleep(0.3)
+    assert radio.rechazadas == []
+
+
+def test_operacion_hecha_sin_texto_de_error_llega_como_invalida(relay, armar):
+    radio = RadioCompartida()
+    p = armar(radio)
+    c = relay.control()
+    relay.recibir_tipo(c, "estado")
+    p.operar(_operacion())
+    relay.mandar(c, {"tipo": "operacion_hecha", "id": relay.recibir_tipo(c, "operacion")["id"], "ok": False})
+    assert esperar(lambda: radio.rechazadas) and radio.rechazadas[0][1] == "invalida"
+
+
+def test_agenda_propia_llega_al_mensaje_del_servicio(relay, armar):
+    recibidos = queue.Queue()
+    p = armar(RadioCompartida())
+    p.al_mensaje = recibidos.put
+    c = relay.control()
+    relay.recibir_tipo(c, "estado")
+    propia = {"tipo": "agenda_propia", "emisora": "Rock", "agenda": {"version": "v1", "corrimiento": 0.0, "pedidos": []}}
+    relay.mandar(c, propia)
+    assert recibidos.get(timeout=3) == propia
+
+
+def test_el_usuario_es_el_de_la_bienvenida(relay, armar):
+    p = armar(usuario="local")
+    assert p.usuario() == "local"
+    relay.recibir_tipo(relay.control(), "estado")
+    assert esperar(lambda: p.usuario() == "ana")
+
+
+def test_manda_la_agenda_entera_de_la_emisora_que_el_sitio_no_tiene(relay, armar):
+    relay.bienvenida.update(publica=True, agendas={})
+    armar(RadioCompartida(), publica=True)
+    agenda = relay.recibir_tipo(relay.control(), "agenda")
+    assert agenda["emisora"] == "Rock" and agenda["pedidos"] == []
+
+
+def test_no_manda_agenda_entera_si_el_sitio_la_tiene(relay, armar):
+    """La agenda de una emisora publicada es del sitio: si ya tiene una, ni un pedido local nuevo la reemplaza."""
+    relay.bienvenida.update(publica=True, agendas={"Rock": "la-del-sitio"})
+    radio = RadioCompartida()
+    armar(radio, publica=True, intervalo_publicacion=0.05)
+    c = relay.control()
+    assert relay.recibir_tipo(c, "cadena")["emisoras"][0]["nombre"] == "Rock"
+    time.sleep(0.4)
+    assert "agenda" not in _tipos_pendientes(c)
+
+
+def test_una_emisora_mp3_sin_agenda_en_el_sitio_manda_la_suya_vacia(relay, armar):
+    relay.bienvenida.update(publica=True, piezas=True, agendas={})
+    radio = RadioFalsa()
+    radio.estaciones = lambda: [_rock_mp3("a", "b")]
+    armar(radio, publica=True, secreto=b"s" * 32)
+    agenda = relay.recibir_tipo(relay.control(), "agenda")
+    assert (agenda["emisora"], agenda["pedidos"]) == ("Rock", [])
+
+
+def test_la_agenda_de_una_emisora_nueva_sale_una_sola_vez(relay, armar):
+    relay.bienvenida.update(publica=True, agendas={"Rock": "v"})
+    estaciones = [_rock_spotify()]
+    radio = RadioCompartida(estaciones)
+    armar(radio, publica=True, intervalo_publicacion=0.05, entre_cadenas=0.1)
+    c = relay.control()
+    relay.recibir_tipo(c, "cadena")
+    jazz = Estacion("Jazz", estaciones[0].pistas, fuente="spotify")
+    estaciones.append(jazz)
+    assert relay.recibir_tipo(c, "agenda", timeout=5)["emisora"] == "Jazz"
+    jazz2 = Estacion("Jazz", estaciones[0].pistas, fuente="spotify", corrimiento=40.0)
+    estaciones[1] = jazz2                                    # cambia lo local: el sitio ya la tiene
+    time.sleep(0.4)
+    assert "agenda" not in _tipos_pendientes(c)
+
+
+def test_al_conectar_la_pc_que_publica_toma_la_agenda_que_el_sitio_tiene(relay, armar):
+    relay.bienvenida.update(publica=True, agendas={"Rock": "v7"})
+    radio = RadioCompartida()
+    armar(radio, publica=True)
+    c = relay.control()
+    pedido = relay.recibir_tipo(c, "pedir_emisora")
+    assert (pedido["usuario"], pedido["emisora"]) == ("ana", "Rock")
+    agenda = {"version": "v7", "corrimiento": 3.0, "pedidos": [{"id": "p1", "inicio": 50.0, "de": "juan",
+                                                                 "tema": {"uri": "spotify:track:" + "b" * 22}}]}
+    relay.mandar(c, {"tipo": "emisora", "id": pedido["id"], "ok": True, "usuario": "ana", "emisora": "Rock",
+                     "catalogo": {"dj": {}, "temas": []}, "agenda": agenda, "desfase_dueno": None})
+    assert esperar(lambda: radio.tomadas) and radio.tomadas == [("Rock", agenda)]
+
+
+def test_una_pc_que_no_publica_no_toma_la_agenda_del_sitio(relay, armar):
+    relay.bienvenida.update(publica=False, agendas={"Rock": "v7"})
+    armar(RadioCompartida(), publica=False)
+    c = relay.control()
+    relay.recibir_tipo(c, "estado")
+    with pytest.raises(AssertionError):
+        relay.recibir_tipo(c, "pedir_emisora", timeout=0.4)
+
+
+def test_las_emisoras_mp3_no_toman_agenda(relay, armar):
+    relay.bienvenida.update(publica=True, piezas=True, agendas={"Rock": "v7"})
+    radio = RadioFalsa()
+    radio.estaciones = lambda: [_rock_mp3("a")]
+    armar(radio, publica=True, secreto=b"s" * 32)
+    c = relay.control()
+    relay.recibir_tipo(c, "estado")
+    with pytest.raises(AssertionError):
+        relay.recibir_tipo(c, "pedir_emisora", timeout=0.4)
+
+
+def test_no_vuelve_a_tomar_la_version_que_ya_llego_por_agenda_propia(relay, armar):
+    relay.bienvenida.update(publica=True, agendas={"Rock": "v7"})
+    radio = RadioCompartida()
+    p = armar(radio, publica=True)
+    c = relay.control()
+    pedido = relay.recibir_tipo(c, "pedir_emisora")
+    relay.mandar(c, {"tipo": "emisora", "id": pedido["id"], "ok": True, "usuario": "ana", "emisora": "Rock",
+                     "catalogo": {}, "agenda": {"version": "v7", "corrimiento": 0.0, "pedidos": []},
+                     "desfase_dueno": None})
+    assert esperar(lambda: radio.tomadas)
+    c.ws.close()                                              # reconecta y el sitio sigue en v7
+    assert esperar(lambda: len([x for x in relay.conexiones if x.ruta == "/casa/control"]) >= 2)
+    c2 = relay.control()
+    relay.recibir_tipo(c2, "estado")
+    with pytest.raises(AssertionError):
+        relay.recibir_tipo(c2, "pedir_emisora", timeout=0.4)
+
+
+def test_la_cadena_del_puente_se_rearma_si_cambia_aceptar_peticiones():
+    p = PuenteSitio(RadioFalsa(), None, "https://x.test", lambda: CLAVE, True, lambda n: ConfigDJ())
+    abierta = _rock_spotify()
+    cerrada = Estacion("Rock", abierta.pistas, fuente="spotify", peticiones=False)
+    assert p._cadena([abierta])["emisoras"][0]["peticiones"] is True
+    assert p._cadena([cerrada])["emisoras"][0]["peticiones"] is False

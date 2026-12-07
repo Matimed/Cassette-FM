@@ -79,7 +79,7 @@ def armar(control=None, soloist=None, reloj=None, uris=100):
     r = ReproductorSpotify(control, soloist, reloj=reloj, uris_por_pedido=uris, espera_sonido_segundos=10.0,
                            temporizador=tempo, en_segundo_plano=lambda f: f())
     r.eventos = {"sonar": 0, "fallas": [], "cambios": [], "linea": [], "agendas": [], "encolados": [],
-                 "desencolados": []}
+                 "desencolados": [], "saltos": []}
     r.al_sonar = lambda: r.eventos.__setitem__("sonar", r.eventos["sonar"] + 1)
     r.al_fallar = lambda e, motivo=None: r.eventos["fallas"].append((e.nombre, motivo))
 
@@ -94,6 +94,7 @@ def armar(control=None, soloist=None, reloj=None, uris=100):
     r.al_cambiar_agenda = cambio_de_agenda
     r.al_encolado = lambda p, e, fin: r.eventos["encolados"].append((p, e.nombre, fin))
     r.al_desencolado = lambda clave: r.eventos["desencolados"].append(clave)
+    r.al_salto = lambda e, en: r.eventos["saltos"].append((e.nombre, en))
     return r, control, soloist, reloj, tempo
 
 
@@ -1176,6 +1177,56 @@ def test_reenganche_de_otra_sintonia_no_hace_nada():
     llamadas = len(control.llamadas)
     reenganche.funcion()
     assert len(control.llamadas) == llamadas
+
+
+def test_saltear_por_falla_de_soloist_manda_saltar():
+    """Foco 1: en una emisora compartida el salteo tiene que llegar al sitio, o su próxima agenda le devolvería el tema que
+    Soloist no pudo cargar y la radio entraría en un bucle."""
+    r, control, reloj, e, tempo = en_marcha_compartida()
+    _, _, y = _saltear_x(r, reloj, e)
+    assert r.eventos["saltos"] == [("Sing", reloj())]
+    assert r.pista_actual == y and len(control.llamadas) == 1
+
+
+def test_el_salteo_de_una_emisora_no_compartida_no_se_avisa_como_salto():
+    r, control, reloj, e = en_marcha()
+    _saltear_x(r, reloj, e)
+    assert r.eventos["saltos"] == []
+
+
+def test_un_cambio_lento_o_normal_no_es_un_salto():
+    r, control, reloj, e, tempo = en_marcha_compartida()
+    borde, x, y, _ = _x_y_z(e, reloj)
+    reloj.t = borde
+    r.manejar_evento(cambio(x.uri))
+    reloj.t = borde + x.duracion                           # el tema terminó de verdad
+    r.manejar_evento(cambio(y.uri))
+    assert r.eventos["saltos"] == []
+
+
+def test_pedido_agendado_por_el_sitio_que_empieza_conserva_su_id_y_no_se_duplica():
+    r, control, reloj, e, tempo = en_marcha_compartida()
+    _, fin = proximo(e, reloj())
+    agendado = Pedido(pista(99, 150.0), fin + 2.0, "abc", "ana")        # el inicio estimado por el sitio
+    r.reacomodar(replace(e, pedidos=(agendado,)))
+    antes = len(control.llamadas)
+    r.manejar_evento(cola(item(agendado.pista.uri, "Pedido", 150000)))
+    reloj.t = fin
+    r.manejar_evento(cambio(agendado.pista.uri, "Pedido", 150000))
+    nueva, nuevo = r.eventos["agendas"][-1]
+    assert nuevo.id == "abc" and nuevo.de == "ana" and nuevo.inicio == fin
+    assert [(p.id, p.inicio) for p in nueva.pedidos] == [("abc", fin)]
+    assert len(control.llamadas) == antes and r.pista_actual.uri == agendado.pista.uri
+
+
+def test_encolado_que_el_sitio_no_agendo_es_un_pedido_sin_id_como_siempre():
+    r, control, reloj, e, tempo = en_marcha_compartida()
+    _, fin = proximo(e, reloj())
+    r.manejar_evento(cola(item(AJENO)))
+    reloj.t = fin
+    r.manejar_evento(cambio(AJENO, "Encolado", 150000))
+    _, nuevo = r.eventos["agendas"][-1]
+    assert nuevo.id is None and nuevo.de is None and nuevo.inicio == fin
 
 
 def test_salteo_no_compartido_igual_que_hoy():

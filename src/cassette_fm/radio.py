@@ -12,7 +12,8 @@ from pathlib import Path
 import mutagen
 
 from cassette_fm.audio_router import AudioRouterError
-from cassette_fm.agenda import desfase, plegar_vencidos, saltar as saltar_agenda, transiciones
+from cassette_fm.agenda import conservar_inicios, desfase, plegar_vencidos, saltar as saltar_agenda, transiciones
+from cassette_fm.ajenas import agenda_del_sitio
 from cassette_fm.biblioteca import Estacion, Pedido, Pista
 from cassette_fm.clips import generar_clip_de_prueba
 from cassette_fm.piezas import titulo_publico
@@ -29,18 +30,41 @@ VOLUMEN_MINIMO = 50   # con el volumen en 0 la radio está apagada; al encender 
 
 
 def agenda_de(estacion: Estacion) -> dict:
-    """Lo que se guarda en `Estado.agendas` de una emisora."""
+    """Lo que se guarda en `Estado.agendas` de una emisora (el `id` y el `de` de un pedido solo si los tiene: los pone el
+    sitio en las emisoras compartidas)."""
     return {"corrimiento": estacion.corrimiento, "pedidos": [
         {"inicio": p.inicio, "uri": p.pista.uri, "ruta": str(p.pista.ruta) if p.pista.ruta else None,
          "duracion": p.pista.duracion, "titulo": p.pista.titulo, "artista": p.pista.artista,
-         "cancion": p.pista.cancion, "album": p.pista.album, "isrc": p.pista.isrc} for p in estacion.pedidos]}
+         "cancion": p.pista.cancion, "album": p.pista.album, "isrc": p.pista.isrc,
+         **({"id": p.id} if p.id else {}), **({"de": p.de} if p.de else {})} for p in estacion.pedidos]}
 
 
 def _pedido(d: dict, fuente: str) -> Pedido:
     pista = Pista(ruta=Path(d["ruta"]) if d.get("ruta") else None, duracion=float(d["duracion"]),
                   titulo=d["titulo"], fuente="spotify" if d.get("uri") else fuente, artista=d.get("artista"),
                   cancion=d.get("cancion"), album=d.get("album"), isrc=d.get("isrc"), uri=d.get("uri"))
-    return Pedido(pista, float(d["inicio"]))
+    texto = lambda campo: d[campo] if isinstance(d.get(campo), str) and d[campo] else None
+    return Pedido(pista, float(d["inicio"]), texto("id"), texto("de"))
+
+
+def _tema_de(pista: Pista) -> dict:
+    """El tema de un pedido como se lo cuenta al sitio (`publicacion` lo recorta y lo valida)."""
+    return {"uri": pista.uri, "duracion": pista.duracion, "titulo": pista.titulo, "artista": pista.artista,
+            "cancion": pista.cancion, "album": pista.album, "isrc": pista.isrc}
+
+
+def _firma(estacion: Estacion) -> tuple:
+    """Lo que hace distinta a una agenda de otra (para no tocar nada si el sitio repite lo que ya se tiene)."""
+    return (round(estacion.corrimiento, 3),
+            tuple((p.id, p.pista.clave, round(p.inicio, 3)) for p in estacion.pedidos))
+
+
+# por qué un pedido se queda solo en la copia local (lo explica el aviso); los demás rechazos son un error genérico
+_MOTIVOS_DE_RECHAZO = {
+    "tope": "ya tenés un pedido esperando en esta emisora",
+    "largo": "los pedidos del público duran hasta 10 minutos",
+    "cerrada": "la emisora no acepta peticiones del público"}
+_MAX_RECHAZADOS = 50
 
 
 def aplicar_agendas(estaciones: list[Estacion], agendas: dict, ahora: float) -> list[Estacion]:
@@ -123,6 +147,13 @@ class Radio:
         self._fuera_del_aire = False
         # si una emisora propia (de Spotify) está publicada: suena como compartida (los salteos son locales)
         self.publicada: Callable[[str], bool] = lambda nombre: False
+        # las operaciones sobre la agenda de una emisora compartida (el sitio es el árbitro: ver puente_sitio.py): lo conecta
+        # el servicio; sin sitio (None) los pedidos y los saltos quedan en la agenda local
+        self.operar_agenda: Callable[[dict], None] | None = None
+        # el usuario de la cuenta de esta PC (lo conecta el servicio): quién figura como `de` en los pedidos que pidió
+        self.usuario: Callable[[], str | None] = lambda: None
+        # pedidos que el sitio no aceptó de esta PC en emisoras ajenas: (dueño, emisora, tema) siguen sonando solo acá
+        self._rechazados: set[tuple[str, str, str]] = set()
         # lo conecta el servicio: (+1/-1, oir_aca) rota por las emisoras de las cadenas; sin él, siguiente/anterior
         # con una ajena sintonizada rotan las propias
         self.rotar_ajena: Callable[[int, bool], None] | None = None
@@ -141,6 +172,7 @@ class Radio:
         reproductor.al_cambiar_agenda = self._al_cambiar_agenda
         reproductor.al_encolado = self._al_encolado
         reproductor.al_desencolado = self._al_desencolado
+        reproductor.al_salto = self._al_salto
         self._poner_volumen(estado.volumen)
         if router is not None:
             try:
@@ -173,13 +205,53 @@ class Radio:
             if not self._es_la_ajena(usuario, estacion.nombre):
                 return
             ajuste = self._ajena[2] if ajuste_reloj is None else ajuste_reloj
-            plegada = plegar_vencidos(estacion, self._reloj() + ajuste)
+            ahora = self._reloj() + ajuste
+            plegada = plegar_vencidos(self._con_locales(usuario, estacion, self._ajena[1], ahora), ahora)
             self._ajena = (usuario, plegada, ajuste)
             if self.encendida:
                 if ajuste_reloj is None:
                     self._reproductor.reacomodar(plegada)
                 else:
                     self._reproductor.reacomodar(plegada, ajuste_reloj=ajuste)
+
+    def _con_locales(self, usuario: str, nueva: Estacion, local: Estacion, ahora: float) -> Estacion:
+        """Con el lock tomado: la agenda que mandó el sitio para la ajena sonando, sin perder lo que ya pasó acá. El inicio
+        real de un pedido que esta PC vio empezar vale más que el estimado del sitio, y un pedido que quedó solo local (el
+        sitio lo rechazó, o la emisora no acepta peticiones) sigue en la agenda mientras no termina."""
+        nueva = conservar_inicios(nueva, local, ahora)
+        suyos = [p for p in local.pedidos
+                 if p.id is None and p.inicio + p.pista.duracion > ahora
+                 and (not nueva.peticiones or (usuario, nueva.nombre, p.pista.clave) in self._rechazados)
+                 and not any(q.pista.clave == p.pista.clave and abs(q.inicio - p.inicio) <= 120 for q in nueva.pedidos)]
+        if not suyos:
+            return nueva
+        return replace(nueva, pedidos=tuple(sorted(nueva.pedidos + tuple(suyos), key=lambda p: p.inicio)))
+
+    def actualizar_propia(self, nombre: str, agenda: dict) -> None:
+        """El sitio (que es el árbitro de la agenda de una emisora publicada) mandó la de una emisora de esta cuenta: toma el
+        corrimiento y los pedidos, los guarda y, si es la que suena, la reacomoda sin re-sintonizar lo que sigue valiendo.
+        Lo que ya se tiene (el eco de una operación propia) no cambia nada."""
+        try:
+            corrimiento, pedidos = agenda_del_sitio(agenda)
+        except (ValueError, KeyError, TypeError) as e:
+            _log.warning("el sitio mandó la agenda de %r y no se entiende (%s); se ignora", nombre[:40], e)
+            return
+        with self._lock:
+            suya = next((e for e in self._estaciones if e.nombre == nombre), None)
+            if suya is None or suya.fuente != "spotify":
+                return
+            ahora = self._reloj()
+            nueva = plegar_vencidos(conservar_inicios(replace(suya, corrimiento=corrimiento, pedidos=pedidos), suya, ahora),
+                                    ahora)
+            if _firma(nueva) == _firma(suya):
+                return
+            self._reemplazar(nueva)
+            suena = self.encendida and self._ajena is None and self._estado.estacion == nombre
+            if suena:
+                self._reproductor.reacomodar(nueva)
+        if suena and self._planificador is not None:      # fuera del lock, como `_al_cambiar_agenda`
+            self._planificador.al_cambiar_agenda(nueva, None)
+        self._avisar_cambio()
 
     def republicada(self) -> None:
         """Lo que se publica de esta PC cambió (arranque, emisora agregada o sacada de la cadena): la emisora propia que
@@ -270,6 +342,7 @@ class Radio:
         sintonizar con la agenda nueva (en Spotify suena un segundo de estática), sin tocar el monitor ni el volumen:
         `oir_aca` está por simetría con `siguiente`."""
         cortar_voz = None
+        operacion = None
         with self._lock:
             if not self.encendida or (self._ajena is None and self._estado.estacion is None):
                 raise RadioApagada("no hay una estación sintonizada")
@@ -282,7 +355,8 @@ class Radio:
                 if vieja is None:
                     raise RadioApagada("no hay una estación sintonizada")
                 ajuste = 0.0
-                nueva = saltar_agenda(vieja, self._reloj())
+                en = self._reloj()
+                nueva = saltar_agenda(vieja, en)
                 self._reemplazar(nueva)
             self._primera_pista = True        # el tema que empieza sale alineado con el reloj: sin desfase que medir
             try:
@@ -298,10 +372,14 @@ class Radio:
             propia = self._ajena is None
             if propia and self._dj is not None and self._dj.hablando:
                 cortar_voz = nueva.nombre
+            if propia and (destino := self._compartida_para_operar()) is not None:
+                operacion = ({"op": "saltar", "en": en}, destino)
         if propia and self._planificador is not None:     # fuera del lock, como `_al_cambiar_agenda`
             self._planificador.al_cambiar_agenda(nueva, None)
         if cortar_voz is not None:
             self._dj.descartar_estacion(cortar_voz)
+        if operacion is not None:
+            self._operar(*operacion)
         self._avisar_cambio()
 
     def encender(self) -> None:
@@ -713,6 +791,7 @@ class Radio:
     def _al_cambiar_agenda(self, estacion: Estacion, nuevo: Pedido | None) -> None:
         """El reproductor vio empezar un pedido (`nuevo`) o terminar los que había. Las pistas son de la radio (un
         rescan pudo cambiarlas mientras tanto); del reproductor se toman el corrimiento y los pedidos."""
+        operacion = None
         with self._lock:
             if self._ajena is not None:        # un pedido en una ajena corre solo su copia en memoria
                 usuario, suya, ajuste = self._ajena
@@ -721,23 +800,96 @@ class Radio:
                 if estacion.nombre == suya.nombre and estacion.pistas is suya.pistas:
                     self._ajena = (usuario, replace(suya, corrimiento=estacion.corrimiento,
                                                     pedidos=estacion.pedidos), ajuste)
-                return
-            suya = next((e for e in self._estaciones if e.nombre == estacion.nombre), None)
-            if suya is not None:
-                estacion = replace(suya, corrimiento=estacion.corrimiento, pedidos=estacion.pedidos)
-            self._reemplazar(estacion)
-        if self._planificador is not None:      # fuera del lock, como al_rescan
+                    if nuevo is not None and nuevo.id is not None and (destino := self._compartida_para_operar()):
+                        operacion = ({"op": "pedido_empezo", "id": nuevo.id, "inicio": nuevo.inicio}, destino)
+            else:
+                suya = next((e for e in self._estaciones if e.nombre == estacion.nombre), None)
+                if suya is not None:
+                    estacion = replace(suya, corrimiento=estacion.corrimiento, pedidos=estacion.pedidos)
+                self._reemplazar(estacion)
+                if (nuevo is not None and nuevo.id is not None and (destino := self._compartida_para_operar())
+                        and destino[1].nombre == estacion.nombre):
+                    operacion = ({"op": "pedido_empezo", "id": nuevo.id, "inicio": nuevo.inicio}, destino)
+        if operacion is not None:
+            self._operar(*operacion)
+        if self._ajena is None and self._planificador is not None:      # fuera del lock, como al_rescan
             self._planificador.al_cambiar_agenda(estacion, nuevo)
+
+    # --- agenda compartida: lo que sale hacia el sitio ---
+
+    def _compartida_para_operar(self) -> tuple[str | None, Estacion] | None:
+        """Con el lock tomado: `(dueño o None si es de esta cuenta, la emisora con su agenda)` si lo que suena comparte su
+        agenda con el sitio y hay por dónde mandarle operaciones: una propia de Spotify publicada, o una ajena de Spotify que
+        acepta peticiones. Si no, None: los pedidos y los saltos se quedan en la agenda de esta PC."""
+        if self.operar_agenda is None or not self.encendida:
+            return None
+        if self._ajena is not None:
+            usuario, estacion, _ = self._ajena
+            return (usuario, estacion) if estacion.fuente == "spotify" and estacion.peticiones else None
+        estacion = next((e for e in self._estaciones if e.nombre == self._estado.estacion), None)
+        if estacion is None or estacion.fuente != "spotify" or not self.publicada(estacion.nombre):
+            return None
+        return None, estacion
+
+    def _operar(self, op: dict, destino: tuple[str | None, Estacion]) -> None:
+        """Le pasa la operación al sitio (por el puente, que la encola y no espera): `usuario` es el dueño de la emisora (None:
+        el de esta cuenta, lo completa el puente). Fuera del lock de la radio."""
+        usuario, estacion = destino
+        try:
+            self.operar_agenda({**op, "usuario": usuario, "emisora": estacion.nombre})
+        except Exception:
+            _log.exception("no se pudo mandar al sitio la operación %r de %r", op.get("op"), estacion.nombre)
+
+    def operacion_rechazada(self, op: dict, error: str) -> None:
+        """El sitio no hizo una operación nuestra. Un pedido encolado en una emisora ajena sigue sonando solo para esta PC (la
+        agenda del sitio no lo borra) y, si el motivo es de los que se le explican a la persona (`tope`, `largo`,
+        `cerrada`), se le deja un aviso; el resto es un error genérico que solo queda en el log."""
+        _log.info("el sitio rechazó %r de %r: %s", op.get("op"), str(op.get("emisora"))[:40], error)
+        usuario, emisora, tema = op.get("usuario"), op.get("emisora"), op.get("tema")
+        if op.get("op") != "pedido_encolado" or not isinstance(emisora, str) or not isinstance(tema, dict):
+            return
+        with self._lock:
+            if usuario is not None and isinstance(tema.get("uri"), str):
+                if len(self._rechazados) >= _MAX_RECHAZADOS:
+                    self._rechazados.clear()
+                self._rechazados.add((usuario, emisora, tema["uri"]))
+            motivo = _MOTIVOS_DE_RECHAZO.get(error)
+            if motivo is not None:
+                self._dejar_aviso(emisora, f'Tu pedido en "{emisora}" suena solo para vos: {motivo}')
 
     def _al_encolado(self, pista: Pista, estacion: Estacion, fin_actual: float) -> None:
         """Encolaron un tema que va a sonar cuando termine el actual (`fin_actual`, epoch)."""
         if self._planificador is not None and self._ajena is None:
             self._planificador.al_encolado(pista, estacion, fin_actual)
+        with self._lock:
+            destino = self._compartida_para_operar()
+        if destino is not None:
+            self._operar({"op": "pedido_encolado", "tema": _tema_de(pista), "inicio": fin_actual}, destino)
 
     def _al_desencolado(self, clave: str) -> None:
         """Sacaron de la cola de la app el tema encolado que iba a sonar."""
         if self._planificador is not None and self._ajena is None:
             self._planificador.al_desencolado(clave)
+        with self._lock:
+            destino = self._compartida_para_operar()
+            if destino is None:
+                return
+            ahora = self._reloj() + (self._ajena[2] if self._ajena is not None else 0.0)
+            mio = self.usuario()
+            pedido = next((p for p in destino[1].pedidos if p.id and p.pista.clave == clave and p.inicio > ahora
+                           and (mio is None or p.de == mio)), None)
+        if pedido is not None:           # el que el sitio ya agendó (con su id); si todavía no, no hay nada que sacar
+            self._operar({"op": "pedido_sacado", "id": pedido.id}, destino)
+
+    def _al_salto(self, estacion: Estacion, en: float) -> None:
+        """Soloist no pudo cargar un tema y pasó al siguiente (la agenda local se corrió para que lo que suena empiece ya). En
+        una propia compartida eso lo tiene que saber el sitio: si no, la próxima agenda que reparta le devolvería el tema que
+        no carga y la radio entraría en un bucle. En una ajena es solo de esta PC."""
+        with self._lock:
+            destino = self._compartida_para_operar()
+            if destino is None or self._ajena is not None or destino[1].nombre != estacion.nombre:
+                return
+        self._operar({"op": "saltar", "en": en}, destino)
 
     def _medir_desfase(self, pista, estacion) -> float:
         """Mide cuánto va la música real respecto del reloj al empezar `pista` y se lo devuelve al locutor (0 si no se

@@ -42,6 +42,8 @@ class Pedido:
     """Un tema pedido (una petición) que empezó a sonar en `inicio` (epoch) y todavía no se plegó a la agenda."""
     pista: Pista
     inicio: float
+    id: str | None = None      # el que le dio el sitio (emisoras compartidas); sin él, el pedido es solo de esta PC
+    de: str | None = None      # quién lo pidió (el usuario de su cuenta, lo pone el sitio)
 
 
 @dataclass(frozen=True)

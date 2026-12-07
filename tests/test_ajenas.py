@@ -53,6 +53,9 @@ class RadioFalsa:
     def quitar_ajena(self, usuario, nombre):
         self.llamadas.append(("quitar_ajena", usuario, nombre))
 
+    def actualizar_propia(self, nombre, agenda):
+        self.llamadas.append(("actualizar_propia", nombre, agenda))
+
 
 class Sitio:
     """El `pedir` de Ajenas: contesta lo que se le diga y anota lo pedido."""
@@ -89,6 +92,18 @@ def test_estacion_de_arma_las_pistas():
     assert e.corrimiento == 12.5
     assert e.pedidos == (Pedido(Pista(ruta=None, duracion=50.0, titulo="C - Tres", fuente="spotify", artista="Ana",
                                       cancion="Uno", album="Disco", isrc="ISRC1", uri=URI_3), 1000.0),)
+
+
+def test_estacion_de_lleva_id_y_de_de_los_pedidos_y_si_acepta_peticiones():
+    agenda = {"version": "v1", "corrimiento": 0.0, "pedidos": [
+        {"id": "abc", "inicio": 1000.0, "tema": tema(URI_3, 50.0), "de": "ana"},
+        {"inicio": 2000.0, "tema": tema(URI_1)}]}
+    e = estacion_de("Rock", CATALOGO, agenda)
+    assert [(p.id, p.de) for p in e.pedidos] == [("abc", "ana"), (None, None)] and e.peticiones is True
+    assert estacion_de("Rock", {**CATALOGO, "peticiones": False}, None).peticiones is False
+    assert estacion_de("Rock", {**CATALOGO, "peticiones": True}, None).peticiones is True
+    agenda["pedidos"][0]["id"] = 7                                  # un id que no es un texto no vale
+    assert estacion_de("Rock", CATALOGO, agenda).pedidos[0].id is None
 
 
 def test_estacion_de_sin_agenda():
@@ -192,6 +207,21 @@ def test_emisora_sin_id_actualiza_catalogo_y_agenda():
     # lo siguiente de la agenda usa el catálogo nuevo
     ajenas.al_mensaje({"tipo": "agenda_ajena", "usuario": "juan", "emisora": "Rock", "agenda": AGENDA})
     assert [p.uri for p in radio.llamadas[-1][2].pistas] == [URI_3]
+
+
+def test_agenda_propia_va_a_la_radio_sin_mirar_que_suene():
+    ajenas, radio, _ = armar(radio=RadioFalsa(sintonia=(None, "Mi Rock")))
+    agenda = {"version": "v2", "corrimiento": 3.0, "pedidos": []}
+    ajenas.al_mensaje({"tipo": "agenda_propia", "emisora": "Mi Rock", "agenda": agenda})
+    assert radio.llamadas == [("actualizar_propia", "Mi Rock", agenda)]
+
+
+def test_agenda_propia_rota_no_rompe_ni_llega_a_la_radio():
+    ajenas, radio, _ = armar()
+    for mensaje in ({"tipo": "agenda_propia", "emisora": 3, "agenda": {}}, {"tipo": "agenda_propia", "emisora": "X"},
+                    {"tipo": "agenda_propia", "emisora": "X", "agenda": "roto"}):
+        ajenas.al_mensaje(mensaje)
+    assert radio.llamadas == []
 
 
 def test_agenda_de_otra_se_ignora():

@@ -331,7 +331,7 @@ def test_orden_fijo_no_cambia_la_emisora_local():
 
 # --- saltar el tema que suena (etcf) ---
 
-from cassette_fm.agenda import saltar  # noqa: E402
+from cassette_fm.agenda import conservar_inicios, empezar_pedido, saltar  # noqa: E402
 
 
 def _temas(e, instante, n=3):
@@ -400,3 +400,46 @@ def test_saltar_pliega_antes_los_pedidos_vencidos():
     esperado = _temas(plegar_vencidos(e, ahora), ahora, 2)[1]
     nueva = saltar(e, ahora)
     assert nueva.pedidos == () and next(secuencia(nueva, ahora))[0] == esperado
+
+
+# --- pedidos con id y de (los de las emisoras compartidas: los pone el sitio) ---
+
+def test_el_pedido_nace_sin_id_ni_de():
+    p = Pedido(PEDIDO, T0)
+    assert p.id is None and p.de is None and Pedido(PEDIDO, T0, "abc", "juan").de == "juan"
+
+
+def test_empezar_pedido_agendado_conserva_id_y_de_y_no_lo_duplica():
+    b = _borde(E, T0)
+    previo = Pedido(PEDIDO, b + 3.0, "abc", "juan")
+    e = _replace(E, pedidos=(previo,))
+    nueva = empezar_pedido(e, PEDIDO, b + 5.0, previo)
+    assert nueva.pedidos == (Pedido(PEDIDO, b + 5.0, "abc", "juan"),) and nueva.corrimiento == 0.0
+
+
+def test_empezar_pedido_agendado_pliega_los_anteriores_sin_plegarse_a_si_mismo():
+    b = _borde(E, T0)
+    viejo = Pedido(PEDIDO, b - 400.0, "uno", "ana")
+    previo = Pedido(PEDIDO, b - 1.0, "dos", "juan")          # el sitio lo tenía un segundo antes de lo real
+    e = _replace(E, pedidos=(viejo, previo))
+    nueva = empezar_pedido(e, PEDIDO, b, previo)
+    assert [p.id for p in nueva.pedidos] == ["dos"] and nueva.pedidos[0].inicio == b
+    assert nueva.corrimiento > 0                              # el viejo se plegó
+
+
+def test_conservar_inicios_deja_el_inicio_real_de_lo_que_ya_empezo_aca():
+    local = _replace(E, pedidos=(Pedido(PEDIDO, T0 - 5.0, "abc", "juan"),))
+    del_sitio = _replace(E, pedidos=(Pedido(PEDIDO, T0 - 9.0, "abc", "juan"),))     # la estimación del sitio
+    assert conservar_inicios(del_sitio, local, T0).pedidos == local.pedidos
+
+
+def test_conservar_inicios_reconoce_el_pedido_local_sin_id_por_su_tema_y_toma_el_id_del_sitio():
+    local = _replace(E, pedidos=(Pedido(PEDIDO, T0 - 5.0),))
+    del_sitio = _replace(E, pedidos=(Pedido(PEDIDO, T0 - 9.0, "abc", "juan"),))
+    assert conservar_inicios(del_sitio, local, T0).pedidos == (Pedido(PEDIDO, T0 - 5.0, "abc", "juan"),)
+
+
+def test_conservar_inicios_no_toca_lo_que_todavia_no_empezo_ni_lo_lejano():
+    local = _replace(E, pedidos=(Pedido(PEDIDO, T0 + 20.0, "abc", "juan"), Pedido(PEDIDO, T0 - 1000.0, "xyz", "ana")))
+    del_sitio = _replace(E, pedidos=(Pedido(PEDIDO, T0 + 30.0, "abc", "juan"), Pedido(PEDIDO, T0 - 500.0, "xyz", "ana")))
+    assert conservar_inicios(del_sitio, local, T0).pedidos == del_sitio.pedidos
