@@ -856,7 +856,7 @@ addEventListener("keydown", (e) => {
   if (e.key === "ArrowLeft" && !rango) mover(-1);
   else if (e.key === "ArrowRight" && !rango) mover(1);
   else if ((e.key === "ArrowUp" || e.key === "ArrowDown") && !rango) ponerVolumen(volumen + (e.key === "ArrowUp" ? 5 : -5));
-  else if (e.key === "s" && $("nueva").hidden && !e.target.closest("input, textarea")) saltarTema();
+  else if ((e.key === "s" || e.key === "S") && $("nueva").hidden && !e.target.closest("input, textarea")) saltarTema();
   else if ((e.key === " " || e.key === "k") && !e.target.closest("button")) alternar();
   else if (e.key === "Escape") { $("menu").hidden = true; $("menu-btn").setAttribute("aria-expanded", "false"); return; }
   else return;
