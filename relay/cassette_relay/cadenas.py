@@ -24,6 +24,7 @@ _MAX_TEXTO = 300             # titulo, artista, cancion y album
 _MAX_ISRC = 20
 _MAX_DJ = 50                 # voz e idioma
 _MAX_VERSION = 200
+_MAX_ID = 40                 # el id de un pedido de la agenda
 _URI = re.compile(r"spotify:track:[A-Za-z0-9]{22}")
 _ID = re.compile(r"[0-9a-f]{32}")           # el id de un tema MP3: HMAC de la ruta, recortado
 TIPOS = ("spotify", "mp3")
@@ -94,7 +95,8 @@ def validar_cadena(mensaje: object) -> list[dict] | None:
 
 
 def validar_agenda(mensaje: object) -> dict | None:
-    """`{"emisora", "version", "corrimiento", "pedidos"}` limpio, o None."""
+    """`{"emisora", "version", "corrimiento", "pedidos"}` limpio, o None. Cada pedido puede traer su `id` y quién lo pidió
+    (`de`): los que pone el sitio al ser el árbitro de la agenda; una PC vieja los manda sin ellos."""
     if (not isinstance(mensaje, dict) or not _texto(mensaje.get("emisora"), _MAX_NOMBRE, vacio=False)
             or not _texto(mensaje.get("version"), _MAX_VERSION, vacio=False) or not _numero(mensaje.get("corrimiento"))):
         return None
@@ -106,7 +108,9 @@ def validar_agenda(mensaje: object) -> dict | None:
         tema = _tema(p.get("tema")) if isinstance(p, dict) else None
         if tema is None or not _numero(p.get("inicio")):
             return None
-        limpios.append({"inicio": p["inicio"], "tema": tema})
+        if ("id" in p and not _texto(p["id"], _MAX_ID, vacio=False)) or ("de" in p and not _texto(p["de"], _MAX_NOMBRE, nulo=True)):
+            return None
+        limpios.append({"inicio": p["inicio"], "tema": tema, **{c: p[c] for c in ("id", "de") if c in p}})
     return {"emisora": mensaje["emisora"], "version": mensaje["version"], "corrimiento": mensaje["corrimiento"],
             "pedidos": limpios}
 

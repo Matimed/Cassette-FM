@@ -151,9 +151,19 @@ def test_validar_agenda_deja_solo_lo_conocido():
     agenda(pedidos=[{"inicio": 1, "tema": tema(duracion=0)}]),
     agenda(pedidos=[{"inicio": 1, "tema": tema(uri="otra cosa")}]),
     agenda(pedidos=[{"inicio": i, "tema": tema()} for i in range(51)]),
+    agenda(pedidos=[{"inicio": 1, "tema": tema(), "id": ""}]), agenda(pedidos=[{"inicio": 1, "tema": tema(), "id": 3}]),
+    agenda(pedidos=[{"inicio": 1, "tema": tema(), "id": "i" * 41}]),
+    agenda(pedidos=[{"inicio": 1, "tema": tema(), "de": 3}]), agenda(pedidos=[{"inicio": 1, "tema": tema(), "de": "d" * 101}]),
 ])
 def test_validar_agenda_rechaza(mala):
     assert validar_agenda(mala) is None
+
+
+def test_validar_agenda_deja_pasar_id_y_de_de_los_pedidos():
+    mensaje = agenda(pedidos=[{"inicio": 30, "tema": tema(), "id": "abc", "de": "beto", "otro": 1},
+                              {"inicio": 40, "tema": tema(), "id": "def", "de": None}])
+    assert validar_agenda(mensaje)["pedidos"] == [{"inicio": 30, "tema": tema(), "id": "abc", "de": "beto"},
+                                                  {"inicio": 40, "tema": tema(), "id": "def", "de": None}]
 
 
 def test_validar_no_modifica_lo_que_recibe_mp3():
