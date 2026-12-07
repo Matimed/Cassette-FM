@@ -23,11 +23,13 @@ from fractions import Fraction
 from cassette_fm.lan_stream import FUENTE_ESTATICA, CodificadorNoDisponible, lanzar_gst
 
 _log = logging.getLogger("cassette_fm")
+# aioice anota en INFO cada par de candidatos (las IPs que trae la oferta) y el servicio loguea en INFO: solo sus warnings
+logging.getLogger("aioice").setLevel(logging.WARNING)
 
 MAX_SDP_BYTES = 16 * 1024
 MAX_CONEXIONES = 4
 MAX_ICE_SERVERS = 4
-_MAX_URLS_POR_SERVIDOR = 4
+_MAX_URLS_POR_SERVIDOR = 8          # como el sitio: Cloudflare da 6 URLs de TURN en un servidor
 _MAX_URL = 256
 _MAX_CREDENCIAL = 512
 _URL_ICE = re.compile(r"(?:stun|turn|turns):[A-Za-z0-9._~:\[\]%@/?&=+-]+")

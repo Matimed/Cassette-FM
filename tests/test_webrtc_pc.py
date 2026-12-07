@@ -72,10 +72,20 @@ def test_los_servidores_ice_validos_pasan_con_urls_como_lista():
     assert validar_ice_servers(None) == [] and validar_ice_servers([]) == []
 
 
+def test_los_servidores_de_cloudflare_pasan_con_sus_seis_urls_de_turn():
+    # lo que contesta generate-ice-servers de Cloudflare: el sitio lo pasa tal cual (hasta 8 URLs por servidor)
+    turn = ["turn:turn.cloudflare.com:3478?transport=udp", "turn:turn.cloudflare.com:3478?transport=tcp",
+            "turns:turn.cloudflare.com:5349?transport=tcp", "turn:turn.cloudflare.com:53?transport=udp",
+            "turn:turn.cloudflare.com:80?transport=tcp", "turns:turn.cloudflare.com:443?transport=tcp"]
+    entrada = [{"urls": ["stun:stun.cloudflare.com:3478", "stun:stun.cloudflare.com:53"]},
+               {"urls": turn, "username": "u", "credential": "c"}]
+    assert validar_ice_servers(entrada) == entrada
+
+
 @pytest.mark.parametrize("malos", [
     "stun:x", {"urls": "stun:x"}, [None], ["stun:x"], [{}], [{"urls": []}], [{"urls": 5}],
     [{"urls": "http://x"}], [{"urls": "file:///etc/passwd"}], [{"urls": "stun:x y"}], [{"urls": "stun:" + "a" * 300}],
-    [{"urls": ["stun:a"] * 5}], [{"urls": "stun:x"}] * 5, [{"urls": "turn:x", "username": 5}],
+    [{"urls": ["stun:a"] * 9}], [{"urls": "stun:x"}] * 5, [{"urls": "turn:x", "username": 5}],
     [{"urls": "turn:x", "credential": "c" * 600}], [{"urls": "turn:x", "username": ["u"]}],
 ])
 def test_los_servidores_ice_invalidos_se_rechazan(malos):
@@ -322,6 +332,21 @@ def test_las_credenciales_de_turn_no_se_escriben_en_el_log(banco, receptor, capl
         await web.close()
     correr(prueba())
     assert "clave-turn-secreta" not in caplog.text and "usuario-turn" not in caplog.text
+
+
+def test_ice_no_escribe_en_el_log_las_direcciones_de_la_web(banco, receptor, caplog):
+    # aioice anota en INFO cada par de candidatos (las IPs que vienen en la oferta): con el log del servicio en INFO
+    # terminarían en el journal
+    caplog.set_level(logging.INFO)
+
+    async def prueba():
+        web, pista, _ = await _web(receptor)
+        try:
+            await asyncio.wait_for(pista.recv(), 10)
+        finally:
+            await web.close()
+    correr(prueba())
+    assert not [r for r in caplog.records if r.name.startswith("aioice")]
 
 
 def test_cerrar_cierra_las_conexiones_apaga_la_fuente_y_el_hilo(banco):
