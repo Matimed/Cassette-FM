@@ -1,11 +1,11 @@
 ---
 # CASSETTE-FM-20wa
 title: Corte robusto del TURN de Cloudflare para que nunca cobre
-status: in-progress
+status: completed
 type: task
 priority: normal
 created_at: 2026-12-07T02:49:03Z
-updated_at: 2026-12-07T20:07:29Z
+updated_at: 2026-12-07T22:34:49Z
 parent: CASSETTE-FM-k960
 ---
 
@@ -27,3 +27,11 @@ Riesgo que queda: las analytics llegan con unos minutos de atraso. Respaldo si C
 Implementado en ceba71f..6f16c87: vigilante en `relay/vigilante-turn/` (Worker, corta a 300 GB y avisa por ntfy), contador del sitio (`CF_TURN_TOPE_GB`, 200 GB, con `turn_bytes` de las PCs, protocolo 5) y credenciales por cuenta (20 por hora). Revisado por grupo y al final.
 
 Falta (del usuario, en real): desplegar el vigilante con `relay/vigilante-turn/desplegar.sh`, suscribirse al tema en la app ntfy, configurar la alerta de facturación por mail, construir y desplegar `:dev` desde HEAD y hacer la prueba del corte con `TOPE_GB` bajo. Verificar en esa prueba que Cloudflare acepta `customIdentifier`, la consulta GraphQL con el token mínimo y el DELETE. Recién ahí se carga TURN en producción.
+
+
+
+## Prueba real (07/12/2026)
+
+Contra el sitio dev con `:dev` de HEAD: las credenciales por cuenta con `customIdentifier` andan; una conexión forzada por TURN mandó audio y el sitio contó 489 KB con lo que informó la PC. El vigilante desplegado (cron cada 5 min) con tope de 1 KB borró la clave a las 22:15 UTC y llegó el aviso por ntfy. Las credenciales ya dadas siguieron andando después del borrado (valen hasta vencer); al vencer la caché, el sitio dio solo STUN. Tope vuelto a 300 GB y el vigilante apunta a la clave nueva.
+
+Queda del usuario: cargar la clave nueva en Render (`CF_TURN_KEY_ID`/`CF_TURN_KEY_SECRET`) y las alertas de facturación por mail.
