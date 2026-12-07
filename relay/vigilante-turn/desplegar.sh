@@ -4,9 +4,12 @@
 #   ./desplegar.sh             despliega y pide solo los secretos que todavía no están
 #   ./desplegar.sh --secretos  despliega y vuelve a pedir todos (para cambiar uno)
 #
-# Antes: `npx wrangler login` (una sola vez). Nada de esto se guarda en el repo.
+# Antes: `npx wrangler login` (una sola vez; wrangler pide Node 22 o más nuevo). Nada de esto se guarda en el repo.
 set -euo pipefail
 cd "$(dirname "$0")"
+# wrangler toma CF_API_TOKEN (nombre viejo de CLOUDFLARE_API_TOKEN) como su propio token: si quedó exportada con el token
+# del vigilante, desplegaría con ese (que no puede publicar Workers) en vez de con el login.
+unset CF_API_TOKEN
 
 forzar=0
 [[ "${1:-}" == "--secretos" ]] && forzar=1

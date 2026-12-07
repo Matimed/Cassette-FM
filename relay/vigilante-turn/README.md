@@ -37,6 +37,7 @@ En el panel de Cloudflare: **Mi perfil > Tokens de API > Crear token > Crear tok
 Copiá el token: se muestra una sola vez. No es el mismo que usa el sitio: la clave TURN del sitio solo sirve para
 generar credenciales.
 
+
 ### 2. Anotar los ids
 
 - **CUENTA_ID**: panel de Cloudflare > cualquier dominio o la página de Workers > «Account ID» (columna derecha).
@@ -52,9 +53,12 @@ generar credenciales.
 
 ### 4. Desplegar
 
+Si la cuenta nunca usó Workers, abrí una vez *Workers & Pages* en el panel: crea el subdominio `workers.dev`, sin el
+cual Cloudflare no acepta el cron (error 10063).
+
 ```bash
 cd relay/vigilante-turn
-npx wrangler login      # una sola vez, abre el navegador
+npx wrangler login      # una sola vez, abre el navegador (wrangler pide Node 22 o más nuevo)
 ./desplegar.sh
 ```
 
