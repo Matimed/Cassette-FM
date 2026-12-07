@@ -1,10 +1,11 @@
 ---
 # CASSETTE-FM-etcf
 title: Saltar el tema actual (skip), junto con los pedidos
-status: todo
+status: in-progress
 type: feature
+priority: normal
 created_at: 2026-11-14T05:25:16Z
-updated_at: 2026-11-14T05:25:16Z
+updated_at: 2026-12-07T01:11:58Z
 parent: CASSETTE-FM-80sa
 ---
 
