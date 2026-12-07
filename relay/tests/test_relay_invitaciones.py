@@ -1,0 +1,334 @@
+"""La lógica de invitaciones del sitio: secreto, cookie, topes, vencimiento y cortes (con un reloj falso)."""
+import asyncio
+import time
+
+import pytest
+
+from cassette_relay.almacen import AlmacenMemoria
+from cassette_relay.app import CUENTAS
+from cassette_relay.config import Ajustes
+from cassette_relay.cuentas import Cuentas, ErrorCuenta
+from cassette_relay.invitaciones import (CREADAS_POR_HORA, DURACIONES, INVITACIONES, MAX_NOMBRE, MAX_VIGENTES,
+                                         Invitaciones)
+
+CODIGO = "codigo-del-grupo"
+
+
+class Mundo:
+    def __init__(self):
+        self.ahora = 1_000_000.0
+        self.almacen = AlmacenMemoria()
+        self.cuentas = Cuentas(self.almacen, Ajustes(codigo_grupo=CODIGO, clave_admin="admin-larga"),
+                               reloj=lambda: self.ahora)
+        self.invitaciones = self.nueva()
+        self.cortadas = []
+        self.invitaciones.escuchar_cortes(self.cortadas.append)
+
+    def nueva(self):
+        return Invitaciones(self.almacen, self.cuentas, reloj=lambda: self.ahora)
+
+    async def cuenta(self, usuario="ana"):
+        cuenta, pc, _ = await self.cuentas.registrar(CODIGO, usuario, usuario.title(), "PC")
+        return cuenta, pc
+
+
+def correr(escenario):
+    async def principal():
+        m = Mundo()
+        await m.cuentas.cargar()
+        await m.invitaciones.cargar()
+        return await escenario(m)
+    return asyncio.run(principal())
+
+
+async def _falla(corrutina, status):
+    with pytest.raises(ErrorCuenta) as e:
+        await corrutina
+    assert e.value.status == status
+
+
+def test_las_constantes_son_las_del_diseno():
+    assert DURACIONES == {"30m": 1800, "3h": 10800, "6h": 21600, "12h": 43200, "sin_limite": None}
+    assert (MAX_VIGENTES, CREADAS_POR_HORA, MAX_NOMBRE) == (10, 20, 40)
+
+
+def test_crear_devuelve_un_secreto_que_lleva_a_la_invitacion():
+    async def escenario(m):
+        ana, pc = await m.cuenta()
+        inv, secreto = await m.invitaciones.crear(ana.id, pc.id, "  Asado  ", True, "3h")
+        assert len(secreto) >= 32
+        assert m.invitaciones.de_secreto(secreto) == inv
+        assert (inv.nombre, inv.control, inv.pc_id, inv.cuenta_id) == ("Asado", True, pc.id, ana.id)
+        assert inv.creada == m.ahora and inv.vence == m.ahora + 10800 and inv.cortada is None
+        libre, otro = await m.invitaciones.crear(ana.id, pc.id, "Lucía", False, "sin_limite")
+        assert libre.vence is None and otro != secreto
+        assert m.invitaciones.vigente(inv.id) == inv
+        # el almacén guarda solo la huella: el secreto no está en ningún lado
+        [(guardada, huella), _] = await m.almacen.invitaciones(m.ahora)
+        assert guardada == inv and secreto not in huella and len(huella) == 64
+    correr(escenario)
+
+
+def test_crear_rechaza_duracion_nombre_y_pc_ajena():
+    async def escenario(m):
+        ana, pc_ana = await m.cuenta("ana")
+        _, pc_beto = await m.cuenta("beto")
+        await _falla(m.invitaciones.crear(ana.id, pc_ana.id, "x", False, "1h"), 400)
+        await _falla(m.invitaciones.crear(ana.id, pc_ana.id, "x", False, ["3h"]), 400)
+        await _falla(m.invitaciones.crear(ana.id, pc_ana.id, "", False, "3h"), 400)
+        await _falla(m.invitaciones.crear(ana.id, pc_ana.id, "   ", False, "3h"), 400)
+        await _falla(m.invitaciones.crear(ana.id, pc_ana.id, None, False, "3h"), 400)
+        await _falla(m.invitaciones.crear(ana.id, pc_ana.id, "x" * 41, False, "3h"), 400)
+        await _falla(m.invitaciones.crear(ana.id, pc_beto.id, "x", False, "3h"), 404)
+        await _falla(m.invitaciones.crear(ana.id, 9999, "x", False, "3h"), 404)
+        await m.invitaciones.crear(ana.id, pc_ana.id, "x" * 40, False, "3h")          # justo en el límite
+    correr(escenario)
+
+
+def test_tope_de_vigentes_y_por_hora():
+    async def escenario(m):
+        ana, pc = await m.cuenta()
+        creadas = [await m.invitaciones.crear(ana.id, pc.id, f"i{n}", False, "sin_limite") for n in range(10)]
+        await _falla(m.invitaciones.crear(ana.id, pc.id, "una más", False, "sin_limite"), 409)
+        assert await m.invitaciones.cortar(ana.id, creadas[0][0].id)
+        await m.invitaciones.crear(ana.id, pc.id, "otra", False, "sin_limite")        # cortar una deja crear otra
+        # el tope por hora: 11 creadas hasta acá; con cortes de por medio se llega a las 20
+        for n in range(9):
+            [primera, *_] = m.invitaciones.vigentes_de_cuenta(ana.id)[::-1]
+            await m.invitaciones.cortar(ana.id, primera.id)
+            await m.invitaciones.crear(ana.id, pc.id, f"j{n}", False, "sin_limite")
+        vigente = m.invitaciones.vigentes_de_cuenta(ana.id)[-1]
+        await m.invitaciones.cortar(ana.id, vigente.id)
+        await _falla(m.invitaciones.crear(ana.id, pc.id, "la 21", False, "sin_limite"), 429)
+        m.ahora += 3600                                                         # pasada la hora, vuelve a poder
+        await m.invitaciones.crear(ana.id, pc.id, "la 21", False, "sin_limite")
+    correr(escenario)
+
+
+def test_el_tope_de_vigentes_es_por_cuenta():
+    async def escenario(m):
+        ana, pc_ana = await m.cuenta("ana")
+        beto, pc_beto = await m.cuenta("beto")
+        for n in range(10):
+            await m.invitaciones.crear(ana.id, pc_ana.id, f"i{n}", False, "sin_limite")
+        await m.invitaciones.crear(beto.id, pc_beto.id, "de beto", False, "sin_limite")
+    correr(escenario)
+
+
+def test_crear_a_la_vez_no_pasa_del_tope():
+    async def escenario(m):
+        ana, pc = await m.cuenta()
+        resultados = await asyncio.gather(
+            *(m.invitaciones.crear(ana.id, pc.id, f"i{n}", False, "sin_limite") for n in range(12)),
+            return_exceptions=True)
+        assert sum(isinstance(r, tuple) for r in resultados) == 10
+        assert all(isinstance(r, ErrorCuenta) and r.status == 409 for r in resultados if not isinstance(r, tuple))
+        assert len(m.invitaciones.vigentes_de_cuenta(ana.id)) == 10
+    correr(escenario)
+
+
+def test_secreto_que_no_sirve_cuenta_como_fallo():
+    async def escenario(m):
+        ana, pc = await m.cuenta()
+        _, bueno = await m.invitaciones.crear(ana.id, pc.id, "x", False, "3h")
+        assert m.invitaciones.de_secreto(bueno) is not None            # uno bueno no suma fallos
+        for malo in ("inventado", "", None, "\ud800"):                  # el surrogate suelto no da un error
+            assert not m.cuentas.intentos.bloqueado()
+            assert m.invitaciones.de_secreto(malo) is None
+        assert not m.cuentas.intentos.bloqueado()                      # 4 fallos
+        assert m.invitaciones.de_secreto("otro") is None               # el quinto bloquea
+        assert m.cuentas.intentos.bloqueado()
+    correr(escenario)
+
+
+def test_con_el_limite_activo_el_secreto_bueno_tampoco_sirve():
+    async def escenario(m):
+        ana, pc = await m.cuenta()
+        _, bueno = await m.invitaciones.crear(ana.id, pc.id, "x", False, "3h")
+        for _ in range(5):
+            m.cuentas.intentos.fallo()
+        assert m.cuentas.intentos.bloqueado()
+        assert m.invitaciones.de_secreto(bueno) is None
+        m.ahora += 61                                                 # se levanta el bloqueo
+        assert m.invitaciones.de_secreto(bueno) is not None
+    correr(escenario)
+
+
+def test_vence_y_avisa_una_vez():
+    async def escenario(m):
+        ana, pc = await m.cuenta()
+        inv, secreto = await m.invitaciones.crear(ana.id, pc.id, "x", False, "30m")
+        fija, secreto_fija = await m.invitaciones.crear(ana.id, pc.id, "fija", False, "sin_limite")
+        cookie = m.invitaciones.cookie(inv)
+        m.ahora += 1799
+        m.invitaciones.revisar_vencidas()
+        assert m.cortadas == [] and m.invitaciones.de_cookie(cookie) == inv
+        m.ahora += 1
+        assert m.invitaciones.de_cookie(cookie) is None          # vale al instante, antes de que corra la revisión
+        m.invitaciones.revisar_vencidas()
+        m.invitaciones.revisar_vencidas()
+        assert m.cortadas == [inv]
+        m.cuentas.intentos._fallos.clear()
+        assert m.invitaciones.de_secreto(secreto) is None and m.invitaciones.vigente(inv.id) is None
+        assert m.invitaciones.vigentes_de_cuenta(ana.id) == [fija]
+        assert m.invitaciones.de_secreto(secreto_fija) == fija
+    correr(escenario)
+
+
+def test_cortar_solo_la_propia():
+    async def escenario(m):
+        ana, pc = await m.cuenta("ana")
+        beto, _ = await m.cuenta("beto")
+        inv, secreto = await m.invitaciones.crear(ana.id, pc.id, "x", True, "3h")
+        cookie = m.invitaciones.cookie(inv)
+        assert await m.invitaciones.cortar(beto.id, inv.id) is False
+        assert m.invitaciones.vigente(inv.id) == inv and m.cortadas == []
+        assert await m.invitaciones.cortar(ana.id, inv.id) is True
+        assert m.cortadas == [inv]
+        assert m.invitaciones.de_cookie(cookie) is None and m.invitaciones.de_secreto(secreto) is None
+        assert await m.invitaciones.cortar(ana.id, inv.id) is False     # ya cortada
+        assert await m.invitaciones.cortar(ana.id, 9999) is False
+        assert m.cortadas == [inv]
+        [(guardada, _)] = await m.almacen.invitaciones(m.ahora)
+        assert guardada.cortada == m.ahora
+    correr(escenario)
+
+
+def test_cortar_a_la_vez_avisa_una_vez():
+    async def escenario(m):
+        ana, pc = await m.cuenta()
+        inv, _ = await m.invitaciones.crear(ana.id, pc.id, "x", True, "3h")
+        resultados = await asyncio.gather(m.invitaciones.cortar(ana.id, inv.id), m.invitaciones.cortar(ana.id, inv.id))
+        assert sorted(resultados) == [False, True] and m.cortadas == [inv]
+    correr(escenario)
+
+
+def test_si_no_se_puede_guardar_el_corte_la_invitacion_sigue():
+    async def escenario(m):
+        ana, pc = await m.cuenta()
+        inv, _ = await m.invitaciones.crear(ana.id, pc.id, "x", True, "3h")
+
+        async def falla(*_):
+            raise OSError("base caída")
+        m.almacen.cortar_invitacion = falla
+        with pytest.raises(OSError):
+            await m.invitaciones.cortar(ana.id, inv.id)
+        assert m.invitaciones.vigente(inv.id) == inv and m.cortadas == []       # coincide con lo guardado
+    correr(escenario)
+
+
+def test_cookie_con_firma_rota_no_vale():
+    async def escenario(m):
+        ana, pc = await m.cuenta()
+        inv, _ = await m.invitaciones.crear(ana.id, pc.id, "x", False, "3h")
+        otra, _ = await m.invitaciones.crear(ana.id, pc.id, "y", False, "3h")
+        cookie = m.invitaciones.cookie(inv)
+        ident, firma = cookie.split(".")
+        assert ident == str(inv.id) and m.invitaciones.de_cookie(cookie) == inv
+        cambiada = firma[:-1] + ("0" if firma[-1] != "0" else "1")
+        assert m.invitaciones.de_cookie(f"{ident}.{cambiada}") is None
+        assert m.invitaciones.de_cookie(f"{otra.id}.{firma}") is None          # la firma de otra
+        for rara in (None, "", "x", "1", f"{ident}.", f".{firma}", f"0{ident}.{firma}", f"{ident}.{firma}.x",
+                     f"+{ident}.{firma}", f"{ident}.\ud800", "٣." + firma):
+            assert m.invitaciones.de_cookie(rara) is None, rara
+    correr(escenario)
+
+
+def test_baja_de_la_pc_corta_sus_invitaciones():
+    async def escenario(m):
+        ana, pc = await m.cuenta()
+        _, trabajo, _ = await m.cuentas.asociar(await m.cuentas.link("pc", ana.id), "Trabajo")
+        de_casa, secreto = await m.invitaciones.crear(ana.id, pc.id, "casa", False, "3h")
+        de_trabajo, _ = await m.invitaciones.crear(ana.id, trabajo.id, "trabajo", False, "3h")
+        await m.cuentas.borrar_pc(pc.id)                  # el aviso de baja de `Cuentas`
+        assert m.cortadas == [de_casa]
+        assert m.invitaciones.vigente(de_casa.id) is None and m.invitaciones.de_secreto(secreto) is None
+        assert m.invitaciones.vigentes_de_pc(trabajo.id) == [de_trabajo]
+        assert m.invitaciones.vigentes_de_pc(pc.id) == []
+    correr(escenario)
+
+
+def test_baja_de_la_cuenta_corta_todas_sus_invitaciones():
+    async def escenario(m):
+        ana, pc = await m.cuenta("ana")
+        beto, pc_beto = await m.cuenta("beto")
+        a, _ = await m.invitaciones.crear(ana.id, pc.id, "a", False, "3h")
+        b, _ = await m.invitaciones.crear(beto.id, pc_beto.id, "b", False, "3h")
+        await m.cuentas.borrar(ana.id)
+        assert m.cortadas == [a] and m.invitaciones.vigente(a.id) is None and m.invitaciones.vigente(b.id) == b
+        assert [i for i, _ in await m.almacen.invitaciones(m.ahora)] == [b]       # el almacén las borró en cascada
+    correr(escenario)
+
+
+def test_con_la_cuenta_ya_sacada_de_memoria_no_vale_ni_antes_del_aviso():
+    async def escenario(m):
+        ana, pc = await m.cuenta()
+        inv, secreto = await m.invitaciones.crear(ana.id, pc.id, "a", False, "3h")
+        m.cuentas._cuentas.pop(ana.id)             # `Cuentas.borrar` la saca antes de esperar al almacén
+        assert m.invitaciones.vigente(inv.id) is None and m.invitaciones.de_secreto(secreto) is None
+    correr(escenario)
+
+
+def test_vigentes_de_cuenta_las_mas_nuevas_primero():
+    async def escenario(m):
+        ana, pc = await m.cuenta()
+        a, _ = await m.invitaciones.crear(ana.id, pc.id, "a", False, "3h")
+        b, _ = await m.invitaciones.crear(ana.id, pc.id, "b", False, "3h")
+        assert m.invitaciones.vigentes_de_cuenta(ana.id) == [b, a]
+        assert m.invitaciones.vigentes_de_cuenta(9999) == []
+    correr(escenario)
+
+
+def test_un_oyente_que_falla_no_frena_a_los_demas():
+    async def escenario(m):
+        ana, pc = await m.cuenta()
+        recibidas = []
+
+        def roto(inv):
+            raise RuntimeError("rota")
+        m.invitaciones.escuchar_cortes(roto)
+        m.invitaciones.escuchar_cortes(recibidas.append)
+        inv, _ = await m.invitaciones.crear(ana.id, pc.id, "a", False, "3h")
+        await m.invitaciones.cortar(ana.id, inv.id)
+        assert recibidas == [inv]
+    correr(escenario)
+
+
+def test_cargar_recupera_las_vigentes():
+    async def escenario(m):
+        ana, pc = await m.cuenta()
+        inv, secreto = await m.invitaciones.crear(ana.id, pc.id, "x", True, "3h")
+        cortada, _ = await m.invitaciones.crear(ana.id, pc.id, "cortada", True, "3h")
+        vencida, _ = await m.invitaciones.crear(ana.id, pc.id, "vencida", True, "30m")
+        await m.invitaciones.cortar(ana.id, cortada.id)
+        m.ahora += 1801
+        otra = m.nueva()
+        await otra.cargar()
+        assert otra.de_secreto(secreto) == inv
+        assert otra.vigentes_de_cuenta(ana.id) == [inv]
+        assert otra.vigente(vencida.id) is None and otra.vigente(cortada.id) is None
+        assert otra.de_cookie(m.invitaciones.cookie(inv)) == inv
+    correr(escenario)
+
+
+def test_el_sitio_revisa_las_vencidas_solo_y_se_anota_en_las_bajas(monkeypatch):
+    """`crear_app` arma `Invitaciones`, la carga y la revisa cada tanto sin ningún pedido de por medio."""
+    from ayudas_relay import AJUSTES_RAPIDOS, RelayEnHilo, registrar
+    monkeypatch.setattr("cassette_relay.app.REVISAR_INVITACIONES_CADA", 0.05)
+    relay = RelayEnHilo(**AJUSTES_RAPIDOS)
+    try:
+        token = registrar(relay, "ana")
+        invitaciones = relay.app[INVITACIONES]
+        pc = relay.en_loop(lambda: relay.app[CUENTAS].pc_de_token(token))
+        cortadas = []
+        relay.en_loop(lambda: invitaciones.escuchar_cortes(cortadas.append))
+        inv, _ = relay.en_loop(lambda: invitaciones.crear(pc.cuenta_id, pc.id, "x", False, "30m"))
+        assert relay.en_loop(lambda: invitaciones.vigente(inv.id)) == inv
+        relay.en_loop(lambda: setattr(invitaciones, "_reloj", lambda: time.time() + 3600))     # pasa una hora
+        for _ in range(100):
+            if cortadas:
+                break
+            time.sleep(0.02)
+        assert cortadas == [inv]
+    finally:
+        relay.cerrar()

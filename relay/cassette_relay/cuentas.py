@@ -214,7 +214,8 @@ class Cuentas:
 
     # --- sesiones ---
 
-    def _firma(self, texto: str) -> str:
+    def firma(self, texto: str) -> str:
+        """La firma (HMAC con la llave del sitio) de un texto: la usan las cookies de sesión y las de invitado."""
         return hmac.new(self._llave, texto.encode(), hashlib.sha256).hexdigest()
 
     def sesion(self, cuenta: Cuenta) -> str:
@@ -223,7 +224,7 @@ class Cuentas:
         vigente = self._cuentas.get(cuenta.id, cuenta)
         emitida = max(int(self._reloj()), vigente.sesiones_desde)
         cuerpo = f"{cuenta.id}.{emitida}.{emitida + DURACION_SESION}"
-        return f"{cuerpo}.{self._firma(cuerpo)}"
+        return f"{cuerpo}.{self.firma(cuerpo)}"
 
     def cuenta_de_sesion(self, valor: str | None) -> Cuenta | None:
         """La cuenta de una cookie válida: firma, vencimiento y que no sea anterior al último cierre de sesiones."""
@@ -239,7 +240,7 @@ class Cuentas:
         cuerpo = f"{int(ident)}.{int(emitida)}.{int(vence)}"
         if cuerpo != f"{ident}.{emitida}.{vence}":       # sin ceros de más: una sola forma por cookie
             return None
-        if not hmac.compare_digest(_bytes(firma), self._firma(cuerpo).encode()) or int(vence) <= self._reloj():
+        if not hmac.compare_digest(_bytes(firma), self.firma(cuerpo).encode()) or int(vence) <= self._reloj():
             return None
         cuenta = self._cuentas.get(int(ident))
         if cuenta is None or int(emitida) < cuenta.sesiones_desde:

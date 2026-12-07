@@ -14,6 +14,7 @@ from .cadenas import Cadenas
 from .config import Ajustes
 from .contador_turn import CONTADOR_TURN, ContadorTurn
 from .cuentas import Cuentas, usuario_valido
+from .invitaciones import INVITACIONES, Invitaciones
 from .piezas import Piezas
 from .receptores import MAX_LOGO, Receptores
 from .s3 import S3
@@ -32,6 +33,8 @@ TRAFICO = web.AppKey("trafico", Trafico)
 PIEZAS = web.AppKey("piezas", Piezas)       # solo existe si el sitio tiene almacenamiento S3 (`ajustes.s3`)
 VOCES = web.AppKey("voces", Voces)          # ídem
 
+REVISAR_INVITACIONES_CADA = 15      # s entre una revisión de invitaciones vencidas y la siguiente
+
 WEB_POR_DEFECTO = Path(__file__).resolve().parent.parent / "web"
 
 
@@ -43,6 +46,7 @@ def crear_app(ajustes: Ajustes, almacen: Almacen, web_dir: Path | None = None, s
     """`s3` reemplaza al almacenamiento de `ajustes.s3` (los tests le pasan uno falso); sin `ajustes.s3`, no hay piezas."""
     app = web.Application(client_max_size=MAX_LOGO + 64 * 1024)
     cuentas = Cuentas(almacen, ajustes)
+    invitaciones = Invitaciones(almacen, cuentas)       # se anota solo en las bajas de PCs y cuentas
     cadenas = Cadenas(almacen, lambda cuenta_id: cuentas.cuenta(cuenta_id) is not None)
     # con la cadencia del índice de piezas: guardar más seguido no deja que Neon se suspenda mientras alguien escucha
     trafico = Trafico(almacen, ajustes, guardar_cada_segundos=ajustes.piezas_guardar_cada)
@@ -63,6 +67,7 @@ def crear_app(ajustes: Ajustes, almacen: Almacen, web_dir: Path | None = None, s
     app[ALMACEN] = almacen
     app[CUENTAS] = cuentas
     app[CADENAS] = cadenas
+    app[INVITACIONES] = invitaciones
     app[RECEPTORES] = receptores
     app[TRAFICO] = trafico
     app[CONTADOR_TURN] = contador_turn
@@ -85,8 +90,16 @@ def crear_app(ajustes: Ajustes, almacen: Almacen, web_dir: Path | None = None, s
                                  type(e).__name__)
             await asyncio.sleep(ajustes.piezas_reintento)
 
+    async def revisar_invitaciones() -> None:
+        """Las invitaciones que vencen avisan su corte (a la PC, al TURN) sin que nadie haga ningún pedido."""
+        while True:
+            await asyncio.sleep(REVISAR_INVITACIONES_CADA)
+            invitaciones.revisar_vencidas()
+
     async def al_arrancar(app: web.Application) -> None:
         await cuentas.cargar()
+        await invitaciones.cargar()
+        tareas.append(asyncio.create_task(revisar_invitaciones(), name="invitaciones-revisar"))
         await cadenas.cargar()
         await trafico.cargar()          # si la base no contesta, arranca contando desde 0 (no lanza)
         await contador_turn.cargar()    # ídem para los GB de TURN del mes
