@@ -9,7 +9,7 @@ from cassette_relay.app import CUENTAS
 from cassette_relay.config import Ajustes
 from cassette_relay.cuentas import Cuentas, ErrorCuenta
 from cassette_relay.invitaciones import (CREADAS_POR_HORA, DURACIONES, INVITACIONES, MAX_NOMBRE, MAX_VIGENTES,
-                                         Invitaciones)
+                                         Invitaciones, solo_relevo)
 
 CODIGO = "codigo-del-grupo"
 
@@ -412,3 +412,48 @@ def test_cortar_que_falla_revive_solo_si_la_pc_sigue():
             await m.invitaciones.cortar(ana.id, inv.id)
         assert m.invitaciones.vigente(inv.id) is None          # su PC ya no es de la cuenta: no se revive
     correr(escenario)
+
+
+# --- solo candidatos de relevo ---
+
+def _sdp(*lineas):
+    return "v=0\r\no=- 1 2 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\n" + "".join(l + "\r\n" for l in lineas)
+
+
+HOST = "a=candidate:1 1 UDP 2130706431 192.168.1.20 50000 typ host"
+SRFLX = "a=candidate:2 1 UDP 1694498815 203.0.113.7 50001 typ srflx raddr 192.168.1.20 rport 50000"
+RELAY = "a=candidate:3 1 UDP 16777215 198.51.100.4 60000 typ relay raddr 0.0.0.0 rport 0"
+
+
+def test_solo_relevo():
+    entrada = _sdp("m=audio 9 UDP/TLS/RTP/SAVPF 111", "c=IN IP4 0.0.0.0", "a=sendonly", HOST, SRFLX, RELAY,
+                   "a=end-of-candidates")
+    esperada = _sdp("m=audio 9 UDP/TLS/RTP/SAVPF 111", "c=IN IP4 0.0.0.0", "a=sendonly", RELAY, "a=end-of-candidates")
+    assert solo_relevo(entrada) == esperada
+    assert solo_relevo(_sdp("m=audio 9 UDP/TLS/RTP/SAVPF 111", HOST, SRFLX)) is None
+    assert solo_relevo(_sdp("m=audio 9 UDP/TLS/RTP/SAVPF 111", "a=sendonly")) is None
+
+
+def test_solo_relevo_no_se_deja_enganar_por_el_texto():
+    """Un candidato no es de relevo porque diga `typ relay` en cualquier lado: solo vale el tipo declarado."""
+    engano = "a=candidate:1 1 UDP 2130706431 192.168.1.20 50000 typ host raddr typ relay"
+    roto = "a=candidate:1 1 UDP 2130706431"
+    otro = "a=candidate:1 1 UDP 1 198.51.100.4 6000 typ relayed"
+    assert solo_relevo(_sdp("m=audio 9 UDP/TLS/RTP/SAVPF 111", engano, roto, otro)) is None
+    assert solo_relevo(_sdp("m=audio 9 UDP/TLS/RTP/SAVPF 111", engano, RELAY)).count("a=candidate:") == 1
+    assert "192.168.1.20" not in solo_relevo(_sdp("m=audio 9 UDP/TLS/RTP/SAVPF 111", engano, RELAY))
+
+
+def test_solo_relevo_borra_las_direcciones_de_la_pc():
+    """El `raddr` de un candidato de relevo y el `c=` son la dirección propia de la PC: no salen."""
+    relay = "a=candidate:3 1 UDP 16777215 198.51.100.4 60000 typ relay raddr 192.168.1.20 rport 50000"
+    salida = solo_relevo(_sdp("m=audio 9 UDP/TLS/RTP/SAVPF 111", "c=IN IP4 192.168.1.20", "a=rtcp:9 IN IP4 192.168.1.20",
+                              relay))
+    assert "192.168.1.20" not in salida and "50000" not in salida
+    assert "c=IN IP4 0.0.0.0" in salida and "typ relay raddr 0.0.0.0 rport 0" in salida
+    assert "198.51.100.4 60000 typ relay" in salida
+
+
+def test_solo_relevo_una_sola_marca_de_fin_por_seccion():
+    entrada = _sdp("m=audio 9 UDP/TLS/RTP/SAVPF 111", RELAY, "a=end-of-candidates", "a=end-of-candidates")
+    assert solo_relevo(entrada).count("a=end-of-candidates") == 1

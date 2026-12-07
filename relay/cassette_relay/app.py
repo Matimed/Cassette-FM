@@ -62,7 +62,8 @@ def crear_app(ajustes: Ajustes, almacen: Almacen, web_dir: Path | None = None, s
         app[VOCES] = voces
     contador_turn = ContadorTurn(almacen, ajustes.cf_turn_tope_gb * 1_000_000_000)    # lo que informan las PCs
     receptores = Receptores(ajustes, cuentas, cadenas, contar=trafico.sumar,    # lo que se manda a las PCs también cuenta
-                            contar_turn=contador_turn.sumar, piezas=piezas, voces=voces)
+                            contar_turn=contador_turn.sumar, piezas=piezas, voces=voces,
+                            invitaciones=invitaciones)
     app[AJUSTES] = ajustes
     app[ALMACEN] = almacen
     app[CUENTAS] = cuentas
@@ -84,6 +85,7 @@ def crear_app(ajustes: Ajustes, almacen: Almacen, web_dir: Path | None = None, s
         revocaciones.add(tarea)
         tarea.add_done_callback(revocaciones.discard)
     invitaciones.escuchar_cortes(revocar_turn)
+    invitaciones.escuchar_cortes(receptores.cortar_invitacion)      # y a su PC, para que cierre sus conexiones
 
     async def cargar_y_reconciliar() -> None:
         """Carga el índice de la base y lo reconcilia con el bucket, y si algo no contesta reintenta cada

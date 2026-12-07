@@ -12,7 +12,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 
 from ayudas_relay import agenda, cadena, emisora, tema
-from cassette_relay.almacen import AlmacenMemoria
+from cassette_relay.almacen import AlmacenMemoria, Invitacion
 from cassette_relay.cadenas import Cadenas
 from cassette_relay.config import Ajustes
 from cassette_relay.cuentas import Cuentas
@@ -68,12 +68,14 @@ class CadenasFalsas:
 class Mundo:
     """Cuentas con almacén en memoria, `Receptores` y un servidor aiohttp de verdad, todo en un mismo loop."""
 
-    def __init__(self, fabrica_cadenas=None, ajustes=AJUSTES, reloj=time.monotonic, contar=None, contar_turn=None):
+    def __init__(self, fabrica_cadenas=None, ajustes=AJUSTES, reloj=time.monotonic, contar=None, contar_turn=None,
+                 invitaciones=None):
         self.almacen = AlmacenMemoria()
         self.cuentas = Cuentas(self.almacen, ajustes)
         self.cadenas = fabrica_cadenas(self.almacen, self.cuentas) if fabrica_cadenas else CadenasFalsas()
         self.receptores = Receptores(ajustes, self.cuentas, self.cadenas, reloj, *([contar] if contar else []),
-                                     **({"contar_turn": contar_turn} if contar_turn else {}))
+                                     **({"contar_turn": contar_turn} if contar_turn else {}),
+                                     **({"invitaciones": invitaciones} if invitaciones else {}))
         app = web.Application()
         app.router.add_get("/casa/control", self.receptores.control)
         app.router.add_get("/casa/audio", self.receptores.audio)
@@ -160,9 +162,10 @@ async def se_cierra(ws, timeout=2.0):
         return False
 
 
-def correr(escenario, fabrica_cadenas=None, ajustes=AJUSTES, reloj=time.monotonic, contar=None, contar_turn=None):
+def correr(escenario, fabrica_cadenas=None, ajustes=AJUSTES, reloj=time.monotonic, contar=None, contar_turn=None,
+           invitaciones=None):
     async def principal():
-        m = Mundo(fabrica_cadenas, ajustes, reloj, contar, contar_turn)
+        m = Mundo(fabrica_cadenas, ajustes, reloj, contar, contar_turn, invitaciones)
         await m.abrir()
         try:
             return await escenario(m)
@@ -1608,3 +1611,79 @@ def test_el_catalogo_que_se_sirve_dice_si_acepta_peticiones():
         assert (await pedir(ws, "ana", "Rock"))["catalogo"]["peticiones"] is False
         assert (await pedir(ws, "ana", "Jazz", "p2"))["catalogo"]["peticiones"] is True
     correr(escenario, con_cadenas)
+
+
+# --- invitaciones: vigentes al conectar, cortes y oyentes por invitación ---
+
+class InvitacionesFalsas:
+    def __init__(self):
+        self.por_pc: dict[int, list[int]] = {}
+
+    def vigentes_de_pc(self, pc_id):
+        return [Invitacion(i, 1, pc_id, "x", False, 0.0, None, None) for i in self.por_pc.get(pc_id, [])]
+
+
+def test_bienvenida_trae_las_vigentes_de_esa_pc():
+    falsas = InvitacionesFalsas()
+
+    async def escenario(m):
+        cuenta, pc, token = await m.cuenta("ana")
+        otra, token2 = await m.otra_pc(cuenta)
+        falsas.por_pc = {pc.id: [3, 5], otra.id: [9]}
+        ws = await m.conectar("/casa/control", token)
+        await ws.send_json({"tipo": "hola", "protocolo": 5, "calidades": [64]})
+        assert (await ws.receive_json(timeout=2))["tipo"] == "bienvenida"
+        assert await ws.receive_json(timeout=2) == {"tipo": "invitaciones_vigentes", "ids": [3, 5]}    # justo después
+        await recibir(ws, "demanda")
+        ws2 = await m.conectar("/casa/control", token2)
+        await ws2.send_json({"tipo": "hola", "protocolo": 5, "calidades": [64]})
+        assert (await recibir(ws2, "invitaciones_vigentes"))["ids"] == [9]
+        falsas.por_pc = {}
+        ws3 = await m.conectar("/casa/control", token)
+        await ws3.send_json({"tipo": "hola", "protocolo": 5, "calidades": [64]})
+        assert (await recibir(ws3, "invitaciones_vigentes"))["ids"] == []        # la lista vacía también se manda
+    correr(escenario, invitaciones=falsas)
+
+
+def test_cortar_manda_cortar_invitacion():
+    async def escenario(m):
+        cuenta, pc, token = await m.cuenta("ana")
+        otra, token2 = await m.otra_pc(cuenta)
+        ws = await m.pc_en_linea(token)
+        ws2 = await m.pc_en_linea(token2)
+        inv = Invitacion(7, pc.cuenta_id, pc.id, "x", True, 0.0, None, None)
+        m.receptores.cortar_invitacion(inv)
+        assert await recibir(ws, "cortar_invitacion") == {"tipo": "cortar_invitacion", "id": 7}
+        with pytest.raises(AssertionError):
+            await recibir(ws2, "cortar_invitacion", timeout=0.2)         # solo la PC de la invitación
+        await ws.close()
+        receptor = next(r for r in m.receptores.de_cuenta(pc.cuenta_id) if r.pc.id == pc.id)
+        assert await esperar(lambda: not receptor.en_linea)
+        m.receptores.cortar_invitacion(inv)                              # con la PC fuera de línea no pasa nada
+        m.receptores.cortar_invitacion(dataclasses.replace(inv, pc_id=9999))
+    correr(escenario)
+
+
+@pytest.mark.parametrize("crudo, esperado", [
+    ({"3": 2}, {3: 2}), ({"3": 2, "12": 0, "40": 10}, {3: 2, 12: 0, 40: 10}), ({}, {}),
+    ({"x": 1}, {}), ({"3": 99}, {}), ({"3": -1}, {}), ({"3": True}, {}), ({"3": 1.5}, {}), ({"-3": 1}, {}),
+    ({"3 ": 1}, {}), ({"١": 1}, {}), ({"3": "2"}, {}), ({"9" * 30: 1}, {}),
+    ({str(i): 1 for i in range(11)}, {}), ({str(i): 1 for i in range(10)}, {i: 1 for i in range(10)}),
+    ([1, 2], {}), ("3", {}), (None, {}),
+])
+def test_estado_invitados_se_valida(crudo, esperado):
+    async def escenario(m):
+        _, pc, token = await m.cuenta("ana")
+        ws = await m.pc_en_linea(token, invitados=crudo)
+        receptor = m.receptores.de_cuenta(pc.cuenta_id)[0]
+        assert await esperar(lambda: receptor.estado is not None)
+        assert receptor.invitados == esperado
+    correr(escenario)
+
+
+def test_sin_estado_no_hay_invitados():
+    async def escenario(m):
+        _, pc, token = await m.cuenta("ana")
+        await m.pc_en_linea(token)
+        assert m.receptores.de_cuenta(pc.cuenta_id)[0].invitados == {}
+    correr(escenario)

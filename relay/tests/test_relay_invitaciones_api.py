@@ -5,7 +5,8 @@ import threading
 import urllib.parse
 
 import pytest
-from ayudas_relay import CUENTAS, RECEPTORES, TURN, abrir_link, entrar, esperar, pc_en_linea, recibir_tipo, registrar
+from ayudas_relay import (CUENTAS, RECEPTORES, TURN, abrir_link, entrar, esperar, estado, pc_en_linea, recibir_tipo,
+                          registrar)
 from test_relay_api import _asociar, _contestar, _json, _link_pc
 
 from cassette_relay.app import INVITACIONES
@@ -366,3 +367,192 @@ def test_invitado_cuyo_dueno_se_borra_queda_sin_invitacion(relay):
     _, invitado = _invitado(relay, sesion)
     assert relay.pedir("DELETE", "/casa/cuenta", headers={"Authorization": f"Bearer {token}"})[0] == 204
     assert relay.pedir("GET", "/api/estado", headers=invitado)[0] == 401
+
+
+# --- WebRTC de invitados ---
+
+OFERTA = "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=recvonly\r\n"
+CANDIDATOS = ("a=candidate:1 1 UDP 2130706431 192.168.1.20 50000 typ host\r\n"
+              "a=candidate:2 1 UDP 1694498815 203.0.113.7 50001 typ srflx raddr 192.168.1.20 rport 50000\r\n"
+              "a=candidate:3 1 UDP 16777215 198.51.100.4 60000 typ relay raddr 0.0.0.0 rport 0\r\n")
+RESPUESTA = ("v=0\r\no=- 3 4 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n"
+             "c=IN IP4 192.168.1.20\r\na=sendonly\r\n" + CANDIDATOS)
+TURN_INVITADO = [{"urls": ["turn:turn.cloudflare.com:3478?transport=udp"], "username": "inv", "credential": "secreta"}]
+
+
+def _con_turn(relay):
+    pedidas = []
+
+    async def falso(invitacion_id):
+        pedidas.append(invitacion_id)
+        return TURN_INVITADO
+
+    async def de_cuenta(cuenta_id):
+        raise AssertionError("un invitado nunca recibe las credenciales compartidas de la cuenta")
+    relay.app[TURN].ice_servers_invitado = falso
+    relay.app[TURN].ice_servers = de_cuenta
+    return pedidas
+
+
+def _responder(ws, sdp=RESPUESTA, **resultado):
+    def hilo():
+        m = recibir_tipo(ws, "webrtc")
+        hilo.recibido = m
+        ws.send(json.dumps({"tipo": "resultado", "id": m["id"], **(resultado or {"ok": True, "sdp": sdp})}))
+    t = threading.Thread(target=hilo, daemon=True)
+    t.start()
+    hilo.hilo = t
+    return hilo
+
+
+def test_ice_de_invitado_solo_turn(relay):
+    _, sesion, _ = _dueno(relay)
+    fila, invitado = _invitado(relay, sesion)
+    pedidas = _con_turn(relay)
+    status, headers, cuerpo = relay.pedir("GET", "/api/webrtc/ice", headers=invitado)
+    assert status == 200 and json.loads(cuerpo) == {"iceServers": TURN_INVITADO, "politica": "relay"}
+    assert headers["Cache-Control"] == "no-store" and pedidas == [fila["id"]]
+    relay.pedir("GET", "/api/webrtc/ice", headers=invitado)
+    assert pedidas == [fila["id"]] * 2                       # siempre credenciales nuevas
+
+
+def test_ice_de_invitado_sin_turn_da_503(relay):
+    _, sesion, _ = _dueno(relay)
+    _, invitado = _invitado(relay, sesion)                  # el sitio de prueba no tiene clave de Cloudflare
+    status, _, cuerpo = relay.pedir("GET", "/api/webrtc/ice", headers=invitado)
+    assert (status, json.loads(cuerpo)) == (503, {"error": "la radio no acepta invitados en este momento"})
+
+
+def test_ice_de_invitado_con_la_pc_fuera_de_linea_no_gasta_credenciales(relay):
+    _, sesion, ws = _dueno(relay)
+    _, invitado = _invitado(relay, sesion)
+    pedidas = _con_turn(relay)
+    ws.close()
+    assert esperar(lambda: not relay.en_loop(lambda: any(
+        r.en_linea for r in relay.app[RECEPTORES].de_cuenta(relay.app[CUENTAS].por_usuario("ana").id))))
+    status, _, cuerpo = relay.pedir("GET", "/api/webrtc/ice", headers=invitado)
+    assert (status, json.loads(cuerpo)) == (503, {"error": "la radio está fuera de línea"}) and pedidas == []
+
+
+def test_oferta_de_invitado_llega_marcada_y_sale_filtrada(relay):
+    _, sesion, ws = _dueno(relay)
+    fila, invitado = _invitado(relay, sesion, duracion="3h")
+    _con_turn(relay)
+    hilo = _responder(ws)
+    status, _, cuerpo = relay.pedir("POST", "/api/webrtc", {"sdp": OFERTA}, invitado)
+    assert status == 200
+    hilo.hilo.join(3)
+    m = hilo.recibido
+    assert m["invitacion"] == fila["id"] and m["sdp"] == OFERTA and m["ice_servers"] == TURN_INVITADO
+    assert 10700 <= m["vence_en"] <= 10800
+    sdp = json.loads(cuerpo)["sdp"]
+    assert json.loads(cuerpo)["ok"] is True
+    assert "typ relay" in sdp and "typ host" not in sdp and "typ srflx" not in sdp
+    assert "192.168.1.20" not in sdp and "203.0.113.7" not in sdp
+
+
+def test_la_oferta_de_la_cuenta_no_lleva_marca_ni_filtro(relay):
+    _, sesion, ws = _dueno(relay)
+    hilo = _responder(ws)
+    status, _, cuerpo = relay.pedir("POST", "/api/webrtc", {"sdp": OFERTA}, sesion)
+    hilo.hilo.join(3)
+    assert status == 200 and "typ host" in json.loads(cuerpo)["sdp"]
+    assert "invitacion" not in hilo.recibido and "vence_en" not in hilo.recibido
+
+
+def test_respuesta_sin_relevo_da_502(relay):
+    _, sesion, ws = _dueno(relay)
+    _, invitado = _invitado(relay, sesion)
+    _con_turn(relay)
+    sin_relevo = RESPUESTA.replace("typ relay", "typ host")
+    hilo = _responder(ws, sdp=sin_relevo)
+    status, _, cuerpo = relay.pedir("POST", "/api/webrtc", {"sdp": OFERTA}, invitado)
+    hilo.hilo.join(3)
+    assert (status, json.loads(cuerpo)) == (502, {"error": "la radio no pudo conectarse por TURN"})
+
+
+def test_sin_limite_no_manda_vence_en(relay):
+    _, sesion, ws = _dueno(relay)
+    _, invitado = _invitado(relay, sesion, duracion="sin_limite")
+    _con_turn(relay)
+    hilo = _responder(ws)
+    assert relay.pedir("POST", "/api/webrtc", {"sdp": OFERTA}, invitado)[0] == 200
+    hilo.hilo.join(3)
+    assert "vence_en" not in hilo.recibido and hilo.recibido["invitacion"] > 0
+
+
+def test_oferta_de_invitado_sin_turn_no_llega_a_la_pc(relay):
+    _, sesion, ws = _dueno(relay)
+    _, invitado = _invitado(relay, sesion)
+    status, _, cuerpo = relay.pedir("POST", "/api/webrtc", {"sdp": OFERTA}, invitado)
+    assert (status, json.loads(cuerpo)) == (503, {"error": "la radio no acepta invitados en este momento"})
+    with pytest.raises(AssertionError):
+        recibir_tipo(ws, "webrtc", timeout=0.3)
+
+
+def test_oferta_de_invitado_ignora_pc_y_exige_la_suya_en_linea(relay):
+    _, sesion, ws = _dueno(relay)
+    fila, invitado = _invitado(relay, sesion)
+    _con_turn(relay)
+    ws.close()
+    assert esperar(lambda: not relay.en_loop(lambda: any(
+        r.en_linea for r in relay.app[RECEPTORES].de_cuenta(relay.app[CUENTAS].por_usuario("ana").id))))
+    status, _, cuerpo = relay.pedir("POST", "/api/webrtc?pc=9999", {"sdp": OFERTA}, invitado)
+    assert (status, json.loads(cuerpo)) == (503, {"error": "la radio está fuera de línea"})
+
+
+def test_tope_de_ofertas_por_invitacion(relay):
+    _, sesion, ws = _dueno(relay)
+    _, invitado = _invitado(relay, sesion)
+    _, otro = _invitado(relay, sesion, nombre="Otra")
+    _con_turn(relay)
+
+    def contestar_siempre():
+        try:
+            while True:
+                m = recibir_tipo(ws, "webrtc", timeout=5)
+                ws.send(json.dumps({"tipo": "resultado", "id": m["id"], "ok": True, "sdp": RESPUESTA}))
+        except Exception:
+            pass
+    threading.Thread(target=contestar_siempre, daemon=True).start()
+    for _ in range(10):
+        assert relay.pedir("POST", "/api/webrtc", {"sdp": OFERTA}, invitado)[0] == 200
+    assert relay.pedir("POST", "/api/webrtc", {"sdp": OFERTA}, invitado)[0] == 429
+    assert relay.pedir("POST", "/api/webrtc", {"sdp": OFERTA}, otro)[0] == 200       # cada invitación tiene su tope
+    async def de_cuenta(cuenta_id):
+        return [{"urls": ["stun:stun.cloudflare.com:3478"]}]
+    relay.app[TURN].ice_servers = de_cuenta
+    assert relay.pedir("POST", "/api/webrtc", {"sdp": OFERTA}, sesion)[0] == 200      # y la cuenta, el suyo
+
+
+def test_invitacion_cortada_durante_el_pedido_de_turn_no_llega_a_la_pc(relay):
+    _, sesion, ws = _dueno(relay)
+    fila, invitado = _invitado(relay, sesion)
+
+    async def cortando(invitacion_id):
+        await relay.app[INVITACIONES].cortar(relay.app[CUENTAS].por_usuario("ana").id, invitacion_id)
+        return TURN_INVITADO
+    relay.app[TURN].ice_servers_invitado = cortando
+    status, _, cuerpo = relay.pedir("POST", "/api/webrtc", {"sdp": OFERTA}, invitado)
+    assert (status, json.loads(cuerpo)) == (401, {"error": "la invitación terminó"})
+    with pytest.raises(AssertionError):
+        recibir_tipo(ws, "webrtc", timeout=0.3)
+
+
+def test_cortar_manda_cortar_invitacion_a_la_pc(relay):
+    _, sesion, ws = _dueno(relay)
+    fila, _ = _invitar(relay, sesion)
+    assert relay.pedir("DELETE", f"/api/invitaciones/{fila['id']}", headers=sesion)[0] == 200
+    assert recibir_tipo(ws, "cortar_invitacion") == {"tipo": "cortar_invitacion", "id": fila["id"]}
+
+
+def test_la_pc_informa_los_invitados_y_el_dueno_los_ve(relay):
+    token, sesion, ws = _dueno(relay)
+    fila, invitado = _invitado(relay, sesion, control=False)
+    otra, _ = _invitar(relay, sesion, nombre="Lucía")
+    ws.send(json.dumps(estado(seq=2, invitados={str(fila["id"]): 2, "99999": 1})))
+    assert esperar(lambda: {f["id"]: f["oyentes"] for f in _json(
+        relay.pedir("GET", "/api/invitaciones", headers=sesion))["invitaciones"]} == {fila["id"]: 2, otra["id"]: 0})
+    estado_invitado = _json(relay.pedir("GET", "/api/estado", headers=invitado))
+    assert "invitados" not in estado_invitado["receptor"]["radio"]           # el detalle es solo del dueño
+    assert "invitados" not in _json(relay.pedir("GET", "/api/estado", headers=sesion))["receptor"]["radio"]

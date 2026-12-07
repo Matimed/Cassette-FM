@@ -21,7 +21,7 @@ from .config import CALIDADES, Ajustes
 from . import emisoras_nuevas
 from .contador_turn import CONTADOR_TURN
 from .cuentas import DURACION_SESION, Cuentas, ErrorCuenta
-from .invitaciones import INVITACIONES, Invitaciones
+from .invitaciones import INVITACIONES, Invitaciones, solo_relevo
 from .piezas import Piezas
 from .presencia import directorio, escuchando
 from .receptores import Receptor, Receptores
@@ -50,6 +50,7 @@ _BLOQUEADO = "demasiados intentos: probá de nuevo en un minuto"
 _FUERA_DE_LINEA = "la radio está fuera de línea"
 _DEMASIADAS_OFERTAS = "demasiadas conexiones directas en el último minuto: probá de nuevo en un rato"
 _SIN_PUBLICADORA = "tu PC que publica no está en línea"
+_SIN_TURN_PARA_INVITADOS = "la radio no acepta invitados en este momento"
 
 
 def _error(status: int, texto: str) -> web.Response:
@@ -438,7 +439,7 @@ class Api:
         return respuesta
 
     def _fila_invitacion(self, request: web.Request, invitacion) -> dict:
-        """Lo que ve el dueño de una invitación suya. `oyentes` lo llena la PC con lo que informa (Task 6)."""
+        """Lo que ve el dueño de una invitación suya; `oyentes` es lo que informa la PC."""
         invitaciones = request.app[INVITACIONES]
         pc = next((p for p in self._cuentas.pcs_de(invitacion.cuenta_id) if p.id == invitacion.pc_id), None)
         receptor = self._receptor_de(invitacion)
@@ -446,7 +447,8 @@ class Api:
         return {"id": invitacion.id, "nombre": invitacion.nombre, "control": invitacion.control,
                 "vence_en": None if restante is None else int(restante),
                 "pc": invitacion.pc_id, "pc_nombre": pc.nombre if pc is not None else "",
-                "en_linea": receptor is not None and receptor.en_linea, "oyentes": 0}
+                "en_linea": receptor is not None and receptor.en_linea,
+                "oyentes": receptor.invitados.get(invitacion.id, 0) if receptor is not None and receptor.en_linea else 0}
 
     async def crear_invitacion(self, request: web.Request) -> web.Response:
         """`POST /api/invitaciones`: crea la invitación y devuelve el link, que solo se ve esta vez."""
@@ -569,6 +571,7 @@ class Api:
         if receptor.estado is None:
             return None
         radio = dict(receptor.estado)
+        radio.pop("invitados", None)       # el detalle por invitación es del centro de conexiones, no de la radio
         # de quién es la emisora que suena (la PC manda `sintonia`; la web lee `usuario`)
         radio["usuario"] = (radio.get("sintonia") or {}).get("usuario")
         if "aviso" in radio:
@@ -691,15 +694,26 @@ class Api:
     # --- audio directo por WebRTC ---
 
     async def webrtc_ice(self, request: web.Request) -> web.Response:
-        """Los `iceServers` para armar la conexión: STUN y, si el sitio tiene la clave de Cloudflare, TURN con credenciales
-        de 1 h. Nunca se guardan en el navegador."""
-        return web.json_response({"iceServers": await request.app[TURN].ice_servers(request[CUENTA].id)},
+        """Los `iceServers` para armar la conexión. A una cuenta: STUN y, si el sitio tiene la clave de Cloudflare, TURN con
+        credenciales de 1 h (`politica: all`). A un invitado: solo TURN, propio y de vida corta, y la web arma la conexión
+        solo por relevo (`politica: relay`); sin TURN, 503. Nunca se guardan en el navegador."""
+        invitacion = request.get(INVITACION)
+        if invitacion is not None:
+            if self._receptor(request) is None:         # con la PC fuera de línea no se gastan pedidos a Cloudflare
+                return _error(503, _FUERA_DE_LINEA)     # (cada invitación tiene un tope por hora)
+            servidores = await request.app[TURN].ice_servers_invitado(invitacion.id)
+            if servidores is None:
+                return _error(503, _SIN_TURN_PARA_INVITADOS)
+            return web.json_response({"iceServers": servidores, "politica": "relay"}, headers={"Cache-Control": "no-store"})
+        return web.json_response({"iceServers": await request.app[TURN].ice_servers(request[CUENTA].id), "politica": "all"},
                                  headers={"Cache-Control": "no-store"})
 
     async def webrtc(self, request: web.Request) -> web.Response:
         """Le pasa la oferta de la web al receptor elegido (o al de `?pc=`) como la orden `webrtc` y devuelve su respuesta
         `{ok, sdp}`. El sitio solo señaliza: el audio va directo de la PC al navegador. El SDP (de texto, hasta 16 KB) se
-        valida acá y otra vez en la PC, y no se loguea (trae direcciones IP). 10 ofertas por minuto y por cuenta."""
+        valida acá y otra vez en la PC, y no se loguea (trae direcciones IP). 10 ofertas por minuto y por cuenta (o por
+        invitación). Las de un invitado van marcadas con su invitación, con credenciales de TURN nuevas y propias, y la
+        respuesta de la PC sale solo con candidatos de relevo."""
         cuerpo, error = await _json(request, _MAX_CUERPO_WEBRTC)
         if error is not None:
             return error
@@ -714,11 +728,35 @@ class Api:
         if receptor is None:
             return _error(503, _FUERA_DE_LINEA)
         cuenta = request[CUENTA]
-        if not self._ofertas.disponible(cuenta.id):
+        invitacion = request.get(INVITACION)
+        clave = cuenta.id if invitacion is None else f"inv-{invitacion.id}"
+        if not self._ofertas.disponible(clave):
             return _error(429, _DEMASIADAS_OFERTAS)
-        self._ofertas.contar(cuenta.id)
-        status, respuesta = await receptor.orden("webrtc", sdp=sdp, ice_servers=await request.app[TURN].ice_servers(cuenta.id))
-        return web.json_response(respuesta, status=status)
+        self._ofertas.contar(clave)
+        if invitacion is None:
+            status, respuesta = await receptor.orden("webrtc", sdp=sdp, ice_servers=await request.app[TURN].ice_servers(cuenta.id))
+            return web.json_response(respuesta, status=status)
+        return await self._oferta_de_invitado(request, receptor, invitacion, sdp)
+
+    async def _oferta_de_invitado(self, request: web.Request, receptor: Receptor, invitacion: Invitacion,
+                                  sdp: str) -> web.Response:
+        invitaciones = self._invitaciones(request)
+        servidores = await request.app[TURN].ice_servers_invitado(invitacion.id)
+        if servidores is None:
+            return _error(503, _SIN_TURN_PARA_INVITADOS)
+        if invitaciones.vigente(invitacion.id) is None:         # la cortaron mientras se pedían las credenciales
+            return _error(401, "la invitación terminó")
+        campos = {"sdp": sdp, "ice_servers": servidores, "invitacion": invitacion.id}
+        restante = invitaciones.restante(invitacion)
+        if restante is not None:
+            campos["vence_en"] = max(1, math.ceil(restante))
+        status, respuesta = await receptor.orden("webrtc", **campos)
+        if status != 200:
+            return web.json_response(respuesta, status=status)
+        filtrada = solo_relevo(respuesta["sdp"])
+        if filtrada is None:
+            return _error(502, "la radio no pudo conectarse por TURN")
+        return web.json_response({"ok": True, "sdp": filtrada}, status=status)
 
     # --- cadenas y presencia ---
 

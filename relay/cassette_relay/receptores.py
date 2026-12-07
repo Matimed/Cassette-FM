@@ -95,6 +95,7 @@ _log = logging.getLogger("cassette_relay.receptores")
 
 TIPOS_LOGO = ("image/png", "image/jpeg", "image/webp", "image/gif")
 MAX_LOGO = 4 * 1024 * 1024
+MAX_INVITADOS_ESTADO = 10            # invitaciones distintas que la PC puede declarar en su estado
 # control: la cadena entera va en un solo mensaje. Con unos 300 bytes por tema, entran del orden de 50 000 temas en
 # total; la PC no manda una que pase de esto (avisa en su log)
 _MAX_MENSAJE = 16 * 1024 * 1024
@@ -324,6 +325,20 @@ class Receptor:
             return None
         hace = round(self._reloj() - self._aviso_desde)
         return {**aviso, "hace": hace} if hace < DURACION_AVISO else None
+
+    @property
+    def invitados(self) -> dict[int, int]:
+        """Los oyentes que la PC dice tener por invitación (`{id: cantidad}`, de su último estado). Solo se acepta un
+        objeto con hasta `MAX_INVITADOS_ESTADO` claves de dígitos y cantidades enteras de 0 a 10; con cualquier otra
+        cosa, `{}`: nada de lo que dice la PC es de fiar sin mirar."""
+        crudo = (self.estado or {}).get("invitados")
+        if not isinstance(crudo, dict) or len(crudo) > MAX_INVITADOS_ESTADO:
+            return {}
+        for clave, cuantos in crudo.items():
+            if (not isinstance(clave, str) or not clave.isascii() or not clave.isdigit() or len(clave) > 12
+                    or not isinstance(cuantos, int) or isinstance(cuantos, bool) or not 0 <= cuantos <= 10):
+                return {}
+        return {int(clave): cuantos for clave, cuantos in crudo.items()}
 
     def oyentes_declarados(self) -> int:
         """Los oyentes que la PC dice tener en su último estado (0 si no lo dijo bien)."""
@@ -636,6 +651,9 @@ class Receptor:
                          "hora": time.time(), "cadena": versiones["cadena"], "agendas": versiones["agendas"],
                          "agendas_propias": self._agendas_propias(),
                          "piezas": self._grupo.piezas is not None})
+        vigentes = self._grupo.invitaciones_vigentes(self.pc.id)
+        if vigentes is not None:                # la PC cierra las conexiones de invitados que no estén en la lista
+            conexion.mandar({"tipo": "invitaciones_vigentes", "ids": vigentes})
         conexion.mandar({"tipo": "demanda", "calidades": self.oyentes.pedidas()})
         self.difundir(*self._grupo.difusion())
         self._grupo.marcar_cambio()
@@ -1086,8 +1104,9 @@ class Receptores:
     def __init__(self, ajustes: Ajustes, cuentas: Cuentas, cadenas: Cadenas,
                  reloj: Callable[[], float] = time.monotonic, contar: Callable[[int], None] = lambda n: None,
                  piezas: Piezas | None = None, voces: Voces | None = None,
-                 contar_turn: Callable[[int], None] = lambda n: None):
+                 contar_turn: Callable[[int], None] = lambda n: None, invitaciones=None):
         self._a = ajustes
+        self._invitaciones = invitaciones              # las del sitio (`Invitaciones`); sin ellas no se manda su lista
         self.piezas = piezas                           # None: el sitio no tiene almacenamiento de piezas
         self.voces = voces                             # None: sin almacenamiento, sin voces
         self._contar = contar
@@ -1105,6 +1124,21 @@ class Receptores:
         cuentas.escuchar_bajas(self._bajas)
         cuentas.escuchar_publica(self._publica_nueva)
         cuentas.consultar_conexiones(self._conectada)
+
+    # --- invitaciones ---
+
+    def invitaciones_vigentes(self, pc_id: int) -> list[int] | None:
+        """Los ids de las invitaciones vigentes de esa PC (para la bienvenida); None si el sitio no tiene invitaciones."""
+        if self._invitaciones is None:
+            return None
+        return [i.id for i in self._invitaciones.vigentes_de_pc(pc_id)]
+
+    def cortar_invitacion(self, invitacion) -> None:
+        """Le avisa a la PC de la invitación (si está en línea) que la corte: la PC cierra las conexiones de esa
+        invitación. Si no está en línea no hace falta: al reconectar recibe la lista de las vigentes."""
+        receptor = self._por_pc.get(invitacion.pc_id)
+        if receptor is not None:
+            receptor.avisar({"tipo": "cortar_invitacion", "id": invitacion.id})
 
     # --- consultas ---
 

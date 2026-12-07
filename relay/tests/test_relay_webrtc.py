@@ -59,7 +59,7 @@ def test_sin_sesion_es_401_y_no_llega_nada_a_la_pc(relay):
 def test_ice_sin_turn_es_solo_stun_y_no_se_guarda(relay):
     sesion = entrar(relay, registrar(relay, "ana"))
     status, headers, cuerpo = relay.pedir("GET", "/api/webrtc/ice", headers=sesion)
-    assert status == 200 and json.loads(cuerpo) == {"iceServers": [{"urls": [STUN]}]}
+    assert status == 200 and json.loads(cuerpo) == {"iceServers": [{"urls": [STUN]}], "politica": "all"}
     assert STUN == "stun:stun.cloudflare.com:3478"
     assert headers["Cache-Control"] == "no-store"
 
@@ -72,7 +72,7 @@ def test_ice_con_turn_devuelve_lo_que_arma_turn(relay):
         return SERVIDORES
     relay.app[TURN].ice_servers = falso
     sesion = entrar(relay, registrar(relay, "ana"))
-    assert _json(relay.pedir("GET", "/api/webrtc/ice", headers=sesion)) == {"iceServers": SERVIDORES}
+    assert _json(relay.pedir("GET", "/api/webrtc/ice", headers=sesion)) == {"iceServers": SERVIDORES, "politica": "all"}
     assert llamadas == [relay.app[CUENTAS].por_usuario("ana").id]     # las credenciales se piden por cuenta
 
 
@@ -286,7 +286,7 @@ def test_al_llegar_al_tope_el_sitio_da_solo_stun_en_la_web_y_en_la_orden():
         token, sesion, ws = _pc(relay)
         relay.app[CONTADOR_TURN].sumar(1_000_000_000)
         assert esperar(lambda: relay.app[CONTADOR_TURN].agotado())
-        assert _json(relay.pedir("GET", "/api/webrtc/ice", headers=sesion)) == {"iceServers": [{"urls": [STUN]}]}
+        assert _json(relay.pedir("GET", "/api/webrtc/ice", headers=sesion)) == {"iceServers": [{"urls": [STUN]}], "politica": "all"}
         hilo = _responder(ws)
         assert _ofrecer(relay, sesion)[0] == 200
         hilo.hilo.join(2)

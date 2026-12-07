@@ -14,6 +14,7 @@ avisarle a la PC o revocarle el TURN) se anota con `escuchar_cortes`: se la llam
 import asyncio
 import hmac
 import logging
+import re
 import secrets
 import time
 from collections.abc import Callable
@@ -205,6 +206,59 @@ class Invitaciones:
         for invitacion in [i for i in self._por_id.values() if i.pc_id in pc_ids]:
             self._soltar(invitacion.id)
             self._avisar_corte(invitacion)
+
+
+_LINEA_CON_DIRECCION = re.compile(r"(.*?\bIN) (IP4|IP6) \S+")
+
+
+def _sin_direccion(texto: str) -> str:
+    """Una línea `… IN IP4 <dirección>` (`c=`, `o=`, `a=rtcp:`) con la dirección en cero: es la propia de quien armó el SDP."""
+    partes = _LINEA_CON_DIRECCION.fullmatch(texto)
+    if partes is None:
+        return texto
+    return f"{partes[1]} {partes[2]} {'0.0.0.0' if partes[2] == 'IP4' else '::'}"
+
+
+def _candidato_de_relevo(texto: str) -> str | None:
+    """El candidato si su tipo declarado (el campo que sigue a `typ`, en su lugar fijo) es `relay`, con su dirección
+    relacionada en cero; None si es de otro tipo o está mal formado."""
+    campos = texto.split(" ")
+    if len(campos) < 8 or campos[6] != "typ" or campos[7] != "relay":
+        return None
+    for i in range(8, len(campos) - 1, 2):
+        if campos[i] == "raddr":
+            campos[i + 1] = "0.0.0.0"
+        elif campos[i] == "rport":
+            campos[i + 1] = "0"
+    return " ".join(campos)
+
+
+def solo_relevo(sdp: str) -> str | None:
+    """El SDP solo con candidatos de relevo (`typ relay`): sin los `host` ni `srflx`, que traen la IP de la PC, y sin las
+    direcciones propias que quedan en el `c=`, el `o=`, el `a=rtcp:` y el `raddr` de los de relevo. Una sola
+    `a=end-of-candidates` por sección. None si no queda ningún candidato de relevo (con eso no hay conexión posible).
+    Lo demás no cambia. La PC aplica la misma regla a su respuesta (`webrtc_pc.solo_relevo_pc`): son dos capas."""
+    salida: list[str] = []
+    hay = fin_visto = False
+    for linea in sdp.splitlines(keepends=True):
+        texto = linea.rstrip("\r\n")
+        final = linea[len(texto):]
+        if texto.startswith("m="):
+            fin_visto = False
+        if texto.startswith("a=candidate:"):
+            candidato = _candidato_de_relevo(texto)
+            if candidato is None:
+                continue
+            hay = True
+            texto = candidato
+        elif texto == "a=end-of-candidates":
+            if fin_visto:
+                continue
+            fin_visto = True
+        elif texto.startswith(("c=", "o=", "a=rtcp:")):
+            texto = _sin_direccion(texto)
+        salida.append(texto + final)
+    return "".join(salida) if hay else None
 
 
 INVITACIONES = web.AppKey("invitaciones", Invitaciones)
