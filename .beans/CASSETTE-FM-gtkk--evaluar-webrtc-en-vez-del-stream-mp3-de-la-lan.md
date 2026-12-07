@@ -5,7 +5,7 @@ status: draft
 type: task
 priority: normal
 created_at: 2026-12-07T01:12:42Z
-updated_at: 2026-12-07T02:09:58Z
+updated_at: 2026-12-07T03:23:21Z
 parent: CASSETTE-FM-abja
 blocked_by:
     - CASSETTE-FM-ntqx
@@ -17,3 +17,7 @@ Contras: el receptor necesitaría aiortc/PyAV (hoy lan_receiver es solo bibliote
 
 
 **Decisión (06/12/2026):** opción A. No se toca la LAN hasta probar WebRTC (ntqx). Si anda bien, el servidor de la LAN ofrece WebRTC directo (sin el sitio) y el receptor lo usa si tiene aiortc; si no, sigue con el MP3. Revisar junto con CASSETTE-FM-hpwa, que puede cambiar el enfoque.
+
+
+
+07/12/2026: hpwa pasó a la etapa 10 (CASSETTE-FM-udiq); esta decisión se revisa ahí.
