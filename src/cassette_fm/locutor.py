@@ -147,6 +147,25 @@ class Locutor:
                 if self._hablando and self._en_voz is i:
                     self._cortar()
 
+    def vaciar(self, estacion: str | None = None) -> tuple[list[Intervencion], int, int]:
+        """Quita todas las intervenciones reservadas (o las de `estacion`) y borra sus clips, sin cortar ni tocar la que está
+        sonando ahora (queda hasta que termine y su clip también). Las voces compartidas salen del registro pero su archivo
+        no se borra acá (es del DJ compartido). Devuelve las quitadas, cuántos clips se borraron y cuántas se conservaron
+        (0 o 1: la que suena)."""
+        with self._lock:
+            sonando = self._en_voz if self._hablando else None
+            conservada = (sonando is not None and (estacion is None or sonando.estacion == estacion)
+                          and any(i is sonando for i in self._registro.todas()))
+            quitadas, clips = self._registro.vaciar(estacion, conservar=sonando)
+            quedan = []
+            for t, x in self._anclajes:
+                if any(x is i for i in quitadas):
+                    t.cancel()
+                else:
+                    quedan.append((t, x))
+            self._anclajes = quedan
+            return quitadas, clips, int(conservada)
+
     def audios_registrados(self) -> set:
         """Los archivos de las intervenciones registradas (el DJ compartido no borra los que todavía suenan por venir)."""
         with self._lock:

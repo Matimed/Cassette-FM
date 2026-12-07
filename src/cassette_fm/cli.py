@@ -244,6 +244,10 @@ def _armar_parser() -> argparse.ArgumentParser:
     pedir = dj_sub.add_parser("pedir", parents=[comun],
                               help="le pide una intervención real al servicio DJ para el próximo hueco")
     pedir.add_argument("--en", type=float, default=20.0, help="segundos mínimos de antelación (20)")
+    limpiar = dj_sub.add_parser("limpiar", parents=[comun],
+                                help="vacía las intervenciones reservadas del DJ (todas o las de una emisora), borra sus clips "
+                                     "y cancela el pedido en curso, sin parar la radio")
+    limpiar.add_argument("emisora", nargs="*", help="solo las de esta emisora (por defecto, todas)")
     modo = dj_sub.add_parser("modo", parents=[comun],
                              help="muestra o cambia cómo redacta el DJ: plantillas (por defecto), llm o "
                                   "apagado (la radio sigue sin locutor)")
@@ -306,6 +310,78 @@ def _ejecutar_dj(args, puerto: int) -> None:
         tema = Path(r["pista_destino"]).stem
         print(f"El DJ va a hablar en {r['en_segundos']:.0f} s, justo después de que arranque «{tema}» "
               f"en {r['estacion']}.")
+
+
+def _plural(n: int, singular: str, plural: str) -> str:
+    return f"{n} {singular if n == 1 else plural}"
+
+
+def _resumen_limpieza(r: dict) -> str:
+    cantidad = (f"{_plural(r['intervenciones'], 'intervención', 'intervenciones')} y "
+                f"{_plural(r['clips'], 'clip', 'clips')}")
+    verbo = "Se limpió" if r["intervenciones"] == 1 else "Se limpiaron"
+    donde = f"de «{r['estacion']}»" if r.get("estacion") else "de todas las emisoras"
+    texto = f"{verbo} {cantidad} {donde}."
+    if r.get("conservadas"):
+        texto += " Se dejó la que está sonando ahora."
+    if r.get("pedido_cancelado"):
+        texto += " Se canceló el pedido en curso del planificador."
+    return texto
+
+
+def _limpiar_sin_radio(rutas, texto: str | None) -> dict:
+    """`cassette dj limpiar` con la radio apagada: vacía `intervenciones.json`, borra sus clips (y los de las voces compartidas
+    en `runtime/voces`) y descarta el pedido en curso guardado del planificador. `_ErrorCli` si la emisora no existe."""
+    from cassette_fm import emisora_nueva
+    from cassette_fm.intervenciones import RegistroIntervenciones
+    registro = RegistroIntervenciones(rutas.intervenciones, rutas.clips)
+    nombre = None
+    if texto:
+        try:
+            conocidas = [e.get("nombre").strip() for e in emisora_nueva.leer_crudo(rutas.emisoras)
+                         if isinstance(e, dict) and isinstance(e.get("nombre"), str)]
+        except config.ErrorConfig:
+            conocidas = []
+        conocidas += [i.estacion for i in registro.todas() if i.estacion not in conocidas]     # también las de otras cadenas
+        try:
+            nombre = conocidas[emisora_nueva.buscar([{"nombre": c} for c in conocidas], texto)]
+        except config.ErrorConfig as e:
+            raise _ErrorCli(str(e))
+    quitadas, clips = registro.vaciar(nombre, carpetas_extra=(rutas.runtime / "voces",))
+    return {"estacion": nombre, "intervenciones": len(quitadas), "clips": clips, "conservadas": 0,
+            "pedido_cancelado": _descartar_pedido_guardado(rutas.planificador, nombre)}
+
+
+def _descartar_pedido_guardado(archivo: Path, nombre: str | None) -> bool:
+    """Saca el `en_curso` de `planificador.json` (si es de `nombre`, o de cualquiera sin nombre); no toca nada más."""
+    try:
+        datos = json.loads(archivo.read_text(encoding="utf-8"))
+        en_curso = datos.get("en_curso") if isinstance(datos, dict) else None
+        if not isinstance(en_curso, dict) or (nombre is not None and en_curso.get("estacion") != nombre):
+            return False
+        datos["en_curso"] = None
+        tmp = archivo.with_suffix(archivo.suffix + ".tmp")
+        tmp.write_text(json.dumps(datos, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, archivo)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def _dj_limpiar(args, rutas, puerto: int) -> int:
+    texto = " ".join(args.emisora).strip() or None
+    try:
+        try:
+            r = _llamar(puerto, "POST", "/dj/limpiar", {"estacion": texto} if texto else {})
+            print(_resumen_limpieza(r))
+        except _ServicioCaido:
+            r = _limpiar_sin_radio(rutas, texto)
+            print("La radio no está corriendo: se limpiaron directamente el archivo de intervenciones y los clips.")
+            print(_resumen_limpieza(r))
+    except _ErrorCli as e:
+        print(e, file=sys.stderr)
+        return 1
+    return 0
 
 
 def _emisora_de_otra_cadena(puerto: int, texto: str) -> tuple[str, str] | None:
@@ -1190,6 +1266,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.comando == "renombrar":
         return _renombrar(args, rutas, getattr(args, "puerto", cfg.puerto))
     puerto = getattr(args, "puerto", cfg.puerto)
+    if args.comando == "dj" and args.accion == "limpiar":
+        return _dj_limpiar(args, rutas, puerto)
     try:
         try:
             _ejecutar(args, puerto)

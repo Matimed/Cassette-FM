@@ -28,6 +28,7 @@ teléfono o los auriculares) o bajar el volumen a 0 es dejar de escuchar: cierra
 | `cassette rescan` | vuelve a leer `estaciones.json` y la música de cada emisora |
 | `cassette stop` / `start` | apaga o levanta todo (radio, Soloist, DJ y el contenedor de Ollama); `stop` libera la memoria, sobre todo la del DJ |
 | `cassette serve` | levanta el servicio a mano (sin systemd) |
+| `cassette dj limpiar [emisora]` | vacía las intervenciones reservadas del DJ (de todas las emisoras o de una), borra sus clips y cancela el pedido en curso, sin parar la radio (no toca la voz que está sonando; ver [`dj.md`](dj.md#limpiar-el-dj)) |
 
 Los comandos de emisoras ([`nueva`, `borrar`, `renombrar`, `icono`](#emisoras)), de Spotify
 ([`spotify login`, `spotify estado`](#spotify)), del DJ (`dj …`, ver [`dj.md`](dj.md)) y de acceso por red (`lan`,
@@ -367,6 +368,8 @@ esa voz) igual oye las voces que fabrican otros.
   anuncio del DJ: la voz hay que reservarla y fabricarla antes del corte, y no alcanza el tiempo.
 - **`cassette dj pedir`** en una emisora tuya publicada crea un **corte extra** que se reserva en el sitio y suena para todos.
   En una emisora ajena contesta «En una emisora ajena el DJ habla solo en sus cortes».
+- **`cassette dj limpiar [EMISORA]`** también borra las voces compartidas ya bajadas (y suelta el corte que tu PC estaba
+  fabricando) de esa emisora o de todas; las vuelve a traer el flujo normal si el sitio las reenvía (ver [`dj.md`](dj.md#limpiar-el-dj)).
 - **Cuánto cuesta.** Las voces pesan hasta 512 KB y se borran del sitio a los pocos minutos; cuentan en la cuota del
   almacenamiento de las piezas (si el sitio la corta, no hay voces nuevas). El sitio tiene topes por cuenta (una reserva a la vez
   por emisora, 60 por hora): si te los frena tu PC espera y vuelve a probar, sin avisos.

@@ -232,3 +232,60 @@ def test_quitar_estacion_salvo_compartidas_deja_las_voces_del_dj_compartido(ento
     r.agregar(compartida)
     assert r.quitar_estacion("E", salvo_compartidas=True) == [propia]
     assert r.todas() == [compartida]
+
+
+def test_vaciar_quita_todas_y_borra_solo_sus_clips(entorno):
+    nuevo, iv, _, archivo, clips = entorno
+    r = nuevo()
+    a, b = iv("A", 1100, 10), iv("B", 1100, 10)
+    r.agregar(a)
+    r.agregar(b)
+    ajeno = clips / "no-es-de-nadie.wav"
+    ajeno.write_bytes(b"x")
+    quitadas, borrados = r.vaciar()
+    assert sorted(i.id for i in quitadas) == sorted([a.id, b.id]) and borrados == 2
+    assert not a.audio.exists() and not b.audio.exists() and ajeno.exists()
+    assert r.todas() == [] and nuevo().todas() == []         # y quedó persistido
+
+
+def test_vaciar_una_estacion_deja_las_otras(entorno):
+    nuevo, iv, _, _, _ = entorno
+    r = nuevo()
+    a1, a2, b = iv("A", 1100, 10), iv("A", 1200, 10), iv("B", 1100, 10)
+    for i in (a1, a2, b):
+        r.agregar(i)
+    quitadas, borrados = r.vaciar("A")
+    assert {i.id for i in quitadas} == {a1.id, a2.id} and borrados == 2
+    assert r.todas() == [b] and b.audio.exists()
+
+
+def test_vaciar_conserva_la_indicada(entorno):
+    nuevo, iv, _, _, _ = entorno
+    r = nuevo()
+    sonando, otra = iv("A", 1000, 100), iv("A", 1200, 10)
+    r.agregar(sonando)
+    r.agregar(otra)
+    quitadas, borrados = r.vaciar(conservar=sonando)
+    assert quitadas == [otra] and borrados == 1
+    assert r.todas() == [sonando] and sonando.audio.exists()
+
+
+def test_vaciar_no_borra_clips_fuera_del_directorio_salvo_las_carpetas_extra(entorno, tmp_path):
+    nuevo, iv, _, _, _ = entorno
+    r = nuevo()
+    fuera = iv("A", 1100, 10, nombre="fuera.wav", dentro=False)
+    voces = tmp_path / "voces"
+    voces.mkdir()
+    voz = iv("A", 1200, 10, nombre="v.wav", dentro=False)
+    voz.audio.rename(voces / "v.wav")
+    voz = replace(voz, audio=voces / "v.wav", id="voz-x")
+    r.agregar(fuera)
+    r.agregar(voz)
+    quitadas, borrados = r.vaciar(carpetas_extra=(voces,))
+    assert len(quitadas) == 2 and borrados == 1
+    assert fuera.audio.exists() and not voz.audio.exists()
+
+
+def test_vaciar_sin_nada_no_falla(entorno):
+    nuevo, _, _, _, _ = entorno
+    assert nuevo().vaciar("A") == ([], 0)

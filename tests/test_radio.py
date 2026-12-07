@@ -524,6 +524,12 @@ class LocutorFalso:
     def vigentes(self):
         return list(self.registrados)
 
+    def vaciar(self, estacion=None):
+        self.llamadas.append(("vaciar", estacion))
+        quitadas = [i for i in self.registrados if estacion is None or i.estacion == estacion]
+        self.registrados = [i for i in self.registrados if i not in quitadas]
+        return quitadas, len(quitadas), getattr(self, "conservadas", 0)
+
 
 def con_dj(tmp_path, cfg=None, **kw):
     loc = LocutorFalso()
@@ -725,6 +731,10 @@ class PlanificadorFalso:
         self.pedidos.append(en_segundos)
         return {"id": "x", "estacion": "A", "inicio": 1.0, "en_segundos": en_segundos}
 
+    def limpiar(self, nombre=None):
+        self.linea.append(("planificador.limpiar", nombre))
+        return getattr(self, "cancela", False)
+
     def estado(self):
         return {"estacion": "A", "en_curso": None, "servicio": "ok", "error": None, "proximo_intento_en": None}
 
@@ -902,6 +912,9 @@ class PlanificadorDePedidos:
 
     def al_desencolado(self, clave):
         self.desencolados.append(clave)
+
+    def limpiar(self, nombre=None):
+        return False
 
 
 def _estacion(radio, nombre):
@@ -2735,6 +2748,10 @@ class DJCompartidoFalso:
         self.pedidos.append(en_segundos)
         return {"id": "extra", "estacion": "Rock", "inicio": 1.0, "en_segundos": en_segundos, "tema": "t"}
 
+    def olvidar_voces(self, clave=None):
+        self.llamadas.append(("olvidar_voces", clave))
+        return 2
+
     def estado(self):
         return {"emisora": "Rock", "en_curso": None}
 
@@ -3039,3 +3056,49 @@ def test_la_agenda_local_distinta_lleva_la_agenda_local_en_hora_del_sitio(tmp_pa
     solo_mio = Pedido(PEDIDO, EPOCA + 20.0)
     rep.al_cambiar_agenda(replace(radio.ajena_sonando()[1], pedidos=(solo_mio,)), solo_mio)
     assert comp.distinta is True and comp.local.pedidos == (solo_mio,) and comp.local.nombre == "Rock"
+
+
+def test_dj_limpiar_sin_dj_da_DJInactivo():
+    radio, _, _, _ = crear()
+    with pytest.raises(DJInactivo):
+        radio.dj_limpiar()
+
+
+def test_dj_limpiar_cancela_el_pedido_y_vacia_el_locutor_en_ese_orden(tmp_path):
+    radio, rep, loc, plan = crear_con_planificador(tmp_path)
+    radio.sintonizar("A")
+    radio.dj_probar(en_segundos=20.0)
+    radio.dj_probar(en_segundos=150.0)
+    plan.cancela = True
+    rep.llamadas.clear()
+    r = radio.dj_limpiar()
+    assert [l for l in rep.llamadas if l[0] in ("planificador.limpiar", "vaciar")] == [
+        ("planificador.limpiar", None), ("vaciar", None)]
+    assert r == {"estacion": None, "intervenciones": 2, "clips": 2, "conservadas": 0, "pedido_cancelado": True}
+    assert loc.registrados == []
+
+
+def test_dj_limpiar_una_emisora_resuelve_el_nombre_como_sintonizar(tmp_path):
+    radio, rep, loc, plan = crear_con_planificador(tmp_path)
+    radio.sintonizar("A")
+    radio.dj_probar(en_segundos=20.0)
+    r = radio.dj_limpiar("regue")                # un prefijo único: «Regueton 2000»
+    assert r["estacion"] == "Regueton 2000" and r["intervenciones"] == 0
+    assert ("vaciar", "Regueton 2000") in rep.llamadas and ("planificador.limpiar", "Regueton 2000") in rep.llamadas
+    assert len(loc.registrados) == 1             # la de A sigue
+
+
+def test_dj_limpiar_emisora_inexistente_no_toca_nada(tmp_path):
+    radio, rep, loc, plan = crear_con_planificador(tmp_path)
+    with pytest.raises(EstacionInexistente):
+        radio.dj_limpiar("Fantasma")
+    assert not [l for l in rep.llamadas if l[0] in ("planificador.limpiar", "vaciar")]
+
+
+def test_dj_limpiar_cuenta_tambien_los_archivos_de_voces_compartidas_y_las_conservadas(tmp_path):
+    comp = DJCompartidoFalso()
+    radio, rep, loc, plan, _, _ = crear_con_ajenas(tmp_path, fuentes={"Rock": "spotify"}, dj_compartido=comp)
+    loc.conservadas = 1
+    r = radio.dj_limpiar("Rock")
+    assert ("olvidar_voces", "Rock") in comp.llamadas
+    assert r["clips"] == 2 and r["conservadas"] == 1

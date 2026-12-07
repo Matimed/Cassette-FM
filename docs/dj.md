@@ -63,7 +63,28 @@ no responde, la música sigue igual: un único aviso en el log, reintentos con e
 | `cassette dj pedir [--en 30]` | le pide **ahora** una intervención real al servicio DJ para el primer tema que arranque en ≥ 20 s (o los que digas), sin esperar a la frecuencia |
 | `cassette dj probar` | registra un clip de tonos en el próximo hueco de la emisora sintonizada (a ≥ 20 s); para probar el *ducking* sin servicio |
 | `cassette dj probar --audio clip.wav --en 45` | usa tu propio clip (≤ la duración máxima) y una antelación de 45 s |
+| `cassette dj limpiar [EMISORA]` | vacía las intervenciones reservadas (todas, o solo las de esa emisora), borra sus clips y cancela el pedido en curso al servicio DJ, **sin parar la radio** (ver [Limpiar el DJ](#limpiar-el-dj)) |
 | `cassette dj modo [llm\|plantillas\|apagado]` | muestra o cambia cómo redacta el DJ (ver [Modos](#modos-plantillas-llm-o-apagado)) |
+
+### Limpiar el DJ
+
+`cassette dj limpiar` sirve cuando quedaron reservadas voces que ya no quieras (otra voz o idioma, un texto mal armado, una
+prueba) y no querés esperar a que suenen o venzan. Antes había que parar `cassette-fm` y borrar a mano `intervenciones.json`
+y los `.wav` de `~/.cache/cassette-fm/dj`.
+
+- Sin argumento limpia **todas** las emisoras; con `cassette dj limpiar "Rock 80"` (el nombre como en `cassette tune`, con o
+  sin comillas, y un prefijo único alcanza) solo esa. Una emisora que no existe da un error y código de salida 1.
+- Habla con la radio que está corriendo (el estado vive en memoria): vacía el registro, borra **solo** los clips de las
+  intervenciones quitadas, cancela el pedido en curso del planificador (también en el servicio DJ) y olvida cuándo fue la última
+  intervención de la emisora, así que el planificador vuelve a pedir una por el flujo normal (frecuencia y márgenes de siempre).
+- **No toca la que está sonando en ese momento**: sigue hasta el final y su clip se borra cuando vence. Lo que ya estaba por
+  pedirse (el anuncio de una petición todavía no enviado) tampoco se borra.
+- También se limpian las **voces compartidas** ya bajadas (`voz-…`, ver [`uso.md`](uso.md#las-voces-del-dj-en-las-emisoras-compartidas))
+  de esa(s) emisora(s): salen del registro y sus archivos se borran, y el corte que tu PC estaba fabricando se suelta. Nada se
+  vuelve a bajar solo: si el sitio las reenvía (al sintonizar o reconectar) entran como siempre.
+- Con la radio apagada limpia directamente `intervenciones.json`, los clips y el pedido en curso guardado de `planificador.json`,
+  y lo dice.
+- Termina con un resumen: `Se limpiaron 3 intervenciones y 3 clips de todas las emisoras.`
 
 ## Parámetros de `[dj]`
 

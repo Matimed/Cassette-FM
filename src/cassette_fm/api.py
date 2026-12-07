@@ -143,7 +143,7 @@ def crear_servidor(radio, host: str = "127.0.0.1", puerto: int = 7710,
 
         def do_POST(self):
             ruta = self.path.lstrip("/")
-            if ruta not in ACCIONES + ("sintonizar", "api/sintonizar", "volumen", "monitor", "dj/probar", "dj/pedir", "dj/modo"):
+            if ruta not in ACCIONES + ("sintonizar", "api/sintonizar", "volumen", "monitor", "dj/probar", "dj/pedir", "dj/modo", "dj/limpiar"):
                 self._error(404, f"ruta desconocida: {self.path}")
                 return
             respuesta = None
@@ -155,6 +155,8 @@ def crear_servidor(radio, host: str = "127.0.0.1", puerto: int = 7710,
                     respuesta = self._dj_pedir(datos)
                 elif ruta == "dj/modo":
                     respuesta = self._dj_modo(datos)
+                elif ruta == "dj/limpiar":
+                    respuesta = self._dj_limpiar(datos)
                 elif ruta == "api/sintonizar":
                     self._sintonizar_de_otra_cadena(datos)
                 elif ruta == "sintonizar":
@@ -212,6 +214,12 @@ def crear_servidor(radio, host: str = "127.0.0.1", puerto: int = 7710,
                 return radio.dj_modo(modo)
             except ValueError as e:
                 raise _SolicitudInvalida(str(e))
+
+        def _dj_limpiar(self, datos: dict) -> dict:
+            estacion = datos.get("estacion")
+            if estacion is not None and (not isinstance(estacion, str) or not estacion.strip()):
+                raise _SolicitudInvalida("'estacion' tiene que ser el nombre de una emisora (texto)")
+            return radio.dj_limpiar(estacion=estacion)
 
         def _dj_pedir(self, datos: dict) -> dict:
             en = datos.get("en_segundos", 20.0)

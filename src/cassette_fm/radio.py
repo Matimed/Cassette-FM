@@ -1250,6 +1250,23 @@ class Radio:
             self._requerir_propia()
         return self._planificador.pedir_ahora(en_segundos)
 
+    def dj_limpiar(self, estacion: str | None = None) -> dict:
+        """Vacía las intervenciones reservadas del DJ (todas, o las de `estacion`), borra sus clips y cancela el pedido en
+        curso del planificador (también en el servicio DJ), sin parar la radio. No toca la que está sonando. Las voces
+        compartidas bajadas de esas emisoras también se olvidan (si el sitio las reenvía, entran por el flujo de siempre).
+        `EstacionInexistente` si `estacion` no existe."""
+        if self._dj is None:
+            raise DJInactivo("el DJ está apagado")
+        with self._lock:
+            nombre = self._buscar(estacion).nombre if estacion else None
+        # primero lo que está por llegar (el pedido en curso), después lo reservado y por último los archivos compartidos
+        cancelado = self._planificador.limpiar(nombre) if self._planificador is not None else False
+        quitadas, clips, conservadas = self._dj.vaciar(nombre)
+        if self._compartido is not None:
+            clips += self._compartido.olvidar_voces(nombre)
+        return {"estacion": nombre, "intervenciones": len(quitadas), "clips": clips, "conservadas": conservadas,
+                "pedido_cancelado": bool(cancelado)}
+
     def dj_modo(self, nuevo: str | None = None) -> dict:
         """Muestra o cambia cómo redacta el servicio DJ (plantillas | llm)."""
         if self._planificador is None:

@@ -1601,3 +1601,71 @@ def test_con_tiempo_hasta_vence_y_hasta_la_voz_se_entrega(mundo):
     mundo.reloj.t = corte.inicio_tema - 20.0 - 10.0 - DESFASE
     mundo.dj.paso()
     assert len(mundo.puente.listas) == 1 and mundo.puente.soltados == []
+
+
+def _con_voz_bajada(mundo, usuario="juan", propia=False):
+    mundo.sintonizar(propia=propia, usuario=usuario)
+    corte = mundo.cortes()[0]
+    mundo.antes_del_corte(corte)
+    mundo.dj.al_voz(voz_de(corte, usuario))
+    mundo.dj.paso()
+    [(_, destino, _)] = mundo.bajados
+    return corte, destino
+
+
+def test_olvidar_voces_borra_el_archivo_y_la_voz_no_se_vuelve_a_bajar_sola(mundo):
+    corte, destino = _con_voz_bajada(mundo)
+    assert destino.exists() and len(mundo.locutor.registradas) == 1
+    mundo.locutor.quitadas.append(("juan/Rock", {f"voz-{corte.id}"}))      # lo que hizo el locutor al vaciar
+    assert mundo.dj.olvidar_voces("juan/Rock") == 1
+    assert not destino.exists() and mundo.dj.estado()["voces"] == 0
+    mundo.dj.paso()
+    mundo.dj.paso()
+    assert len(mundo.bajados) == 1 and len(mundo.locutor.registradas) == 1      # nadie la vuelve a bajar sola
+
+
+def test_olvidar_voces_deja_que_el_flujo_normal_la_vuelva_a_traer(mundo):
+    corte, destino = _con_voz_bajada(mundo)
+    mundo.locutor.quitadas.append(("juan/Rock", {f"voz-{corte.id}"}))
+    mundo.dj.olvidar_voces("juan/Rock")
+    mundo.dj.al_voz(voz_de(corte, "juan"))                                  # el sitio la vuelve a empujar
+    mundo.dj.paso()
+    assert len(mundo.bajados) == 2 and destino.exists() and len(mundo.locutor.registradas) == 2
+
+
+def test_olvidar_voces_deja_la_que_el_locutor_todavia_tiene(mundo):
+    corte, destino = _con_voz_bajada(mundo)           # sigue en el locutor (suena): no se pidió quitarla
+    assert mundo.dj.olvidar_voces("juan/Rock") == 0
+    assert destino.exists() and mundo.dj.estado()["voces"] == 1
+
+
+def test_olvidar_voces_de_una_emisora_no_toca_la_de_otra(mundo):
+    corte, destino = _con_voz_bajada(mundo)
+    mundo.locutor.quitadas.append(("juan/Rock", {f"voz-{corte.id}"}))
+    assert mundo.dj.olvidar_voces("ana/Pop") == 0 and mundo.dj.olvidar_voces("Rock") == 0
+    assert destino.exists()
+    assert mundo.dj.olvidar_voces(None) == 1 and not destino.exists()
+
+
+def test_olvidar_voces_descarta_las_que_estaban_por_bajar(mundo):
+    mundo.sintonizar(propia=False, usuario="juan")
+    corte = mundo.cortes()[0]
+    mundo.antes_del_corte(corte)
+    mundo.dj.al_voz(voz_de(corte, "juan"))
+    mundo.dj.procesar_eventos()
+    mundo.dj.olvidar_voces("juan/Rock")
+    mundo.dj.paso()
+    assert mundo.bajados == []
+
+
+def test_olvidar_voces_suelta_el_corte_en_curso_y_cancela_su_pedido(mundo):
+    mundo.sintonizar()
+    corte = mundo.cortes()[0]
+    mundo.antes_del_corte(corte)
+    mundo.dj.paso()
+    assert mundo.dj.estado()["en_curso"] is not None
+    mundo.dj.olvidar_voces("Rock")
+    assert mundo.dj.estado()["en_curso"] is None
+    mundo.dj.paso()
+    assert ("ana", "Rock", corte.id) in mundo.puente.soltados
+    assert mundo.cliente.cancelados[0] == mundo.cliente.enviados[0]["id"]

@@ -3,7 +3,7 @@ import logging
 import os
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -128,6 +128,20 @@ class RegistroIntervenciones:
             self._guardar()
             return sorted(quitadas, key=lambda i: i.inicio)
 
+    def vaciar(self, estacion: str | None = None, conservar: Intervencion | None = None,
+               carpetas_extra: Sequence[Path] = ()) -> tuple[list[Intervencion], int]:
+        """Quita todas las intervenciones (o las de `estacion`), menos `conservar` (la que está sonando), y borra sus clips;
+        persiste. Devuelve las quitadas y cuántos clips se borraron. Solo se borran los archivos de las intervenciones quitadas
+        y solo si están en el directorio de clips o en alguna de `carpetas_extra` (las voces compartidas viven en otra)."""
+        with self._lock:
+            quitadas = [i for i in self._items if (estacion is None or i.estacion == estacion) and i is not conservar]
+            if not quitadas:
+                return [], 0
+            self._items = [i for i in self._items if i not in quitadas]
+            borrados = sum(self._borrar_clip(i, carpetas_extra) for i in quitadas)
+            self._guardar()
+            return sorted(quitadas, key=lambda i: i.inicio), borrados
+
     def quitar(self, i: Intervencion) -> None:
         """Quita una sola (un anuncio que ya no va a sonar) y borra su clip; persiste."""
         with self._lock:
@@ -137,12 +151,17 @@ class RegistroIntervenciones:
             self._borrar_clip(i)
             self._guardar()
 
-    def _borrar_clip(self, i: Intervencion) -> None:
+    def _borrar_clip(self, i: Intervencion, carpetas_extra: Sequence[Path] = ()) -> bool:
+        """Borra el clip si está en el directorio de clips (o en `carpetas_extra`); True si existía y se borró."""
         try:
-            if i.audio.resolve().parent == self._dir_clips.resolve():
+            carpeta = i.audio.resolve().parent
+            if carpeta == self._dir_clips.resolve() or carpeta in [Path(c).resolve() for c in carpetas_extra]:
+                existia = i.audio.exists()
                 i.audio.unlink(missing_ok=True)
+                return existia
         except OSError:
             _log.warning("no se pudo borrar el clip %s", i.audio)
+        return False
 
     def _cargar(self) -> list[Intervencion]:
         try:

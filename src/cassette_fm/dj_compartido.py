@@ -434,6 +434,36 @@ class DJCompartido:
                         "en_segundos": inicio - ahora_s, "tema": pista.titulo}
         raise ValueError("no hay un tema con artista y título para dedicarle una intervención (que no caiga sobre otra voz)")
 
+    def olvidar_voces(self, clave: str | None = None) -> int:
+        """`cassette dj limpiar`: olvida las voces que esta PC tiene de la emisora `clave` (de todas, sin clave) y borra sus
+        archivos; las que estaban por bajar se descartan y el corte que se estaba fabricando se suelta (y su pedido al servicio
+        DJ se cancela). Se llama después de que el locutor sacó las suyas: una voz que todavía está registrada (la que suena)
+        se deja con su archivo. Nada se vuelve a bajar solo: si el sitio las reenvía (`voz`, `voces` al sintonizar o reconectar)
+        entran por el flujo de siempre. Devuelve cuántos archivos se borraron."""
+        self.procesar_eventos()
+        with self._lock:
+            registradas = self._locutor.audios_registrados() if hasattr(self._locutor, "audios_registrados") else set()
+            archivos = []
+            for c in [clave] if clave is not None else list(self._voces):
+                voces = self._voces.get(c, {})
+                for id_, v in list(voces.items()):
+                    if v.audio not in registradas:
+                        del voces[id_]
+                        archivos.append(v.audio)
+            self._por_bajar = [p for p in self._por_bajar if clave is not None and p.em.clave != clave]
+            t = self._trabajo
+            if t is not None and (clave is None or t.em.clave == clave):
+                self._soltar_trabajo()
+        borrados = 0
+        for a in archivos:
+            try:
+                if a.parent == self._carpeta and a.exists():
+                    a.unlink()
+                    borrados += 1
+            except OSError:
+                _log.warning("no se pudo borrar la voz %s", a)
+        return borrados
+
     def config(self, clave: str) -> ConfigDJ:
         """La config con la que se habla en esa emisora (la publicada pisando a la local): la usa el locutor."""
         dj = self._djs.get(clave)

@@ -158,6 +158,26 @@ class Planificador:
         if propias:
             self._locutor.quitar(nombre, propias)
 
+    def limpiar(self, nombre: str | None = None) -> bool:
+        """`cassette dj limpiar`: el pedido en curso de `nombre` (o el que sea, sin nombre) se cancela, también en el servicio DJ
+        (en la próxima vuelta), y se olvida cuándo fue su última intervención: la emisora vuelve a pedir una por el flujo normal.
+        No toca lo reservado en el locutor (de eso se ocupa quien llama) ni los anuncios de peticiones pendientes de pedir.
+        True si había un pedido en curso que cancelar."""
+        with self._lock:
+            nombres = {nombre} if nombre is not None else set(self._epoca) | set(self._ultima) | (
+                {self._estacion.nombre} if self._estacion is not None else set())
+            for n in nombres:
+                self._epoca[n] = self._epoca.get(n, 0) + 1       # un pedido a medio mandar se cancela al volver el POST
+                self._ultima.pop(n, None)
+                self._ultima_peticion.discard(n)
+            t = self._trabajo
+            cancelado = t is not None and (nombre is None or t.estacion == nombre)
+            if cancelado:
+                self._a_cancelar.append(t.id)
+                self._trabajo = None
+            self._guardar()
+            return cancelado
+
     def al_rescan(self, estaciones: Sequence[Estacion]) -> None:
         with self._lock:
             cambiadas = []

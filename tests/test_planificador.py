@@ -1332,3 +1332,68 @@ def test_el_planificador_ignora_las_voces_compartidas_al_decidir_si_ya_hay_una_v
     _voz_compartida(mundo, inicio=T0 + 100.0)
     mundo.p.paso()
     assert len(mundo.cliente.enviados) == 1
+
+
+def test_limpiar_cancela_el_pedido_en_curso_tambien_en_el_servicio(mundo):
+    _, pedido = sintonizar_y_pedir(mundo)
+    assert mundo.p.limpiar() is True
+    assert mundo.p.estado()["en_curso"] is None
+    assert json.loads(mundo.archivo.read_text())["en_curso"] is None
+    mundo.listo(pedido["id"])               # aunque el servicio ya lo tenga listo, no se registra
+    mundo.p.paso()
+    assert mundo.cliente.cancelados == [pedido["id"]]
+    assert mundo.locutor.registradas == []
+
+
+def test_limpiar_una_estacion_no_toca_el_pedido_de_otra(mundo):
+    _, pedido = sintonizar_y_pedir(mundo, "E")
+    assert mundo.p.limpiar("OTRA") is False
+    assert mundo.p.estado()["en_curso"]["id"] == pedido["id"]
+    mundo.p.paso()
+    assert mundo.cliente.cancelados == []
+
+
+def test_limpiar_la_estacion_del_pedido_en_curso_lo_cancela(mundo):
+    _, pedido = sintonizar_y_pedir(mundo, "E")
+    assert mundo.p.limpiar("E") is True
+    assert mundo.p.estado()["en_curso"] is None
+    mundo.p.paso()
+    assert mundo.cliente.cancelados == [pedido["id"]]
+
+
+def test_limpiar_cancela_tambien_el_anuncio_de_una_peticion_en_curso(mundo):
+    _, pedido = sintonizar_y_pedir(mundo)
+    mundo.p._trabajo.peticion = "antes"
+    assert mundo.p.limpiar("E") is True
+    assert mundo.p.estado()["en_curso"] is None
+
+
+def test_limpiar_con_un_pedido_a_medio_mandar_lo_cancela_al_volver_el_post(mundo):
+    mundo.p.al_sintonizar(estacion())
+    original = mundo.cliente.enviar
+
+    def enviar(pedido):
+        mundo.p.limpiar()                       # el usuario limpia durante el POST
+        return original(pedido)
+
+    mundo.cliente.enviar = enviar
+    mundo.p.paso()
+    assert mundo.p.estado()["en_curso"] is None
+    mundo.p.paso()
+    assert mundo.cliente.cancelados == [mundo.cliente.enviados[0]["id"]]
+
+
+def test_limpiar_olvida_la_ultima_intervencion_y_la_estacion_vuelve_a_pedir(mundo):
+    est, pedido = sintonizar_y_pedir(mundo)
+    mundo.listo(pedido["id"])
+    mundo.p.paso()                              # registrada
+    assert mundo.p._ultima
+    mundo.p.limpiar("E")
+    assert mundo.p._ultima == {}
+    mundo.registro.vaciar("E")
+    mundo.p.paso()
+    assert len(mundo.cliente.enviados) == 2     # el flujo normal pide una nueva
+
+
+def test_limpiar_sin_pedido_en_curso_devuelve_false(mundo):
+    assert mundo.p.limpiar() is False

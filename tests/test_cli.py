@@ -53,6 +53,10 @@ class RadioFalsa:
         return {"id": "x", "estacion": "Regueton 2000", "inicio": 1.0, "en_segundos": 31.2,
                 "tema": "Daddy Yankee - Gasolina"}
 
+    def dj_limpiar(self, estacion=None):
+        self._hacer("dj_limpiar", estacion=estacion)
+        return {"estacion": estacion, "intervenciones": 3, "clips": 2, "conservadas": 0, "pedido_cancelado": False}
+
     def sintonizar(self, nombre): self._hacer("sintonizar", nombre)
     def siguiente(self): self._hacer("siguiente")
     def saltar(self): self._hacer("saltar")
@@ -1734,3 +1738,113 @@ def test_borrar_renombrar_e_icono_escriben_con_el_lock_de_estaciones_json(tmp_pa
     assert main(["renombrar", "sing", "Cantemos"]) == 0
     assert main(["borrar", "cantemos"]) == 0
     assert visto == [True, True, True] and not _lock_tomado(r.emisoras)
+
+
+# --- cassette dj limpiar ---
+
+def test_dj_limpiar_todas_cuenta_lo_borrado(servicio, capsys):
+    assert main(["dj", "limpiar", "--puerto", servicio.puerto]) == 0
+    assert servicio.radio.llamadas == [("dj_limpiar", (), {"estacion": None})]
+    assert capsys.readouterr().out.strip() == "Se limpiaron 3 intervenciones y 2 clips de todas las emisoras."
+
+
+def test_dj_limpiar_una_emisora_con_espacios_sin_comillas(servicio, capsys):
+    assert main(["dj", "limpiar", "Regueton", "2000", "--puerto", servicio.puerto]) == 0
+    assert servicio.radio.llamadas == [("dj_limpiar", (), {"estacion": "Regueton 2000"})]
+    assert "de «Regueton 2000»" in capsys.readouterr().out
+
+
+def test_dj_limpiar_singular_y_avisa_de_lo_que_dejo(servicio, capsys, monkeypatch):
+    monkeypatch.setattr(servicio.radio, "dj_limpiar", lambda estacion=None: {
+        "estacion": None, "intervenciones": 1, "clips": 1, "conservadas": 1, "pedido_cancelado": True})
+    assert main(["dj", "limpiar", "--puerto", servicio.puerto]) == 0
+    salida = capsys.readouterr().out
+    assert "Se limpió 1 intervención y 1 clip" in salida
+    assert "la que está sonando" in salida and "pedido en curso" in salida
+
+
+def test_dj_limpiar_emisora_inexistente_da_error_y_codigo_1(servicio, capsys):
+    servicio.radio.error = EstacionInexistente("la estación 'X' no existe")
+    assert main(["dj", "limpiar", "X", "--puerto", servicio.puerto]) == 1
+    assert "no existe" in capsys.readouterr().err
+
+
+def _con_intervenciones(monkeypatch, tmp_path):
+    """Un registro en disco con una intervención de A y otra de B (clips en el directorio de clips), y la radio apagada."""
+    import json as _json
+    from cassette_fm.intervenciones import Intervencion, RegistroIntervenciones
+    r = _rutas_tmp(monkeypatch, tmp_path)
+    r.config.write_text("")
+    r.emisoras.write_text(_json.dumps([{"nombre": "Alfa"}, {"nombre": "Beta"}]))
+    r.clips.mkdir(parents=True)
+    registro = RegistroIntervenciones(r.intervenciones, r.clips)
+    clips = {}
+    for nombre, inicio in (("Alfa", 4e9), ("Beta", 4e9 + 100)):
+        clips[nombre] = r.clips / f"{nombre}.wav"
+        clips[nombre].write_bytes(b"x")
+        registro.agregar(Intervencion(f"id-{nombre}", nombre, inicio, 10.0, clips[nombre], "hola", "/m/t.mp3"))
+    ajeno = r.clips / "otro-archivo.txt"
+    ajeno.write_text("no es mio")
+    return r, clips, ajeno
+
+
+@pytest.fixture
+def puerto_libre():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return str(s.getsockname()[1])
+
+
+def test_dj_limpiar_sin_radio_limpia_el_archivo_y_los_clips_directamente(tmp_path, monkeypatch, capsys, puerto_libre):
+    import json as _json
+    r, clips, ajeno = _con_intervenciones(monkeypatch, tmp_path)
+    assert main(["dj", "limpiar", "--puerto", puerto_libre]) == 0
+    salida = capsys.readouterr().out
+    assert "La radio no está corriendo" in salida and "2 intervenciones y 2 clips" in salida
+    assert _json.loads(r.intervenciones.read_text()) == []
+    assert not clips["Alfa"].exists() and not clips["Beta"].exists() and ajeno.exists()
+
+
+def test_dj_limpiar_sin_radio_una_emisora_deja_las_otras(tmp_path, monkeypatch, capsys, puerto_libre):
+    import json as _json
+    r, clips, ajeno = _con_intervenciones(monkeypatch, tmp_path)
+    assert main(["dj", "limpiar", "alfa", "--puerto", puerto_libre]) == 0
+    assert "1 intervención y 1 clip de «Alfa»" in capsys.readouterr().out
+    assert [i["estacion"] for i in _json.loads(r.intervenciones.read_text())] == ["Beta"]
+    assert not clips["Alfa"].exists() and clips["Beta"].exists()
+
+
+def test_dj_limpiar_sin_radio_emisora_inexistente_no_toca_nada(tmp_path, monkeypatch, capsys, puerto_libre):
+    r, clips, _ = _con_intervenciones(monkeypatch, tmp_path)
+    assert main(["dj", "limpiar", "Gamma", "--puerto", puerto_libre]) == 1
+    assert "no hay ninguna emisora" in capsys.readouterr().err
+    assert clips["Alfa"].exists() and clips["Beta"].exists()
+
+
+def test_dj_limpiar_sin_radio_descarta_el_pedido_en_curso_guardado(tmp_path, monkeypatch, capsys, puerto_libre):
+    import json as _json
+    r, _, _ = _con_intervenciones(monkeypatch, tmp_path)
+    r.planificador.write_text(_json.dumps({"ultima": {}, "recientes": {"Alfa": ["x"]}, "apagado": False,
+                                           "en_curso": {"id": "a" * 32, "estacion": "Alfa"}}))
+    assert main(["dj", "limpiar", "Beta", "--puerto", puerto_libre]) == 0
+    assert _json.loads(r.planificador.read_text())["en_curso"] is not None        # era de otra emisora
+    assert main(["dj", "limpiar", "Alfa", "--puerto", puerto_libre]) == 0
+    guardado = _json.loads(r.planificador.read_text())
+    assert guardado["en_curso"] is None and guardado["recientes"] == {"Alfa": ["x"]}
+    assert "pedido en curso" in capsys.readouterr().out
+
+
+def test_dj_limpiar_sin_radio_borra_tambien_las_voces_compartidas(tmp_path, monkeypatch, capsys, puerto_libre):
+    from cassette_fm.intervenciones import Intervencion, RegistroIntervenciones
+    r, clips, _ = _con_intervenciones(monkeypatch, tmp_path)
+    voces = r.runtime / "voces"
+    voces.mkdir()
+    audio = voces / "0123456789abcdef.opus"
+    audio.write_bytes(b"x")
+    RegistroIntervenciones(r.intervenciones, r.clips).agregar(
+        Intervencion("voz-0123456789abcdef", "Alfa", 4e9 + 500, 5.0, audio, "(voz compartida)", "/m/t.mp3"))
+    sobrante = voces / "otra-cosa.opus"
+    sobrante.write_bytes(b"x")
+    assert main(["dj", "limpiar", "Alfa", "--puerto", puerto_libre]) == 0
+    assert not audio.exists() and sobrante.exists()
+    assert "2 intervenciones y 2 clips" in capsys.readouterr().out

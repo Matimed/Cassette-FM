@@ -47,6 +47,10 @@ class RadioFalsa:
         self._hacer("dj_pedir", en_segundos=en_segundos)
         return {"id": "x", "estacion": "A", "inicio": 1.0, "en_segundos": en_segundos, "tema": "Artista - Tema"}
 
+    def dj_limpiar(self, estacion=None):
+        self._hacer("dj_limpiar", estacion=estacion)
+        return {"estacion": estacion, "intervenciones": 3, "clips": 3, "conservadas": 0, "pedido_cancelado": True}
+
     def sintonizar(self, nombre): self._hacer("sintonizar", nombre)
     def siguiente(self): self._hacer("siguiente")
     def anterior(self): self._hacer("anterior")
@@ -252,6 +256,34 @@ def test_post_dj_pedir_valueerror_400(servidor):
 def test_post_dj_pedir_tipos_invalidos_400(servidor, cuerpo):
     assert pedir(servidor, "POST", "/dj/pedir", cuerpo)[0] == 400
     assert servidor.radio.llamadas == []
+
+
+def test_post_dj_limpiar_todas(servidor):
+    codigo, cuerpo = pedir(servidor, "POST", "/dj/limpiar")
+    assert codigo == 200 and cuerpo["intervenciones"] == 3 and cuerpo["pedido_cancelado"] is True
+    assert servidor.radio.llamadas == [("dj_limpiar", (), {"estacion": None})]
+
+
+def test_post_dj_limpiar_una_emisora(servidor):
+    assert pedir(servidor, "POST", "/dj/limpiar", {"estacion": "A"})[0] == 200
+    assert servidor.radio.llamadas == [("dj_limpiar", (), {"estacion": "A"})]
+
+
+@pytest.mark.parametrize("cuerpo", [{"estacion": 3}, {"estacion": ""}, {"estacion": True}])
+def test_post_dj_limpiar_tipos_invalidos_400(servidor, cuerpo):
+    assert pedir(servidor, "POST", "/dj/limpiar", cuerpo)[0] == 400
+    assert servidor.radio.llamadas == []
+
+
+def test_post_dj_limpiar_emisora_inexistente_404(servidor):
+    servidor.radio.error = EstacionInexistente("la estación 'X' no existe")
+    codigo, cuerpo = pedir(servidor, "POST", "/dj/limpiar", {"estacion": "X"})
+    assert codigo == 404 and "no existe" in cuerpo["error"]
+
+
+def test_post_dj_limpiar_dj_apagado_409(servidor):
+    servidor.radio.error = DJInactivo("apagado")
+    assert pedir(servidor, "POST", "/dj/limpiar")[0] == 409
 
 
 def test_get_dj_modo(servidor):

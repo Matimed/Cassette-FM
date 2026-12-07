@@ -686,3 +686,55 @@ def test_reubicar_la_que_ya_esta_anclada_la_vuelve_a_anclar_en_su_momento_nuevo(
     mundo.locutor.registrar(i)                             # anclada para dentro de 5 s
     mundo.locutor.reubicar(replace(i, inicio=i.inicio - 4.8))
     assert esperar(lambda: mundo.voz.cargas())             # ahora sale a los ~0,2 s
+
+
+def test_vaciar_quita_todo_menos_lo_que_esta_sonando_y_borra_sus_clips(mundo):
+    mundo.locutor.al_sintonizar("E")
+    sonando = mundo.iv(T0 - 2)
+    mundo.locutor.registrar(sonando)
+    assert mundo.locutor.hablando
+    futura, otra, pedida = mundo.iv(T0 + 100), mundo.iv(T0 + 100, estacion="B"), mundo.iv(T0 + 300, peticion="antes")
+    for i in (futura, otra, pedida):
+        mundo.locutor.registrar(i)
+    quitadas, clips, conservadas = mundo.locutor.vaciar()
+    assert {i.id for i in quitadas} == {futura.id, otra.id, pedida.id} and clips == 3 and conservadas == 1
+    assert mundo.locutor.hablando and (("stop",), {}) not in mundo.voz.comandos
+    assert mundo.registro.todas() == [sonando] and sonando.audio.exists()
+    assert not futura.audio.exists() and not otra.audio.exists()
+
+
+def test_vaciar_una_estacion_no_toca_las_otras_ni_corta_la_voz_de_otra(mundo):
+    mundo.locutor.al_sintonizar("E")
+    habla = mundo.iv(T0 - 2)
+    mundo.locutor.registrar(habla)
+    a, b = mundo.iv(T0 + 100, estacion="A"), mundo.iv(T0 + 100, estacion="B")
+    mundo.locutor.registrar(a)
+    mundo.locutor.registrar(b)
+    quitadas, clips, conservadas = mundo.locutor.vaciar("A")
+    assert quitadas == [a] and clips == 1 and conservadas == 0
+    assert mundo.locutor.hablando and set(i.id for i in mundo.registro.todas()) == {habla.id, b.id}
+
+
+def test_vaciar_cancela_los_anclajes_pendientes(mundo):
+    mundo.locutor.al_sintonizar("E")
+    mundo.locutor.registrar(mundo.iv(T0 + 100, destino="/m/t.mp3"))
+    mundo.reloj.t = T0 + 99.96
+    mundo.locutor.pista_iniciada(Pista(Path("/m/t.mp3"), 200, "t"), "E")
+    mundo.locutor.vaciar("E")
+    time.sleep(0.2)
+    assert not mundo.voz.cargas() and not mundo.locutor.hablando
+
+
+def test_vaciar_sin_nada_devuelve_ceros(mundo):
+    assert mundo.locutor.vaciar() == ([], 0, 0)
+
+
+def test_vaciar_no_borra_el_clip_de_una_voz_compartida_fuera_del_directorio(mundo, tmp_path):
+    voces = tmp_path / "voces"
+    voces.mkdir()
+    audio = voces / "abc.opus"
+    audio.write_bytes(b"x")
+    voz = Intervencion("voz-abc", "E", T0 + 100, 10.0, audio, "(voz compartida)", "/m/t.mp3")
+    mundo.locutor.registrar(voz)
+    quitadas, clips, _ = mundo.locutor.vaciar("E")
+    assert quitadas == [voz] and clips == 0 and audio.exists()      # el archivo es del DJ compartido
