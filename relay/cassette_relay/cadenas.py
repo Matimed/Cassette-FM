@@ -26,6 +26,7 @@ _MAX_ISRC = 20
 _MAX_DJ = 50                 # voz e idioma
 _MAX_VERSION = 200
 _MAX_ID = 40                 # el id de un pedido de la agenda
+_MAX_DURACION = 86_400       # s: un tema de más de un día no existe
 _URI = re.compile(r"spotify:track:[A-Za-z0-9]{22}")
 _ID = re.compile(r"[0-9a-f]{32}")           # el id de un tema MP3: HMAC de la ruta, recortado
 TIPOS = ("spotify", "mp3")
@@ -54,7 +55,7 @@ def _tema(t: object, tipo: str = "spotify") -> dict | None:
     clave, patron, otra = ("uri", _URI, "id") if tipo == "spotify" else ("id", _ID, "uri")
     ident, duracion = t.get(clave), t.get("duracion")
     if (not (isinstance(ident, str) and patron.fullmatch(ident)) or otra in t
-            or not _numero(duracion) or duracion <= 0):
+            or not _numero(duracion) or not 0 < duracion <= _MAX_DURACION):
         return None
     # el artista también puede faltar: `CatalogoSpotify` lo deja en None si la pista no trae artistas
     if (not _texto(t.get("titulo"), _MAX_TEXTO) or not _texto(t.get("artista"), _MAX_TEXTO, nulo=True)
@@ -287,13 +288,16 @@ class Cadenas:
     async def agenda(self, cuenta_id: int, mensaje: object) -> bool:
         """Guarda la agenda entera de una emisora de la cadena, **solo si el sitio todavía no tiene una**: es la migración
         de una PC con agendas locales y la de una emisora nueva. Desde ahí el sitio es el árbitro y la agenda cambia con
-        `operar`: una agenda entera de más se ignora con un aviso al log. False si no vale, si la emisora no está o si
+        `operar`: una agenda entera de más se ignora con un aviso al log. Los pedidos que trae pierden el `de` (la PC no
+        dice quién pidió: queda None) y reciben ids nuevos, no los suyos. False si no vale, si la emisora no está o si
         no se guardó por eso."""
+        from .agenda_compartida import _id_nuevo          # ese módulo importa este: se trae al usarlo
         limpia = validar_agenda(mensaje)
         if limpia is None:
             return False
         nombre = limpia["emisora"]
-        agenda = {"corrimiento": limpia["corrimiento"], "pedidos": limpia["pedidos"]}
+        pedidos = [{"id": _id_nuevo(), "inicio": p["inicio"], "tema": p["tema"], "de": None} for p in limpia["pedidos"]]
+        agenda = {"corrimiento": limpia["corrimiento"], "pedidos": pedidos}
         async with self._lock(cuenta_id):
             if not self._existe(cuenta_id) or nombre not in self._emisoras.get(cuenta_id, {}):
                 return False
@@ -315,8 +319,10 @@ class Cadenas:
         `nombre` de la cuenta `cuenta_dueno`, con la hora del sitio. Con el lock de la cuenta guarda la agenda nueva
         (con la versión de su contenido) y avisa `"agenda"`. Devuelve la agenda guardada (`{"version", "corrimiento",
         "pedidos"}`, y con `pedido_encolado` también `"pedido"`, el id del pedido nuevo) o el motivo del rechazo
-        (ver `agenda_compartida.aplicar`; `"no_existe"` si la emisora no está). El `saltar` de quien no es el dueño no
-        vale: un oyente salta solo su copia."""
+        (ver `agenda_compartida.aplicar`). Además de esos, `"no_existe"` (la emisora no está), `"sin_agenda"` (el sitio
+        todavía no tiene la de la emisora: la PC dueña la publica entera al conectar, y hasta entonces no se opera) y
+        `"cerrada"` (la emisora no acepta pedidos y quien pide no es el dueño; se mira acá, con el catálogo actual). El
+        `saltar` de quien no es el dueño no vale: un oyente salta solo su copia."""
         # los módulos de acá abajo importan este: se traen al usarlos
         from .agenda_compartida import aplicar
         from .presencia import version
@@ -326,7 +332,11 @@ class Cadenas:
             catalogo = self.catalogo_de(cuenta_dueno, nombre)
             if not self._existe(cuenta_dueno) or catalogo is None:
                 return "no_existe"
-            actual = self.agenda_de(cuenta_dueno, nombre) or {"corrimiento": 0.0, "pedidos": []}
+            if op.get("op") == "pedido_encolado" and not es_dueno and catalogo.get("peticiones", True) is False:
+                return "cerrada"
+            actual = self.agenda_de(cuenta_dueno, nombre)
+            if actual is None:
+                return "sin_agenda"
             nueva = aplicar(actual, op, de, self._reloj(), catalogo, es_dueno)
             if isinstance(nueva, str):
                 return nueva

@@ -68,10 +68,18 @@ def test_encolado_deja_los_pedidos_por_inicio():
 def test_segundo_pendiente_del_mismo_oyente_rechaza_tope():
     primera = encolar(vacia())
     assert encolar(primera, inicio=AHORA + 900) == "tope"
-    # otro oyente sí puede, y uno que ya empezó el suyo (inicio <= ahora) también
+    # otro oyente sí puede, y uno cuyo pedido ya terminó también
     assert isinstance(encolar(primera, de="carla", inicio=AHORA + 900), dict)
-    empezado = con_pedido(inicio=AHORA - 5)
-    assert isinstance(encolar(empezado, inicio=AHORA + 900), dict)
+    terminado = con_pedido(inicio=AHORA - 300)
+    assert isinstance(encolar(terminado, inicio=AHORA + 900), dict)
+
+
+def test_un_pedido_que_esta_sonando_cuenta_para_el_tope():
+    sonando = con_pedido(inicio=AHORA - 1, duracion=200.0)
+    assert encolar(sonando, inicio=AHORA + 900) == "tope"
+    assert isinstance(encolar(sonando, de="carla", inicio=AHORA + 900), dict)
+    casi_terminado = con_pedido(inicio=AHORA - 199, duracion=200.0)
+    assert encolar(casi_terminado, inicio=AHORA + 900) == "tope"
 
 
 def test_el_dueno_no_tiene_tope():
@@ -157,11 +165,20 @@ def test_empezo_no_corrige_mas_de_120_segundos():
 
 def test_empezo_tiene_que_ser_cerca_del_reloj_del_sitio():
     """Nadie va empujando un pedido de a 120 s: lo que "empezó" empezó cerca de ahora."""
-    agenda = con_pedido(inicio=AHORA + 200)
+    agenda = con_pedido(inicio=AHORA + 30)
     assert aplicar(agenda, op("pedido_empezo", id="p1", inicio=AHORA + 150), "beto", AHORA, catalogo(),
                    False) == "invalida"
-    assert isinstance(aplicar(agenda, op("pedido_empezo", id="p1", inicio=AHORA + 100), "beto", AHORA, catalogo(),
+    assert isinstance(aplicar(agenda, op("pedido_empezo", id="p1", inicio=AHORA + 120), "beto", AHORA, catalogo(),
                               False), dict)
+
+
+def test_empezo_de_un_pedido_lejano_es_invalido():
+    """Un pedido que no es inminente ni empezó no se puede mover (ni al pasado): a lo sumo 30 s antes de su hora."""
+    lejano = con_pedido(inicio=AHORA + 100)
+    assert aplicar(lejano, op("pedido_empezo", id="p1", inicio=AHORA), "carla", AHORA, catalogo(), False) == "invalida"
+    inminente = con_pedido(inicio=AHORA + 30)
+    assert isinstance(aplicar(inminente, op("pedido_empezo", id="p1", inicio=AHORA), "carla", AHORA, catalogo(), False),
+                      dict)
 
 
 def test_empezo_de_uno_que_no_existe():

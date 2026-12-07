@@ -27,6 +27,7 @@ MAX_DURACION_PEDIDO = 600.0          # s: lo más largo que puede pedir alguien 
 MAX_ANTICIPO = 3600.0                # s: cuánto en el futuro puede quedar el inicio de un pedido
 MAX_ATRASO = 30.0                    # s: cuánto en el pasado
 MAX_CORRECCION = 120.0               # s: cuánto puede corregir `pedido_empezo` el inicio de un pedido
+MAX_INMINENTE = 30.0                 # s: desde cuánto antes de su hora se puede decir que un pedido empezó
 MAX_SALTO = 30.0                     # s: cuánto se puede apartar el `en` de un `saltar` del reloj del sitio
 _MAX_ID = 40
 
@@ -201,7 +202,7 @@ def _agenda(estacion: _Estacion) -> dict:
 
 def aplicar(agenda: dict, op: dict, de: str, ahora: float, catalogo: dict, es_dueno: bool) -> dict | str:
     """La agenda nueva (`{"corrimiento", "pedidos"}`) que resulta de aplicar `op` (la limpia de `validar_operacion`) de
-    parte de `de`, o el motivo del rechazo: `"tope"` (ya tiene un pedido pendiente), `"largo"` (más de 600 s), `"lleno"`,
+    parte de `de`, o el motivo del rechazo: `"tope"` (ya tiene un pedido sin terminar), `"largo"` (más de 600 s), `"lleno"`,
     `"no_existe"` (el pedido no está) o `"invalida"` (no se puede hacer). `ahora` es el reloj del sitio. Con
     `pedido_encolado`, el resultado trae además `"pedido"`: el id que se le dio. Los pedidos vencidos se pliegan por su
     duración nominal."""
@@ -229,7 +230,7 @@ def _op_encolar(estacion: _Estacion, op: dict, de: str, ahora: float, es_dueno: 
         return "largo"
     if len(estacion.pedidos) >= MAX_PEDIDOS:
         return "lleno"
-    if not es_dueno and any(p.de == de and p.inicio > ahora for p in estacion.pedidos):
+    if not es_dueno and any(p.de == de and p.inicio + p.pista.duracion > ahora for p in estacion.pedidos):
         return "tope"
     nuevo = _Pedido(_id_nuevo(), _Pista(tema["uri"], float(tema["duracion"])), inicio, tema, de)
     return {**_agenda(replace(estacion, pedidos=estacion.pedidos + (nuevo,))), "pedido": nuevo.id}
@@ -249,8 +250,10 @@ def _op_empezo(estacion: _Estacion, op: dict, ahora: float) -> dict | str:
     if pedido is None:
         return "no_existe"
     inicio = op.get("inicio")
-    # un pedido "empieza" ahora: ni corre lejos de lo agendado ni lejos del reloj del sitio (así nadie lo va empujando)
-    if (not _numero(inicio) or abs(inicio - pedido.inicio) > MAX_CORRECCION or abs(inicio - ahora) > MAX_CORRECCION):
+    # un pedido "empieza" ahora: ni corre lejos de lo agendado ni lejos del reloj del sitio (así nadie lo va empujando),
+    # y solo si ya es inminente o ya empezó (un pedido lejano no se puede mover al pasado)
+    if (not _numero(inicio) or pedido.inicio > ahora + MAX_INMINENTE or abs(inicio - pedido.inicio) > MAX_CORRECCION
+            or abs(inicio - ahora) > MAX_CORRECCION):
         return "invalida"
     return _agenda(replace(estacion, pedidos=tuple(replace(p, inicio=inicio) if p.id == pedido.id else p
                                                    for p in estacion.pedidos)))

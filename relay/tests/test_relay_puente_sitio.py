@@ -149,9 +149,11 @@ def test_publica_cadena_y_agendas_al_conectar(relay, puente):
     assert [t["uri"] for t in rock.catalogo["temas"]] == [tema(1).uri, tema(2).uri]
     assert rock.catalogo["dj"] == {"voz": "ef_dora", "idioma": "es"}
     assert rock.agenda["corrimiento"] == 12.5
-    assert rock.agenda["pedidos"] == [{"inicio": 1_800_000_000.0, "tema": {
+    # el sitio le pone id nuevo a cada pedido y no sabe quién lo pidió (la PC no lo dice)
+    assert [(p["inicio"], p["de"], len(p["id"])) for p in rock.agenda["pedidos"]] == [(1_800_000_000.0, None, 16)]
+    assert rock.agenda["pedidos"][0]["tema"] == {
         "uri": tema(9).uri, "duracion": 209.0, "titulo": "Artista - Tema 9", "artista": "Artista", "cancion": "Tema 9",
-        "album": "Disco", "isrc": None}}]
+        "album": "Disco", "isrc": None}
     assert jazz.agenda == {"corrimiento": 0.0, "pedidos": []}
     assert _con_estado(relay, token) and _receptor(relay, token).estado["oyentes"] == 2
     assert p.info()["usuario"] == "ana" and p.info()["publica"] is True and p.info()["conectado"]

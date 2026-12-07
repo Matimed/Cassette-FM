@@ -478,7 +478,7 @@ class Receptor:
 
     async def _operacion(self, conexion: _Control, mensaje: dict) -> None:
         """`operacion` de la PC: un cambio en la agenda de una emisora (de la cuenta de esta PC o de otra en la que está
-        sintonizada). Con a lo sumo `max_operaciones_minuto` por minuto y PC. Siempre se contesta con `operacion_hecha`,
+        sintonizada). Con a lo sumo `max_operaciones_minuto` por minuto y PC (también cuentan las que no valen). Siempre se contesta con `operacion_hecha`,
         salvo que ni siquiera traiga un `id`. Quien pide es el `de` del pedido: lo pone el sitio, no el mensaje."""
         ident = mensaje.get("id")
         if not _texto(ident, _MAX_ID):
@@ -488,10 +488,6 @@ class Receptor:
         def responder(**campos) -> None:
             conexion.mandar({"tipo": "operacion_hecha", "id": ident, **campos})
 
-        op = validar_operacion(mensaje)
-        if op is None:
-            responder(ok=False, error="invalida")
-            return
         ahora = self._reloj()
         recientes = self._operaciones
         while recientes and ahora - recientes[0] >= _VENTANA:
@@ -500,7 +496,11 @@ class Receptor:
             self._avisar_poco("operacion de más", f"más de {self._a.max_operaciones_minuto} operaciones por minuto")
             responder(ok=False, error="muchas")
             return
-        recientes.append(ahora)
+        recientes.append(ahora)                  # cuentan también las que no valen: contestarlas cuesta
+        op = validar_operacion(mensaje)
+        if op is None:
+            responder(ok=False, error="invalida")
+            return
         quien, dueno = self._cuentas.cuenta(self.pc.cuenta_id), self._cuentas.por_usuario(op["usuario"])
         catalogo = self._cadenas.catalogo_de(dueno.id, op["emisora"]) if dueno is not None else None
         if quien is None or catalogo is None:
@@ -510,9 +510,6 @@ class Receptor:
         if not es_dueno:
             if sintonia_de(self) != (op["usuario"], op["emisora"]):
                 responder(ok=False, error="no_sintonizado")
-                return
-            if op["op"] == "pedido_encolado" and catalogo.get("peticiones", True) is False:
-                responder(ok=False, error="cerrada")
                 return
         try:
             resultado = await self._cadenas.operar(dueno.id, op["emisora"], op, quien.usuario, es_dueno)

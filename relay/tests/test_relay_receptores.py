@@ -4,6 +4,7 @@ import json
 import logging
 import time
 import urllib.parse
+from unittest.mock import ANY
 
 import aiohttp
 import pytest
@@ -699,6 +700,12 @@ async def publicar(m, cuenta, *nombres, version_cadena="v1"):
     assert await m.cadenas.publicar(cuenta.id, cadena(version_cadena, *[emisora(n) for n in nombres]))
 
 
+async def con_agenda(m, cuenta, *nombres):
+    """Lo que hace la PC dueña al conectar: le deja al sitio la agenda (vacía) de cada emisora; sin ella no se opera."""
+    for nombre in nombres or ("Rock",):
+        assert await m.cadenas.agenda(cuenta.id, agenda(nombre, "a0", corrimiento=0.0, pedidos=[]))
+
+
 async def sintonizada(m, token, usuario, emisora_, **extra):
     """La PC en línea, ya con una `sintonia` en el estado que el sitio recibió."""
     ws = await m.pc_en_linea(token, sintonia=sintonia(usuario, emisora_), **extra)
@@ -759,7 +766,8 @@ def test_pedir_emisora_devuelve_catalogo_y_agenda():
             "tipo": "emisora", "id": "p1", "ok": True, "usuario": "ana", "emisora": "Rock",
             "catalogo": {"tipo": "spotify", "dj": {"voz": "es-AR-TomasNeural", "idioma": "es"}, "peticiones": True,
                          "temas": [tema()]},
-            "agenda": {"version": "a1", "corrimiento": 12.5, "pedidos": [{"inicio": 30, "tema": tema()}]},
+            "agenda": {"version": "a1", "corrimiento": 12.5,
+                       "pedidos": [{"id": ANY, "inicio": 30, "tema": tema(), "de": None}]},
             "desfase_dueno": 2.5}
         sin_agenda = await pedir(ws, "ana", "Jazz", "p2")
         assert sin_agenda["id"] == "p2" and sin_agenda["ok"] is True and sin_agenda["agenda"] is None
@@ -858,7 +866,7 @@ def test_agenda_nueva_a_los_sintonizados():
         recibido = await recibir(ws_beto, "agenda_ajena")
         assert recibido == {"tipo": "agenda_ajena", "usuario": "ana", "emisora": "Rock",
                             "agenda": {"version": "a2", "corrimiento": 12.5,
-                                       "pedidos": [{"inicio": 30, "tema": tema()}]}}
+                                       "pedidos": [{"id": ANY, "inicio": 30, "tema": tema(), "de": None}]}}
         await no_llega(ws_carla, "agenda_ajena")
         await no_llega(ws_ana, "agenda_ajena")
     correr(escenario, con_cadenas)
@@ -1310,6 +1318,7 @@ def test_oyente_sintonizado_encola_y_todos_reciben_agenda_ajena():
         _, _, tok_carla = await m.cuenta("carla")
         _, _, tok_dani = await m.cuenta("dani")
         await publicar(m, ana, "Rock", "Jazz")
+        await con_agenda(m, ana, "Rock", "Jazz")
         ws_ana = await sintonizada(m, tok_ana, "ana", "Rock")
         ws_beto = await sintonizada(m, tok_beto, "ana", "Rock")
         ws_dani = await sintonizada(m, tok_dani, "ana", "Rock")
@@ -1333,6 +1342,7 @@ def test_el_dueno_recibe_agenda_propia():
         ana, _, tok_ana = await m.cuenta("ana")
         _, _, tok_beto = await m.cuenta("beto")
         await publicar(m, ana, "Rock")
+        await con_agenda(m, ana)
         ws_ana = await m.pc_en_linea(tok_ana, sintonia=sintonia("ana", "Jazz"))    # ni siquiera está en esa emisora
         ws_beto = await sintonizada(m, tok_beto, "ana", "Rock")
         await operar(ws_beto, "o1", "pedido_encolado", **encolado())
@@ -1366,12 +1376,13 @@ def test_no_sintonizado_no_opera():
         _, _, tok_beto = await m.cuenta("beto")
         _, _, tok_carla = await m.cuenta("carla")
         await publicar(m, ana, "Rock", "Jazz")
+        await con_agenda(m, ana, "Rock", "Jazz")
         ws_beto = await sintonizada(m, tok_beto, "ana", "Jazz")                   # en otra emisora
         ws_carla = await m.pc_en_linea(tok_carla)                                # en ninguna
         for ws in (ws_beto, ws_carla):
             hecha = await operar(ws, "o1", "pedido_encolado", **encolado())
             assert hecha == {"tipo": "operacion_hecha", "id": "o1", "ok": False, "error": "no_sintonizado"}
-        assert m.cadenas.agenda_de(ana.id, "Rock") is None
+        assert m.cadenas.agenda_de(ana.id, "Rock") == {"version": ANY, "corrimiento": 0.0, "pedidos": []}
     correr(escenario, con_cadenas)
 
 
@@ -1380,11 +1391,12 @@ def test_peticiones_cerradas_rechaza_al_oyente():
         ana, _, tok_ana = await m.cuenta("ana")
         _, _, tok_beto = await m.cuenta("beto")
         assert await m.cadenas.publicar(ana.id, cadena("v1", emisora("Rock", peticiones=False)))
+        await con_agenda(m, ana)
         ws_ana = await sintonizada(m, tok_ana, "ana", "Rock")
         ws_beto = await sintonizada(m, tok_beto, "ana", "Rock")
         hecha = await operar(ws_beto, "o1", "pedido_encolado", **encolado())
         assert hecha == {"tipo": "operacion_hecha", "id": "o1", "ok": False, "error": "cerrada"}
-        assert m.cadenas.agenda_de(ana.id, "Rock") is None
+        assert m.cadenas.agenda_de(ana.id, "Rock")["pedidos"] == []
         assert (await operar(ws_ana, "o2", "pedido_encolado", **encolado()))["ok"] is True       # el dueño pide igual
     correr(escenario, con_cadenas)
 
@@ -1394,6 +1406,7 @@ def test_tope_de_un_pendiente_y_el_dueno_sin_tope():
         ana, _, tok_ana = await m.cuenta("ana")
         _, _, tok_beto = await m.cuenta("beto")
         await publicar(m, ana, "Rock")
+        await con_agenda(m, ana)
         ws_ana = await sintonizada(m, tok_ana, "ana", "Rock")
         ws_beto = await sintonizada(m, tok_beto, "ana", "Rock")
         assert (await operar(ws_beto, "o1", "pedido_encolado", **encolado()))["ok"] is True
@@ -1410,13 +1423,17 @@ def test_sacar_y_empezar_un_pedido_por_su_id():
         ana, _, tok_ana = await m.cuenta("ana")
         _, _, tok_beto = await m.cuenta("beto")
         await publicar(m, ana, "Rock")
+        await con_agenda(m, ana)
         ws_beto = await sintonizada(m, tok_beto, "ana", "Rock")
         ws_ana = await sintonizada(m, tok_ana, "ana", "Rock")
-        inicio = time.time() + 60
+        inicio = time.time() + 20
         ident = (await operar(ws_beto, "o1", "pedido_encolado", **encolado(inicio=inicio)))["pedido"]
         hecha = await operar(ws_beto, "o2", "pedido_empezo", id=ident, inicio=inicio + 4)
         assert hecha["ok"] is True
         assert m.cadenas.agenda_de(ana.id, "Rock")["pedidos"][0]["inicio"] == inicio + 4
+        lejano = (await operar(ws_ana, "l1", "pedido_encolado", **encolado(inicio=time.time() + 100)))["pedido"]
+        assert (await operar(ws_beto, "l2", "pedido_empezo", id=lejano, inicio=time.time()))["error"] == "invalida"
+        assert (await operar(ws_ana, "l3", "pedido_sacado", id=lejano))["ok"] is True
         assert (await operar(ws_beto, "o3", "pedido_sacado", id="no-existe"))["error"] == "no_existe"
         assert (await operar(ws_ana, "o4", "pedido_sacado", id=ident))["ok"] is True          # el dueño saca lo de otro
         assert m.cadenas.agenda_de(ana.id, "Rock")["pedidos"] == []
@@ -1428,13 +1445,15 @@ def test_saltar_de_un_oyente_no_vale_el_del_dueno_si():
         ana, _, tok_ana = await m.cuenta("ana")
         _, _, tok_beto = await m.cuenta("beto")
         await publicar(m, ana, "Rock")
+        await con_agenda(m, ana)
         ws_ana = await sintonizada(m, tok_ana, "ana", "Rock")
         ws_beto = await sintonizada(m, tok_beto, "ana", "Rock")
+        antes = m.cadenas.agenda_de(ana.id, "Rock")["version"]
         assert (await operar(ws_beto, "o1", "saltar", en=time.time())) == {
             "tipo": "operacion_hecha", "id": "o1", "ok": False, "error": "invalida"}
-        assert m.cadenas.agenda_de(ana.id, "Rock") is None
+        assert m.cadenas.agenda_de(ana.id, "Rock")["version"] == antes
         assert (await operar(ws_ana, "o2", "saltar", en=time.time()))["ok"] is True
-        assert m.cadenas.agenda_de(ana.id, "Rock") is not None
+        assert m.cadenas.agenda_de(ana.id, "Rock")["version"] != antes
     correr(escenario, con_cadenas)
 
 
@@ -1443,6 +1462,7 @@ def test_de_lo_pone_el_sitio():
         ana, _, tok_ana = await m.cuenta("ana")
         _, _, tok_beto = await m.cuenta("beto")
         await publicar(m, ana, "Rock")
+        await con_agenda(m, ana)
         ws_beto = await sintonizada(m, tok_beto, "ana", "Rock")
         hecha = await operar(ws_beto, "o1", "pedido_encolado", de="otro", **encolado())
         assert hecha["ok"] is True
@@ -1455,6 +1475,7 @@ def test_operacion_mal_formada_o_de_algo_que_no_existe():
         ana, _, tok_ana = await m.cuenta("ana")
         _, _, tok_beto = await m.cuenta("beto")
         await publicar(m, ana, "Rock")
+        await con_agenda(m, ana)
         ws_beto = await sintonizada(m, tok_beto, "ana", "Rock")
         mala = await operar(ws_beto, "o1", "pedido_encolado", tema=tema(uri="no"), inicio=1)
         assert mala == {"tipo": "operacion_hecha", "id": "o1", "ok": False, "error": "invalida"}
@@ -1465,7 +1486,7 @@ def test_operacion_mal_formada_o_de_algo_que_no_existe():
         await ws_beto.send_json({"tipo": "operacion", "op": "saltar", "usuario": "ana", "emisora": "Rock", "en": 1})
         await no_llega(ws_beto, "operacion_hecha")
         assert not ws_beto.closed
-        assert m.cadenas.agenda_de(ana.id, "Rock") is None
+        assert m.cadenas.agenda_de(ana.id, "Rock")["pedidos"] == []
     correr(escenario, con_cadenas)
 
 
@@ -1475,6 +1496,7 @@ def test_operaciones_de_mas_dan_muchas():
     async def escenario(m):
         ana, _, tok_ana = await m.cuenta("ana")
         await publicar(m, ana, "Rock")
+        await con_agenda(m, ana)
         ws = await sintonizada(m, tok_ana, "ana", "Rock")
         for n in range(30):
             assert (await operar(ws, f"o{n}", "saltar", en=time.time()))["ok"] is True
@@ -1487,11 +1509,65 @@ def test_operaciones_de_mas_dan_muchas():
     correr(escenario, con_cadenas, reloj=lambda: ahora[0])
 
 
+def test_las_operaciones_invalidas_tambien_cuentan_para_el_tope():
+    ahora = [1000.0]
+
+    async def escenario(m):
+        ana, _, tok_ana = await m.cuenta("ana")
+        await publicar(m, ana, "Rock")
+        await con_agenda(m, ana)
+        ws = await sintonizada(m, tok_ana, "ana", "Rock")
+        for n in range(30):
+            assert (await operar(ws, f"o{n}", "borrar_todo"))["error"] == "invalida"
+        de_mas = await operar(ws, "o30", "saltar", en=time.time())            # una buena, pero ya van 30 en el minuto
+        assert de_mas == {"tipo": "operacion_hecha", "id": "o30", "ok": False, "error": "muchas"}
+        assert (await operar(ws, "o31", "borrar_todo"))["error"] == "muchas"
+        ahora[0] += 59.9
+        assert (await operar(ws, "o32", "saltar", en=time.time()))["error"] == "muchas"
+        ahora[0] += 0.1                                      # a los 60 s de la primera vuelven a valer (ventana deslizante)
+        assert (await operar(ws, "o33", "saltar", en=time.time()))["ok"] is True
+    correr(escenario, con_cadenas, reloj=lambda: ahora[0])
+
+
+def test_oyente_de_otra_emisora_de_otro_dueno_no_opera_en_esta():
+    async def escenario(m):
+        ana, _, tok_ana = await m.cuenta("ana")
+        carla, _, tok_carla = await m.cuenta("carla")
+        _, _, tok_beto = await m.cuenta("beto")
+        await publicar(m, ana, "Rock")
+        await publicar(m, carla, "Rock")
+        await con_agenda(m, ana)
+        ws_beto = await sintonizada(m, tok_beto, "carla", "Rock")            # la Rock de Carla, no la de Ana
+        hecha = await operar(ws_beto, "o1", "pedido_encolado", **encolado())
+        assert hecha == {"tipo": "operacion_hecha", "id": "o1", "ok": False, "error": "no_sintonizado"}
+        assert m.cadenas.agenda_de(ana.id, "Rock")["pedidos"] == []
+    correr(escenario, con_cadenas)
+
+
+def test_operar_antes_de_que_la_pc_duena_publique_la_agenda_da_sin_agenda():
+    async def escenario(m):
+        ana, _, tok_ana = await m.cuenta("ana")
+        _, _, tok_beto = await m.cuenta("beto")
+        await publicar(m, ana, "Rock")
+        ws_ana = await sintonizada(m, tok_ana, "ana", "Rock")
+        ws_beto = await sintonizada(m, tok_beto, "ana", "Rock")
+        for ws, ident, tipo, campos in ((ws_beto, "o1", "pedido_encolado", encolado()),
+                                        (ws_ana, "o2", "saltar", {"en": time.time()})):
+            hecha = await operar(ws, ident, tipo, **campos)
+            assert hecha == {"tipo": "operacion_hecha", "id": ident, "ok": False, "error": "sin_agenda"}
+        assert m.cadenas.agenda_de(ana.id, "Rock") is None
+        await ws_ana.send_json(agenda("Rock", "a1", pedidos=[]))               # la PC dueña la publica al conectar
+        assert (await recibir(ws_beto, "agenda_ajena"))["agenda"]["version"] == "a1"
+        assert (await operar(ws_beto, "o3", "pedido_encolado", **encolado()))["ok"] is True
+    correr(escenario, con_cadenas)
+
+
 def test_el_tope_de_operaciones_es_por_receptor():
     async def escenario(m):
         ana, _, tok_ana = await m.cuenta("ana")
         _, _, tok_beto = await m.cuenta("beto")
         await publicar(m, ana, "Rock")
+        await con_agenda(m, ana)
         ws_ana = await sintonizada(m, tok_ana, "ana", "Rock")
         ws_beto = await sintonizada(m, tok_beto, "ana", "Rock")
         for n in range(31):

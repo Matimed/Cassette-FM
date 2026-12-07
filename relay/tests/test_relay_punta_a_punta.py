@@ -9,7 +9,7 @@ import urllib.parse
 
 import pytest
 
-from ayudas_relay import (AJUSTES_RAPIDOS, CADENAS, CODIGO, CUENTAS, RECEPTORES, RelayEnHilo, abrir_link, cadena, cookie_de,
+from ayudas_relay import (AJUSTES_RAPIDOS, CADENAS, CODIGO, CUENTAS, RECEPTORES, RelayEnHilo, abrir_link, agenda, cadena, cookie_de,
                           emisora, esperar, pc_en_linea, recibir_tipo, registrar, tema)
 from cassette_fm import cuenta
 from cassette_fm.config import Rutas
@@ -242,6 +242,8 @@ def test_punta_a_punta_el_oyente_encola_y_el_dueno_recibe_la_agenda(relay):
     ws_ana.send(json.dumps(cadena("v1", emisora("Rock"))))
     cuenta_ana = relay.en_loop(lambda: relay.app[CUENTAS].por_usuario("ana").id)
     assert esperar(lambda: relay.en_loop(lambda: relay.app[CADENAS].nombres_de(cuenta_ana)) == ["Rock"])
+    ws_ana.send(json.dumps(agenda("Rock", "a0", corrimiento=0.0, pedidos=[])))        # la PC dueña la publica al conectar
+    assert esperar(lambda: relay.en_loop(lambda: relay.app[CADENAS].agenda_de(cuenta_ana, "Rock")) is not None)
     ws_beto = pc_en_linea(relay, tok_beto, sintonia={"usuario": "ana", "emisora": "Rock"})
     try:
         inicio = time.time() + 300

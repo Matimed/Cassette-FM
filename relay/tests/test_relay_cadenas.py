@@ -3,6 +3,7 @@ import copy
 import dataclasses
 import json
 import logging
+from unittest.mock import ANY
 
 import pytest
 
@@ -116,6 +117,8 @@ def test_validar_cadena_admite_cadena_vacia():
     {"version": "v", "emisoras": [emisora(temas=[tema(duracion=True)])]},
     {"version": "v", "emisoras": [emisora(temas=[tema(duracion="200")])]},
     {"version": "v", "emisoras": [emisora(temas=[tema(duracion=10**400)])]},
+    {"version": "v", "emisoras": [emisora(temas=[tema(duracion=1e308)])]},
+    {"version": "v", "emisoras": [emisora(temas=[tema(duracion=86400.5)])]},
     {"version": "v", "emisoras": [emisora(temas=[tema(titulo=None)])]},
     {"version": "v", "emisoras": [emisora(temas=[tema(titulo="t" * 301)])]},
     {"version": "v", "emisoras": [emisora(temas=[tema(artista="t" * 301)])]},
@@ -159,6 +162,7 @@ def test_validar_agenda_deja_solo_lo_conocido():
     agenda(corrimiento=float("inf")), agenda(corrimiento=10**400),
     agenda(pedidos=[{"inicio": 10**400, "tema": tema()}]),
     agenda(pedidos=[{"inicio": 1, "tema": tema(duracion=10**400)}]),
+    agenda(pedidos=[{"inicio": 1, "tema": tema(duracion=1e308)}]),
     agenda(pedidos="no"), agenda(pedidos=["no"]), agenda(pedidos=[{"inicio": 1}]),
     agenda(pedidos=[{"inicio": "1", "tema": tema()}]), agenda(pedidos=[{"inicio": float("nan"), "tema": tema()}]),
     agenda(pedidos=[{"inicio": True, "tema": tema()}]),
@@ -218,7 +222,7 @@ def test_publicar_guarda_y_sobrevive_a_un_cargar_nuevo():
         assert otra.icono(1, "Rock") == ("i1", "image/png", PNG)
         assert otra.emisoras_de(1) == antes
         jazz = otra.emisoras_de(1)[1]
-        assert jazz.agenda == {"corrimiento": 12.5, "pedidos": [{"inicio": 30, "tema": tema()}]}
+        assert jazz.agenda == {"corrimiento": 12.5, "pedidos": [{"id": ANY, "inicio": 30, "tema": tema(), "de": None}]}
         assert jazz.catalogo == {"tipo": "spotify", "dj": {"voz": "es-AR-TomasNeural", "idioma": "es"}, "peticiones": True,
                                 "temas": [tema()]}
     asyncio.run(escenario())
@@ -479,7 +483,7 @@ def test_catalogo_y_agenda_de():
         assert cadenas.agenda_de(1, "Rock") is None                       # sin agenda todavía
         assert await cadenas.agenda(1, agenda("Rock", "a1"))
         assert cadenas.agenda_de(1, "Rock") == {"version": "a1", "corrimiento": 12.5,
-                                                "pedidos": [{"inicio": 30, "tema": tema()}]}
+                                                "pedidos": [{"id": ANY, "inicio": 30, "tema": tema(), "de": None}]}
         assert cadenas.catalogo_de(2, "Rock") is None and cadenas.catalogo_de(1, "Otra") is None
         assert cadenas.agenda_de(1, "Jazz") is None
     correr_cadenas(escenario)
@@ -720,6 +724,11 @@ def operar_ana(cadenas, op, de="beto", es_dueno=False, **campos):
     return cadenas.operar(1, "Rock", {"op": op, "usuario": "ana", "emisora": "Rock", **campos}, de, es_dueno)
 
 
+async def con_agenda(cadenas, nombre="Rock", cuenta=1):
+    """Lo que hace la PC dueña al conectar: le manda al sitio la agenda de la emisora (vacía) para que se pueda operar."""
+    assert await cadenas.agenda(cuenta, agenda(nombre, "a0", corrimiento=0.0, pedidos=[]))
+
+
 def correr_con_reloj(escenario, reloj):
     async def principal():
         almacen = AlmacenMemoria()
@@ -737,6 +746,7 @@ def test_operar_guarda_la_agenda_con_su_version_y_avisa():
         avisos = []
         cadenas.escuchar_cambios(lambda cuenta, que, nombre: avisos.append((cuenta, que, nombre)))
         assert await cadenas.publicar(1, cadena("v1", emisora("Rock")))
+        await con_agenda(cadenas)
         avisos.clear()
         r = await operar_ana(cadenas, "pedido_encolado", tema=tema(), inicio=AHORA + 300)
         assert isinstance(r, dict) and len(r["pedido"]) == 16
@@ -766,6 +776,8 @@ def test_operar_rechazado_no_toca_nada():
     async def escenario(almacen, cadenas):
         avisos = []
         assert await cadenas.publicar(1, cadena("v1", emisora("Rock"), emisora_mp3("Carpeta")))
+        await con_agenda(cadenas)
+        await con_agenda(cadenas, "Carpeta")
         cadenas.escuchar_cambios(lambda cuenta, que, nombre: avisos.append(que))
         assert await operar_ana(cadenas, "pedido_encolado", tema=tema(), inicio=AHORA + 300) != "tope"
         avisos.clear()
@@ -785,16 +797,19 @@ def test_operar_rechazado_no_toca_nada():
 def test_saltar_de_un_oyente_no_vale_en_el_sitio():
     async def escenario(almacen, cadenas):
         assert await cadenas.publicar(1, cadena("v1", emisora("Rock")))
+        await con_agenda(cadenas)
+        antes = cadenas.agenda_de(1, "Rock")
         assert await operar_ana(cadenas, "saltar", en=AHORA) == "invalida"
-        assert cadenas.agenda_de(1, "Rock") is None
+        assert cadenas.agenda_de(1, "Rock") == antes
         r = await operar_ana(cadenas, "saltar", de="ana", es_dueno=True, en=AHORA)
-        assert isinstance(r, dict) and cadenas.agenda_de(1, "Rock") is not None
+        assert isinstance(r, dict) and cadenas.agenda_de(1, "Rock") != antes
     correr_con_reloj(escenario, lambda: AHORA)
 
 
 def test_operar_de_una_cuenta_que_se_borra_no_deja_nada():
     async def escenario(almacen, cadenas):
         assert await cadenas.publicar(1, cadena("v1", emisora("Rock")))
+        await con_agenda(cadenas)
         cadenas._existe = lambda cuenta_id: False
         assert await operar_ana(cadenas, "pedido_encolado", tema=tema(), inicio=AHORA + 300) == "no_existe"
     correr_con_reloj(escenario, lambda: AHORA)
@@ -812,3 +827,54 @@ def test_agenda_entera_solo_si_el_sitio_no_tiene(caplog):
     caplog.set_level(logging.WARNING, logger="cassette_relay")
     correr_con_reloj(escenario, lambda: AHORA)
     assert "ya la tiene" in caplog.text
+
+
+def test_operar_sin_agenda_da_sin_agenda_y_la_de_la_pc_entra_despues():
+    async def escenario(almacen, cadenas):
+        avisos = []
+        assert await cadenas.publicar(1, cadena("v1", emisora("Rock")))
+        cadenas.escuchar_cambios(lambda cuenta, que, nombre: avisos.append(que))
+        for op, de, dueno, campos in (("pedido_encolado", "beto", False, {"tema": tema(), "inicio": AHORA + 300}),
+                                      ("pedido_sacado", "beto", False, {"id": "x"}),
+                                      ("saltar", "ana", True, {"en": AHORA})):
+            assert await operar_ana(cadenas, op, de=de, es_dueno=dueno, **campos) == "sin_agenda"
+        assert cadenas.agenda_de(1, "Rock") is None and avisos == [] and await almacen.emisoras() != []
+        assert [e.agenda for e in await almacen.emisoras()] == [None]
+        assert await cadenas.agenda(1, agenda("Rock", "a1"))                 # la PC dueña la publica al conectar
+        assert isinstance(await operar_ana(cadenas, "pedido_encolado", tema=tema(), inicio=AHORA + 300), dict)
+    correr_con_reloj(escenario, lambda: AHORA)
+
+
+def test_la_agenda_entera_de_la_pc_pierde_el_de_y_estrena_ids():
+    async def escenario(almacen, cadenas):
+        assert await cadenas.publicar(1, cadena("v1", emisora("Rock")))
+        pedidos = [{"id": "repetido", "inicio": AHORA + 100, "tema": tema(), "de": "inventado"},
+                   {"id": "repetido", "inicio": AHORA + 200, "tema": tema(), "de": "ana"},
+                   {"inicio": AHORA + 300, "tema": tema()}]
+        assert await cadenas.agenda(1, agenda("Rock", "a1", pedidos=pedidos))
+        guardados = cadenas.agenda_de(1, "Rock")["pedidos"]
+        assert [p["de"] for p in guardados] == [None, None, None]
+        assert [p["inicio"] for p in guardados] == [AHORA + 100, AHORA + 200, AHORA + 300]
+        assert len({p["id"] for p in guardados}) == 3 and "repetido" not in {p["id"] for p in guardados}
+        assert all(len(p["id"]) == 16 for p in guardados)
+        otra = Cadenas(almacen)                                              # y es lo que quedó en la base
+        await otra.cargar()
+        assert otra.agenda_de(1, "Rock")["pedidos"] == guardados
+    correr_con_reloj(escenario, lambda: AHORA)
+
+
+def test_operar_con_las_peticiones_cerradas_rechaza_al_oyente_y_deja_pasar_al_dueno():
+    async def escenario(almacen, cadenas):
+        assert await cadenas.publicar(1, cadena("v1", emisora("Rock", peticiones=False)))
+        await con_agenda(cadenas)
+        antes = cadenas.agenda_de(1, "Rock")
+        assert await operar_ana(cadenas, "pedido_encolado", tema=tema(), inicio=AHORA + 300) == "cerrada"
+        assert cadenas.agenda_de(1, "Rock") == antes
+        assert isinstance(await operar_ana(cadenas, "pedido_encolado", de="ana", es_dueno=True, tema=tema(),
+                                           inicio=AHORA + 300), dict)
+        # vale el catálogo actual: si se abre o se cierra, el oyente lo nota en su próxima operación
+        assert await cadenas.publicar(1, cadena("v2", emisora("Rock", peticiones=True)))
+        assert isinstance(await operar_ana(cadenas, "pedido_encolado", tema=tema(), inicio=AHORA + 400), dict)
+        assert await cadenas.publicar(1, cadena("v3", emisora("Rock", peticiones=False)))
+        assert await operar_ana(cadenas, "pedido_encolado", de="carla", tema=tema(), inicio=AHORA + 500) == "cerrada"
+    correr_con_reloj(escenario, lambda: AHORA)
