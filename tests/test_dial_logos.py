@@ -46,7 +46,7 @@ def test_fila_dial_sin_actual():
 
 def test_tecla_dial():
     esperado = {"Left": "anterior", "Right": "siguiente", "Up": "cadenaAnterior", "Down": "cadenaSiguiente",
-                "Escape": "cerrar", "Return": "cerrar", "space": "alternar"}
+                "Escape": "cerrar", "Return": "cerrar", "space": "alternar", "s": "saltar"}
     for nombre, accion in esperado.items():
         assert L.tecla_dial(nombre) == accion, nombre
     for t in ("plus", "KP_Add", "Page_Up"):
@@ -54,6 +54,13 @@ def test_tecla_dial():
     for t in ("minus", "KP_Subtract", "Page_Down"):
         assert L.tecla_dial(t) == "bajar", t
     assert L.tecla_dial("a") is None and L.tecla_dial(None) is None
+
+
+def test_puede_saltar_solo_con_la_radio_sonando_en_una_emisora():
+    assert L.puede_saltar({"encendida": True, "estacion": "A"}) is True
+    assert L.puede_saltar({"encendida": False, "estacion": "A"}) is False
+    assert L.puede_saltar({"encendida": True, "estacion": None}) is False
+    assert L.puede_saltar(None) is False
 
 
 def test_teclas_de_gdk():

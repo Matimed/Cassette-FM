@@ -208,7 +208,7 @@ def test_b_no_puede_cambiarle_la_emisora_a_a(mundo):
     radio_ana, (_, _, cuenta_ana, _), radio_beto, (_, sesion_beto, _, _) = _con_dos_cuentas(mundo)
     pc_ana = mundo.relay.en_loop(lambda: mundo.relay.app[CUENTAS].pcs_de(cuenta_ana))[0].id
     for ruta, cuerpo in (("/api/sintonizar", {"usuario": "ana", "estacion": "Rock"}), ("/api/siguiente", {}),
-                         ("/api/anterior", {})):
+                         ("/api/anterior", {}), ("/api/saltar", {})):
         status, _, crudo = mundo.relay.pedir("POST", f"{ruta}?pc={pc_ana}", cuerpo, sesion_beto)
         assert status == 404 and json.loads(crudo) == {"error": "esa PC no es de tu cuenta"}, ruta
     threading.Event().wait(0.3)

@@ -229,10 +229,15 @@ function ayudaDelDial(disponibleLaElegida, muteadaLocal, volumen) {
 const _TECLAS_DIAL = { Left: "anterior", Right: "siguiente", Up: "cadenaAnterior", Down: "cadenaSiguiente",
                       plus: "subir", KP_Add: "subir", Page_Up: "subir",
                       minus: "bajar", KP_Subtract: "bajar", Page_Down: "bajar",
-                      Escape: "cerrar", Return: "cerrar", space: "alternar" };
+                      Escape: "cerrar", Return: "cerrar", space: "alternar", s: "saltar" };
 
 function teclaDial(nombreTecla) {
     return _TECLAS_DIAL[nombreTecla] || null;
+}
+
+// Saltar el tema que suena: solo con la radio prendida y una emisora (el ítem del menú y la tecla s del dial).
+function puedeSaltar(estado) {
+    return !!estado && !!estado.encendida && !!estado.estacion;
 }
 
 // Enter cierra el dial, salvo sobre una emisora que no se puede tocar: ahí muestra el aviso (Escape cierra siempre).
@@ -341,6 +346,8 @@ function planRemoto(ruta, cuerpo, estado, receptor) {
         return hacia(+1);
     case "/anterior":
         return hacia(-1);
+    case "/saltar":
+        return { destino: "servidor", metodo: "POST", ruta: "/saltar" };
     case "/alternar":
         return { destino: "receptor", argumentos: [receptor.escuchando ? "off" : "on"] };
     case "/encender":
@@ -549,7 +556,7 @@ if (typeof module !== "undefined") {
         parsearVoces, idiomaBase, vocesDelIdioma, etiquetaDeVoz, elegirVoz, elegirIdioma, faltante, argumentosNueva,
         mensajeDeError, argumentosMuestra, botonMuestra, rutaDeMuestra, argumentosExaminar, argumentosCarpeta, rutaElegida,
         SOLO_PREMIUM, disponible, emisoraDisponible, ayudaDelDial, esEnter,
-        filaDial, teclaDial, muteada, crearCola, barraVolumen, iconoDe, volumenTrasRespuesta, receptorTrasVolumen,
+        filaDial, teclaDial, puedeSaltar, muteada, crearCola, barraVolumen, iconoDe, volumenTrasRespuesta, receptorTrasVolumen,
         parsearUrlServidor, idEstacion, planRemoto, estadoRemoto, parsearReceptor, parsearIconos, musicaSonando,
         TIMEOUT_MS, TIMEOUT_SINTONIZAR_MS, timeoutDe, claveEmisora, cadenasODeEstado, esLaQueSuena, rotuloCadena,
         rotuloOyentes, nombreDelDial, FUERA_DEL_AIRE, menuCadenas, cadenasDelDial, pasoCiclico, emisoraAlEntrar, dialInicial, pedidoSintonizar, firmaLogos, rutaLogo,

@@ -297,6 +297,17 @@ test("muteada: apagada o con el monitor local silenciado", () => {
   assert.equal(L.muteada(null), true);
 });
 
+test("teclaDial: la s salta el tema", () => {
+  assert.equal(L.teclaDial("s"), "saltar");
+});
+
+test("puedeSaltar: solo con la radio sonando en una emisora", () => {
+  assert.equal(L.puedeSaltar({ encendida: true, estacion: "A" }), true);
+  assert.equal(L.puedeSaltar({ encendida: false, estacion: "A" }), false);
+  assert.equal(L.puedeSaltar({ encendida: true, estacion: null }), false);
+  assert.equal(L.puedeSaltar(null), false);
+});
+
 test("teclaDial: Enter también cierra", () => {
   assert.equal(L.teclaDial("Return"), "cerrar");
 });
@@ -349,6 +360,13 @@ test("planRemoto: siguiente y anterior circulan con la lista", () => {
   assert.equal(L.planRemoto("/anterior", undefined, { ...e, estacion: "Borrada" }, receptor).ruta, "/station/C");
   assert.deepEqual(L.planRemoto("/siguiente", undefined, { estaciones: [] }, receptor), { destino: "ninguno" });
   assert.deepEqual(L.planRemoto("/siguiente", undefined, null, receptor), { destino: "ninguno" });
+});
+
+test("planRemoto: saltar va al servidor, sin cuerpo", () => {
+  assert.deepEqual(L.planRemoto("/saltar", undefined, status.datos, receptor),
+                   { destino: "servidor", metodo: "POST", ruta: "/saltar" });
+  const nadie = { escuchando: false, volumen: 5, error: null };
+  assert.equal(L.planRemoto("/saltar", undefined, { ...status.datos, oyentes: 0 }, nadie).despues, undefined);   // no prende nada
 });
 
 test("planRemoto: encendido y volumen van al receptor local", () => {

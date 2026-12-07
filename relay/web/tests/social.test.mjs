@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  cadenaDeRuta, filasAhora, rotuloCadena, emisorasDelDial, esLaQueSuena, puedeSintonizar,
+  cadenaDeRuta, filasAhora, rotuloCadena, emisorasDelDial, esLaQueSuena, puedeSintonizar, puedeSaltar,
   textoOyentes, disponible, SOLO_PREMIUM, textoTrafico, textoPiezas, textoPista, avisoNuevo, conPc, crearVigia,
   nombreValido, idDePlaylist, vocesDeIdioma, cuerpoNuevaEmisora, hayPublicadora, textoCreando,
   WEBRTC_EN_IOS, esIos, usarWebrtc, conStereo, esperarCandidatos, textoVia,
@@ -110,6 +110,16 @@ test("test_receptor_desconectado_no_deja_sintonizar", () => {
   assert.deepEqual(puedeSintonizar({ receptor: { en_linea: false } }), { ok: false, motivo: "tu PC no está conectada" });
   assert.deepEqual(puedeSintonizar({ receptor: null }), { ok: false, motivo: "tu PC no está conectada" });
   assert.deepEqual(puedeSintonizar(null), { ok: false, motivo: "tu PC no está conectada" });
+});
+
+test("test_saltar_solo_con_la_radio_sonando_en_una_pc_conectada", () => {
+  const estado = (en_linea, radio) => ({ receptor: { en_linea, radio } });
+  assert.equal(puedeSaltar(estado(true, { estacion: "Rock", encendida: true }), true), true);
+  assert.equal(puedeSaltar(estado(true, { estacion: "Rock", encendida: true }), false), false);   // sin escuchar no se ve
+  assert.equal(puedeSaltar(estado(false, { estacion: "Rock", encendida: true }), true), false);
+  assert.equal(puedeSaltar(estado(true, { estacion: "Rock", encendida: false }), true), false);
+  assert.equal(puedeSaltar(estado(true, null), true), false);
+  assert.equal(puedeSaltar(null, true), false);
 });
 
 test("test_texto_oyentes", () => {

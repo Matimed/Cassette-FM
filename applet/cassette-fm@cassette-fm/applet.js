@@ -369,6 +369,11 @@ class CassetteApplet extends Applet.TextIconApplet {
                 this._seccionEstaciones.addMenuItem(sub);
             }
         }
+        if (AppletDir.logic.puedeSaltar(estado)) {      // debajo de las emisoras: corta el tema que suena
+            const saltar = new PopupMenu.PopupMenuItem("Saltar tema");
+            saltar.connect("activate", () => this._accion("/saltar"));
+            this._seccionEstaciones.addMenuItem(saltar);
+        }
         if (!this.is_remote) {      // en modo remoto no se edita nada: las emisoras son de la otra PC
             const nueva = new PopupMenu.PopupMenuItem("    Nueva emisora…");
             nueva.connect("activate", () => new DialogoEmisora(this).abrir());
@@ -924,6 +929,7 @@ function _nombreDeTecla(simbolo) {
     const nombres = { [Clutter.KEY_Left]: "Left", [Clutter.KEY_Right]: "Right", [Clutter.KEY_Up]: "Up",
                       [Clutter.KEY_Down]: "Down", [Clutter.KEY_Escape]: "Escape", [Clutter.KEY_Return]: "Return",
                       [Clutter.KEY_KP_Enter]: "Return", [Clutter.KEY_space]: "space",
+                      [Clutter.KEY_s]: "s", [Clutter.KEY_S]: "s",       // saltar el tema
                       // el volumen: + − y RePág/AvPág
                       [Clutter.KEY_plus]: "plus", [Clutter.KEY_KP_Add]: "KP_Add", [Clutter.KEY_minus]: "minus",
                       [Clutter.KEY_KP_Subtract]: "KP_Subtract", [Clutter.KEY_Page_Up]: "Page_Up",
@@ -975,6 +981,7 @@ class Dial {
         this._volumen = 0;
         this._muteada = false;          // la radio está prendida pero no se oye en esta PC
         this._alternando = false;       // hay un pedido de mutear/desmutear en curso
+        this._saltando = false;         // hay un pedido de saltar el tema en curso
         this._vencimiento = 0;
         this._sintonizando = false;     // se pidió una emisora y todavía no suena
         this._temaAntes = null;
@@ -1263,6 +1270,7 @@ class Dial {
         else if (accion === "subir") this._cambiarVolumen(+DIAL_PASO_VOLUMEN);
         else if (accion === "bajar") this._cambiarVolumen(-DIAL_PASO_VOLUMEN);
         else if (accion === "alternar") this._alternar();
+        else if (accion === "saltar") this._saltar();
         return Clutter.EVENT_STOP;
     }
 
@@ -1349,6 +1357,22 @@ class Dial {
             this._alternando = false;
             if (this._cerrado) return;
             if (r.codigo !== 200) return this._avisarYCerrar("cassette-fm no responde");
+            this._aplicarEstado(r.datos);
+            this._refrescarTextos();
+        });
+    }
+
+    // Tecla s: corta el tema que suena y pasa al que sigue; el dial no se cierra. Un pedido a la vez (no es idempotente).
+    _saltar() {
+        if (!this._estado) return;
+        this._reiniciarCierre();
+        if (this._saltando) return;
+        if (!AppletDir.logic.puedeSaltar(this._estado)) return this._avisoPasajero("No hay nada sonando");
+        this._saltando = true;
+        this._applet._pedir("POST", "/saltar", undefined, (r) => {
+            this._saltando = false;
+            if (this._cerrado) return;
+            if (r.codigo !== 200) return this._avisarYCerrar((r.datos && r.datos.error) || "cassette-fm no responde");
             this._aplicarEstado(r.datos);
             this._refrescarTextos();
         });

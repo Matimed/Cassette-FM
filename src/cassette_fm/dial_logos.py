@@ -95,12 +95,17 @@ _TECLAS = {
     "minus": "bajar", "KP_Subtract": "bajar", "Page_Down": "bajar", "Next": "bajar", "KP_Page_Down": "bajar",
     "KP_Next": "bajar",
     "Escape": "cerrar", "Return": "cerrar", "KP_Enter": "cerrar",
-    "space": "alternar",
+    "space": "alternar", "s": "saltar", "S": "saltar",
 }
 
 
 def tecla_dial(nombre: str | None) -> str | None:
     return _TECLAS.get(nombre) if nombre else None
+
+
+def puede_saltar(estado: dict | None) -> bool:
+    """Saltar el tema que suena: solo con la radio prendida y una emisora (la tecla s del dial)."""
+    return bool(estado and estado.get("encendida") and estado.get("estacion"))
 
 
 def es_enter(nombre: str | None) -> bool:
@@ -274,6 +279,7 @@ class Dial:
         self._pedida: tuple | None = None   # (usuario, emisora): lo último que se sintonizó (o con lo que se abrió)
         self._recordadas: dict = {}         # usuario → la emisora elegida en esa cadena durante esta apertura
         self._alternando = False
+        self._saltando = False              # hay un pedido de saltar el tema en curso
         self._vencimiento = None
         self._sintonizando = False          # se pidió una emisora y todavía no suena
         self._tema_antes: str | None = None
@@ -387,6 +393,8 @@ class Dial:
             self.cambiar_volumen(PASO_VOLUMEN if accion == "subir" else -PASO_VOLUMEN)
         elif accion == "alternar":
             self.alternar()
+        elif accion == "saltar":
+            self.saltar()
 
     def clic_en_logo(self, i: int, nombre: str) -> None:
         if i == self.i:
@@ -464,6 +472,30 @@ class Dial:
             self._al_cambiar("textos", {})
 
         self._pedir("POST", "/alternar", None, respuesta)
+
+    def saltar(self) -> None:
+        """Tecla s: corta el tema que suena y pasa al que sigue; el dial no se cierra. Un pedido a la vez (no es
+        idempotente)."""
+        if not self.estado:
+            return
+        self._reiniciar_cierre()
+        if self._saltando:
+            return
+        if not puede_saltar(self.estado):
+            return self._aviso_pasajero("No hay nada sonando")
+        self._saltando = True
+
+        def respuesta(codigo: int, datos: dict | None) -> None:
+            self._saltando = False
+            if self.cerrado:
+                return
+            if codigo != 200 or not isinstance(datos, dict):
+                error = datos.get("error") if isinstance(datos, dict) else None
+                return self._avisar_y_cerrar(error or "cassette-fm no responde")
+            self._aplicar_estado(datos)
+            self._al_cambiar("textos", {})
+
+        self._pedir("POST", "/saltar", None, respuesta)
 
     def cambiar_volumen(self, delta: int) -> None:
         if not self.estado:

@@ -167,6 +167,7 @@ class Api:
         r.add_get("/api/presencia", self.presencia)
         r.add_post("/api/siguiente", self.siguiente)
         r.add_post("/api/anterior", self.anterior)
+        r.add_post("/api/saltar", self.saltar)
         r.add_get("/api/escuchar", self.escuchar)
         r.add_get("/api/icono/{resto:.+}", self.icono)
         r.add_post("/api/links/pc", self.link_pc)
@@ -574,6 +575,10 @@ class Api:
     async def anterior(self, request: web.Request) -> web.Response:
         _, error = await _json(request)
         return error or await self._orden(request, "anterior")
+
+    async def saltar(self, request: web.Request) -> web.Response:
+        _, error = await _json(request)
+        return error or await self._orden(request, "saltar")
 
     # --- logos ---
 

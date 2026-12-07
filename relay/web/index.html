@@ -76,6 +76,10 @@
   .no-disponible img, .no-disponible .sin-logo { filter: grayscale(1); opacity: .6; }
   #nombre.no-disponible { color: #8a8a93; }
   #nombre { font-size: 1.5rem; font-weight: 700; line-height: 1.2; overflow-wrap: anywhere; }
+  #fila-tema { display: flex; align-items: center; justify-content: center; gap: calc(8 * var(--u)); }
+  #saltar { flex: none; width: calc(30 * var(--u)); height: calc(30 * var(--u)); border-radius: 50%; display: flex; align-items: center; justify-content: center; color: var(--tenue); background: #ffffff10; transition: background .15s, color .15s; }
+  #saltar:hover { background: #ffffff26; color: inherit; }
+  #saltar svg { width: calc(16 * var(--u)); height: calc(16 * var(--u)); }
   #tema { min-height: 1.3em; color: var(--tenue); font-size: 1.02rem; overflow-wrap: anywhere; }
   #vol { display: flex; align-items: center; gap: calc(10 * var(--u)); margin-top: calc(8 * var(--u)); color: var(--tenue); }
   #vol output { width: 2.4ch; text-align: right; font-variant-numeric: tabular-nums; font-size: .85rem; }
@@ -199,6 +203,7 @@
   <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></symbol>
   <symbol id="i-pausa" viewBox="0 0 24 24"><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></symbol>
   <symbol id="i-sig" viewBox="0 0 24 24"><path d="M6 6l8.5 6L6 18zM16 6h2v12h-2z"/></symbol>
+  <symbol id="i-saltar" viewBox="0 0 24 24"><path d="M4 6l6.5 6L4 18zM11 6l6.5 6L11 18zM19 6h2v12h-2z"/></symbol>
   <symbol id="i-ant" viewBox="0 0 24 24"><path d="M18 6l-8.5 6 8.5 6zM6 6h2v12H6z"/></symbol>
   <symbol id="i-vol" viewBox="0 0 24 24"><path d="M3 10v4h4l5 4V6L7 10zM15 8.5a5 5 0 010 7l-1.3-1.3a3.2 3.2 0 000-4.4zM17.8 5.7a9 9 0 010 12.6l-1.3-1.3a7.2 7.2 0 000-10z"/></symbol>
   <symbol id="i-mas" viewBox="0 0 24 24"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></symbol>
@@ -272,7 +277,7 @@
     <div id="textos">
       <div id="cadena-dial" hidden></div>
       <div id="nombre">…</div>
-      <div id="tema"></div>
+      <div id="fila-tema"><div id="tema"></div><button id="saltar" aria-label="Saltar tema" title="Saltar tema (s)" hidden><svg class="i"><use href="#i-saltar"/></svg></button></div>
       <div id="vol"><svg class="i"><use href="#i-vol"/></svg><input id="volumen" type="range" min="0" max="100" step="1" aria-label="Volumen"><output id="vol-num" for="volumen">100</output></div>
     </div>
 
@@ -298,7 +303,7 @@
 <div id="aviso" role="status"></div>
 
 <script type="module">
-import { cadenaDeRuta, filasAhora, rotuloCadena, emisorasDelDial, esLaQueSuena, puedeSintonizar, textoOyentes, disponible, SOLO_PREMIUM, textoTrafico, textoPiezas, textoPista, avisoNuevo, conPc, crearVigia, usarWebrtc, conStereo, esperarCandidatos, textoVia, accionPorVolumen, volumenAlEscuchar, esPausaDeAfuera, vocesDeIdioma, cuerpoNuevaEmisora, hayPublicadora, textoCreando } from "/web/social.js";
+import { cadenaDeRuta, filasAhora, rotuloCadena, emisorasDelDial, esLaQueSuena, puedeSintonizar, textoOyentes, disponible, SOLO_PREMIUM, textoTrafico, textoPiezas, textoPista, avisoNuevo, conPc, crearVigia, usarWebrtc, conStereo, esperarCandidatos, textoVia, accionPorVolumen, volumenAlEscuchar, esPausaDeAfuera, puedeSaltar, vocesDeIdioma, cuerpoNuevaEmisora, hayPublicadora, textoCreando } from "/web/social.js";
 
 const $ = (id) => document.getElementById(id);
 const audio = $("audio"), fila = $("fila");
@@ -500,6 +505,7 @@ if (navigator.connection && navigator.connection.addEventListener) {
 
 function pintarReproduccion() {
   document.body.classList.toggle("suena", escuchando);
+  $("saltar").hidden = !puedeSaltar(estado, escuchando);
   if (!escuchando) document.body.classList.remove("cargando"); else if (audio.paused || audio.readyState < 3) document.body.classList.add("cargando");
   $("tocar").innerHTML = `<svg class="i"><use href="#${escuchando ? "i-pausa" : "i-play"}"/></svg>`;
   $("tocar").setAttribute("aria-label", escuchando ? "Pausar" : "Escuchar");
@@ -697,6 +703,7 @@ function pintarTextos() {
   else if (radio && nombre && !esLaQueSuena(radio, dialUsuario, nombre, usuario)) tema = "Sintonizando…";
   else if (radio) tema = textoPista(radio);
   $("tema").textContent = tema;
+  $("saltar").hidden = !puedeSaltar(estado, escuchando);
   const ajena = !!dialUsuario && dialUsuario !== usuario;      // el dial muestra la cadena de lo que suena
   $("cadena-dial").hidden = !ajena; $("cadena-dial").textContent = ajena ? "Cadena de " + nombreCadena(dialUsuario) : "";
   setAmbiente(nombre && iconos[nombre] ? iconos[nombre] : null);
@@ -780,6 +787,18 @@ async function sintonizarEn(dueno, nombre) {
   } catch { pararEstatica(); }
   enviando = false; actualizar();
 }
+// Corta el tema que suena y pasa al que sigue en la agenda de la emisora. En una propia compartida vale para todos sus oyentes.
+let saltando = false;
+async function saltarTema() {
+  if (!puedeSaltar(estado, escuchando) || saltando) return;
+  saltando = true; empezarEstatica();
+  try {
+    const r = await api("POST", conPc("/api/saltar", pcElegida), {});
+    if (r.ok) { if (escuchando) reabrirAlSintonizar(); actualizar(); }
+    else { pararEstatica(); aviso(await mensajeDe(r)); }
+  } catch { pararEstatica(); }
+  saltando = false;
+}
 function volverAlServidor() { const radio = radioDe(), i = radio ? nombres.indexOf(radio.estacion) : -1; if (i >= 0) irA(i); }
 
 /* ---------- gestos ---------- */
@@ -828,6 +847,7 @@ fila.addEventListener("wheel", (e) => {
 $("tocar").onclick = alternar;
 $("anterior").onclick = () => mover(-1);
 $("siguiente").onclick = () => mover(1);
+$("saltar").onclick = saltarTema;
 
 addEventListener("keydown", (e) => {
   if ($("radio").hidden || e.target.closest("select") || e.ctrlKey || e.metaKey || e.altKey) return;
@@ -836,6 +856,7 @@ addEventListener("keydown", (e) => {
   if (e.key === "ArrowLeft" && !rango) mover(-1);
   else if (e.key === "ArrowRight" && !rango) mover(1);
   else if ((e.key === "ArrowUp" || e.key === "ArrowDown") && !rango) ponerVolumen(volumen + (e.key === "ArrowUp" ? 5 : -5));
+  else if (e.key === "s" && $("nueva").hidden && !e.target.closest("input, textarea")) saltarTema();
   else if ((e.key === " " || e.key === "k") && !e.target.closest("button")) alternar();
   else if (e.key === "Escape") { $("menu").hidden = true; $("menu-btn").setAttribute("aria-expanded", "false"); return; }
   else return;

@@ -285,6 +285,7 @@ def test_cerrar_sesiones_desde_la_pc(relay):
 
 @pytest.mark.parametrize("metodo, ruta", [
     ("GET", "/api/estado"), ("POST", "/api/sintonizar"), ("POST", "/api/siguiente"), ("POST", "/api/anterior"),
+    ("POST", "/api/saltar"),
     ("GET", "/api/escuchar?calidad=64"), ("GET", "/api/icono/ana/A"), ("POST", "/api/links/pc"),
     ("DELETE", "/api/pcs/1"), ("POST", "/api/salir"), ("GET", "/api/cadenas"), ("GET", "/api/presencia"),
 ])
@@ -410,6 +411,20 @@ def test_orden_va_al_receptor_elegido(relay):
     otra = entrar(relay, registrar(relay, "beto"))
     assert relay.pedir("POST", f"/api/siguiente?pc={pc1}", {}, otra)[0] == 404
     assert relay.pedir("POST", "/api/siguiente", {}, otra)[0] == 503
+
+
+def test_saltar_va_al_receptor_como_siguiente(relay):
+    token = registrar(relay, "ana")
+    sesion = entrar(relay, token)
+    ws = pc_en_linea(relay, token)
+    hilo = _contestar(ws, "saltar")
+    assert relay.pedir("POST", "/api/saltar", {}, sesion)[0] == 200
+    hilo.hilo.join(2)
+    assert hilo.recibido["tipo"] == "saltar"
+    pc = relay.en_loop(lambda: relay.app[CUENTAS].pc_de_token(token)).id
+    otra = entrar(relay, registrar(relay, "beto"))
+    assert relay.pedir("POST", f"/api/saltar?pc={pc}", {}, otra)[0] == 404
+    assert relay.pedir("POST", "/api/saltar", {}, otra)[0] == 503
 
 
 def test_orden_rechazada_e_invalida(relay):

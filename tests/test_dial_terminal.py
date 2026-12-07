@@ -90,6 +90,7 @@ def test_tecla():
     assert d.tecla(10) == d.tecla(13) == d.tecla(curses.KEY_ENTER) == "sintonizar"
     assert d.tecla(ord("+")) == "subir" and d.tecla(ord("-")) == "bajar"
     assert d.tecla(ord(" ")) == "alternar" and d.tecla(ord("q")) == d.tecla(27) == "salir"
+    assert d.tecla(ord("s")) == "saltar_tema"
     assert d.tecla(ord("x")) is None
 
 
@@ -196,6 +197,19 @@ def _correr_dial(monkeypatch, cerrar, falla=False):
         return {"encendida": False}
     codigo = d.correr(llamar, lambda estado: "", RuntimeError, cerrar_al_elegir=cerrar)
     return codigo, pantalla, pedidos
+
+
+def test_la_s_salta_el_tema_sin_cerrar(monkeypatch):
+    pantalla = PantallaFalsa([ord("s"), ord("q")])
+    monkeypatch.setattr(d.curses, "wrapper", lambda funcion: funcion(pantalla))
+    monkeypatch.setattr(d.curses, "curs_set", lambda n: None)
+    pedidos = []
+
+    def llamar(metodo, ruta, cuerpo=None, timeout=10):
+        pedidos.append((metodo, ruta))
+        return {"cadenas": CADENAS} if ruta == "/api/cadenas" else {"encendida": True, "estacion": "Rock"}
+    assert d.correr(llamar, lambda estado: "", RuntimeError, cerrar_al_elegir=True) == 0
+    assert ("POST", "/saltar") in pedidos and pantalla.teclas == []     # la s no cierra: siguió hasta la q
 
 
 def test_en_ventana_enter_sintoniza_y_cierra(monkeypatch):

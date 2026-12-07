@@ -62,6 +62,9 @@ class RadioFalsa:
     def anterior(self, oir_aca=True):
         self.ordenes.append(("anterior", oir_aca))
 
+    def saltar(self, oir_aca=True):
+        self.ordenes.append(("saltar", oir_aca))
+
 
 def dj_de(nombre):
     return ConfigDJ(voz="ef_dora", idioma="es")

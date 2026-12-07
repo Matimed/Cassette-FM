@@ -1,6 +1,6 @@
 """`cassette dial` (o `cassette sintonizar`): el dial en la terminal. La misma lista que `cassette cadenas` (cada cadena con sus emisoras, `▶` en
 la que suena y quién más la escucha), con un cursor: ↑ ↓ emisora, ← → cadena, Enter sintoniza (y prende la radio para oírla acá), + − volumen, Espacio
-escuchar/parar, q sale. La lógica (filas, cursor, pedidos) es pura; la pantalla es `curses`, de la biblioteca estándar."""
+escuchar/parar, s salta el tema, q sale. La lógica (filas, cursor, pedidos) es pura; la pantalla es `curses`, de la biblioteca estándar."""
 import curses
 import locale
 import time
@@ -12,7 +12,7 @@ from cassette_fm.dial_logos import FUERA_DEL_AIRE, SOLO_PREMIUM, disponible
 REFRESCO_SEGUNDOS = 5.0
 PASO_VOLUMEN = 5
 SOLO_CON_PREMIUM = "(solo con Spotify Premium)"       # al lado del nombre de las que esta PC no puede tocar
-AYUDA = "↑↓ emisora · ←→ cadena · Enter sintoniza · +− volumen · Espacio escuchar/parar · q salir"
+AYUDA = "↑↓ emisora · ←→ cadena · Enter sintoniza · +− volumen · Espacio escuchar/parar · s saltar tema · q salir"
 
 
 @dataclass(frozen=True)
@@ -121,6 +121,7 @@ def elegir(fila: Fila, estado: dict, llamar: Callable) -> dict:
 _TECLAS = {curses.KEY_UP: "arriba", curses.KEY_DOWN: "abajo", curses.KEY_LEFT: "cadena_anterior",
            curses.KEY_RIGHT: "cadena_siguiente", curses.KEY_ENTER: "sintonizar", 10: "sintonizar",
            13: "sintonizar", ord("+"): "subir", ord("-"): "bajar", ord(" "): "alternar", ord("q"): "salir",
+           ord("s"): "saltar_tema",
            27: "salir", ord("k"): "arriba", ord("j"): "abajo"}
 
 
@@ -204,6 +205,8 @@ def correr(llamar: Callable, linea_estado: Callable[[dict], str], error: type[Ex
                     abajo = linea_estado(llamar("POST", "/volumen", {"delta": delta}))
                 elif accion == "alternar":
                     abajo = linea_estado(llamar("POST", "/alternar"))
+                elif accion == "saltar_tema":
+                    abajo = linea_estado(llamar("POST", "/saltar"))
                 if time.monotonic() - ultimo >= REFRESCO_SEGUNDOS:
                     marcada = (filas[cursor].usuario, filas[cursor].emisora) if cursor < len(filas) else None
                     filas, estado = leer()

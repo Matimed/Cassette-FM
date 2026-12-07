@@ -63,6 +63,10 @@ export function puedeSintonizar(estado) {
     : { ok: false, motivo: "tu PC no está conectada" };
 }
 
+// El botón de saltar el tema: solo si se está escuchando y la radio de esa PC está encendida y conectada.
+export const puedeSaltar = (estado, escuchando) =>
+  !!escuchando && !!(estado && estado.receptor && estado.receptor.en_linea && estado.receptor.radio && estado.receptor.radio.encendida);
+
 export const textoOyentes = (oyentes) => (oyentes && oyentes.length ? "🎧 " + oyentes.map((o) => o.nombre).join(", ") : "—");
 
 const coma = (n, decimales) => n.toFixed(decimales).replace(".", ",");

@@ -84,6 +84,7 @@ def radio():
                   "/api/sintonizar": lambda c: (200, {**SONANDO, "estacion": c["estacion"], "usuario": c["usuario"]}),
                   "/volumen": lambda c: (200, {**SONANDO, "volumen": c["valor"]}),
                   "/alternar": (200, {**SONANDO, "monitor_local": False}),
+                  "/saltar": (200, {**SONANDO, "pista": "Tema 2"}),
                   "/encender": (200, {**SONANDO, "pista": None})})
 
 
@@ -265,6 +266,45 @@ def test_alternar_de_a_uno(radio):
     radio.soltar()
     dial.tecla("space")
     assert radio.rutas().count("/alternar") == 2
+
+
+def test_saltar_con_la_s_no_cierra_y_muestra_el_tema_nuevo(radio):
+    dial = _dial(radio)
+    dial.abrir()
+    antes = len(radio.eventos)
+    dial.tecla("s")
+    assert radio.pedidos[-1] == ("POST", "/saltar", None)
+    assert dial.estado["pista"] == "Tema 2" and not dial.cerrado
+    assert ("textos", {}) in radio.eventos[antes:]
+    assert _cierre(radio, dial) == [L.CIERRE_MS]                # el cierre se reinicia, no se cierra
+
+
+def test_saltar_de_a_uno(radio):
+    dial = _dial(radio)
+    dial.abrir()
+    radio.retener.add("/saltar")
+    dial.tecla("s")
+    dial.tecla("s")
+    assert radio.rutas().count("/saltar") == 1
+    radio.soltar()
+    dial.tecla("s")
+    assert radio.rutas().count("/saltar") == 2
+
+
+def test_saltar_sin_nada_sonando_no_pide(radio):
+    dial = _dial(radio)
+    dial.abrir()
+    dial.estado = {**dial.estado, "encendida": False}
+    dial.tecla("s")
+    assert "/saltar" not in radio.rutas()
+
+
+def test_saltar_si_no_responde_avisa_y_cierra(radio):
+    radio.respuestas["/saltar"] = (0, None)
+    dial = _dial(radio)
+    dial.abrir()
+    dial.tecla("s")
+    assert dial.aviso == "cassette-fm no responde"
 
 
 def test_cierre_a_los_8_segundos_sin_tocar_nada(radio):
