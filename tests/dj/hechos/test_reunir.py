@@ -146,3 +146,21 @@ def test_un_plazo_ya_vencido_no_acorta_la_espera_normal():
     mb = MBFalso(demora=0.3)
     hechos, _ = FuenteHechos(None, mb, espera_segundos=2).reunir(pedido(), hasta=time.time() - 10)
     assert hechos.tema == TEMA
+
+
+def test_el_clima_se_pide_con_la_ubicacion_del_pedido():
+    from dataclasses import replace
+
+    class ClimaConUbicacion:
+        def __init__(self):
+            self.llamadas = []
+
+        def actual(self, ubicacion=None):
+            self.llamadas.append(ubicacion)
+            return CLIMA
+
+    clima = ClimaConUbicacion()
+    fuente = FuenteHechos(clima, None, espera_segundos=2)
+    fuente.reunir(pedido())
+    fuente.reunir(replace(pedido(), ubicacion=(40.7, -74.0)))
+    assert clima.llamadas == [None, (40.7, -74.0)]

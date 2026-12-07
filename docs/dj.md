@@ -301,7 +301,7 @@ JSON UTF-8. Todo viaja en el pedido: el servicio no guarda estado entre pedidos.
 | `GET /intervenciones/<id>/audio` | el WAV, cuando está `listo` (`409` si todavía no) |
 | `DELETE /intervenciones/<id>` | cancela si todavía no empezó: `{"cancelado": true\|false}` |
 | `POST /muestra` | la muestra de una voz (la que suena con ▶ en el applet) |
-| `GET /voces`, `GET /salud` | voces disponibles; estado del servicio (modelos que faltan, trabajos por estado) |
+| `GET /voces`, `GET /salud` | voces disponibles; estado del servicio (modelos que faltan, trabajos por estado) y, en `/salud`, su `ubicacion` (`[latitud, longitud]` del clima) y sus `voces` (la radio las usa para saber si puede fabricar la voz de una emisora compartida) |
 
 ```bash
 curl -s -X POST localhost:7720/intervenciones -d '{
@@ -312,6 +312,11 @@ curl -s -X POST localhost:7720/intervenciones -d '{
 curl -s localhost:7720/intervenciones/prueba1                       # estado y texto
 curl -s localhost:7720/intervenciones/prueba1/audio -o prueba1.wav   # el clip
 ```
+
+Dos campos opcionales del pedido son para las voces de las emisoras compartidas: `"ubicacion": {"lat": -34.6, "lon":
+-58.4}` (el clima es el de ese lugar y no el configurado en el servicio; se cachea por ubicación redondeada a 1
+decimal) y `"de": "juan"` (con `"peticion": "antes"`, el anuncio nombra a quien pidió el tema: «Un pedido de juan: …»;
+hasta 50 caracteres, sin llaves ni comillas).
 
 ## Ensayar el DJ
 

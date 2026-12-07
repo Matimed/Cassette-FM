@@ -49,14 +49,21 @@ class ClienteClima:
         self._cache = cache
         self._avisado = False
 
-    def actual(self) -> Clima | None:
+    def actual(self, ubicacion: tuple[float, float] | None = None) -> Clima | None:
+        """El clima de `ubicacion` (latitud y longitud, redondeadas a 1 decimal: ~10 km, y una sola entrada de caché
+        por lugar) o, sin ella, el de la ubicación configurada del servicio."""
+        if ubicacion is None:
+            clave, lat, lon = "clima", self._config.latitud, self._config.longitud
+        else:
+            lat, lon = (round(float(n), 1) + 0.0 for n in ubicacion)
+            clave = f"clima:{lat},{lon}"
         fallo: list[Exception] = []
 
         buscado = []
 
         def buscar():
             try:
-                valor = self._pedir()
+                valor = self._pedir(lat, lon)
                 buscado.append(1)
                 return valor
             except _Fallo as e:
@@ -68,7 +75,7 @@ class ClienteClima:
         def vigencia(valor) -> float:
             return c.cache_error_minutos * 60 if fallo else c.cache_clima_minutos * 60
 
-        valor = self._cache.consultar("clima", vigencia, buscar)
+        valor = self._cache.consultar(clave, vigencia, buscar)
         if fallo:
             if not self._avisado:
                 self._avisado = True
@@ -83,10 +90,10 @@ class ClienteClima:
         except (KeyError, TypeError, ValueError):
             return None
 
-    def _pedir(self) -> dict:
+    def _pedir(self, latitud: float, longitud: float) -> dict:
         c = self._config
         consulta = urllib.parse.urlencode({
-            "latitude": c.latitud, "longitude": c.longitud, "current": "temperature_2m,weather_code,is_day",
+            "latitude": latitud, "longitude": longitud, "current": "temperature_2m,weather_code,is_day",
             "timezone": c.zona_horaria})
         url = f"{c.open_meteo_url}?{consulta}"
         try:

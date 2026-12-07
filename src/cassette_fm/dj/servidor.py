@@ -35,7 +35,10 @@ _MANTENIMIENTO_SEGUNDOS = 30.0
 def crear_servidor(cola: Cola, sintetizador, host: str, puerto: int, modelos_dir: Path,
                    timeout: float = 10.0, modo: ModoDJ | None = None,
                    probar_llm: Callable[[], bool | str] | None = None,
-                   productor: Productor | None = None) -> ThreadingHTTPServer:
+                   productor: Productor | None = None,
+                   ubicacion: tuple[float, float] | None = None) -> ThreadingHTTPServer:
+    """`ubicacion`: (latitud, longitud) que usa el clima de este servicio; `GET /salud` la dice, para que la radio la
+    publique (redondeada) con las emisoras que comparten su voz."""
     modo = modo or ModoDJ()
     if host not in ("127.0.0.1", "localhost", "::1"):
         _log.warning("el servicio DJ escucha en %s sin autenticación: usalo solo en una red de confianza", host)
@@ -90,9 +93,14 @@ def crear_servidor(cola: Cola, sintetizador, host: str, puerto: int, modelos_dir
             if ruta == "/modo":
                 self._json(200, {"modo": modo.actual()})
             elif ruta == "/salud":
+                try:
+                    voces = sintetizador.voces()
+                except Exception:            # sin modelos (o ilegibles): la salud igual contesta, sin voces
+                    voces = []
                 self._json(200, {"ok": True, "modo": modo.actual(), "modelo_cargado": sintetizador.cargado,
                                  "faltan_modelos": [p.name for p in faltan_modelos(modelos_dir)],
-                                 "trabajos": cola.contadores()})
+                                 "trabajos": cola.contadores(),
+                                 "ubicacion": list(ubicacion) if ubicacion is not None else None, "voces": voces})
             elif ruta == "/voces":
                 try:
                     self._json(200, {"voces": sintetizador.voces()})
@@ -233,7 +241,8 @@ def servir(config: ConfigServicioDJ, rutas: RutasDJ, parar: threading.Event | No
                           RegistroGuiones(rutas.guiones), hechos=hechos, modo=modo, llm=llm)
     cola = Cola(productor, trabajadores=config.trabajadores, retencion_segundos=config.retencion_minutos * 60)
     servidor = crear_servidor(cola, sintetizador, config.host, config.puerto, config.modelos_dir, modo=modo,
-                              probar_llm=llm.estado, productor=productor)
+                              probar_llm=llm.estado, productor=productor,
+                              ubicacion=(config.latitud, config.longitud))
     threading.Thread(target=lambda: servidor.serve_forever(poll_interval=0.05), daemon=True,
                      name="dj-http").start()
     faltan = faltan_modelos(config.modelos_dir)

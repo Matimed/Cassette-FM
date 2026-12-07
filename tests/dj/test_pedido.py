@@ -237,3 +237,41 @@ def test_una_posicion_invalida_se_rechaza(posicion):
     d["posicion"] = posicion
     with pytest.raises(ValueError, match="campo 'posicion'"):
         leer_pedido(d)
+
+
+# --- ubicación y quién pidió (voces compartidas) ---
+
+def test_pedido_sin_ubicacion_ni_de():
+    p = leer_pedido(pedido_valido())
+    assert p.ubicacion is None and p.de is None
+
+
+def test_pedido_con_ubicacion_y_de():
+    p = leer_pedido({**pedido_valido(), "ubicacion": {"lat": -34.6, "lon": -58.4}, "de": "juan"})
+    assert p.ubicacion == (-34.6, -58.4) and p.de == "juan"
+    assert leer_pedido({**pedido_valido(), "ubicacion": None, "de": None}).ubicacion is None
+
+
+@pytest.mark.parametrize("ubicacion", [
+    "Buenos Aires", [1, 2], {"lat": 1}, {"lon": 1}, {"lat": "1", "lon": 2}, {"lat": True, "lon": 2},
+    {"lat": 91, "lon": 0}, {"lat": -91, "lon": 0}, {"lat": 0, "lon": 181}, {"lat": 0, "lon": -181},
+    {"lat": float("nan"), "lon": 0}, {"lat": 0, "lon": float("inf")},
+])
+def test_ubicacion_invalida_se_rechaza(ubicacion):
+    with pytest.raises(ValueError, match="ubicacion"):
+        leer_pedido({**pedido_valido(), "ubicacion": ubicacion})
+
+
+def test_de_con_llaves_se_limpia():
+    assert leer_pedido({**pedido_valido(), "de": " Ju{an} “el” "}).de == "Juan el"
+    assert leer_pedido({**pedido_valido(), "de": "{}"}).de is None
+    assert leer_pedido({**pedido_valido(), "de": "   "}).de is None
+
+
+def test_de_se_recorta_a_50_caracteres():
+    assert leer_pedido({**pedido_valido(), "de": "a" * 80}).de == "a" * 50
+
+
+def test_de_que_no_es_texto_se_rechaza():
+    with pytest.raises(ValueError, match="de"):
+        leer_pedido({**pedido_valido(), "de": 3})

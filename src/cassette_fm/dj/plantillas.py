@@ -178,6 +178,27 @@ _MARCOS_PETICION = {
                                      ("Coming up next another request from our audience: {titulo} by {artista}",
                                       "artista")]}},
 }
+# el anuncio del pedido de un oyente con nombre (corte extra de las emisoras compartidas, `peticion="antes"` con `de`)
+_MARCOS_PETICION_DE = {
+    "es": {"ahora": [("Un pedido de {de}: ahora suena {titulo} de {artista}", "artista"),
+                     ("Por pedido de {de} suena ahora {artista} con {titulo}", "titulo"),
+                     ("Esto lo pidió {de} y ya suena {titulo} de {artista}", "artista")],
+           "neutra": [("Un pedido de {de}: llega {titulo} de {artista}", "artista"),
+                      ("A pedido de {de} llega {artista} con {titulo}", "titulo"),
+                      ("Esto lo pidió {de} y llega {titulo} de {artista}", "artista")],
+           "adelante": [("Un pedido de {de}: a continuación {titulo} de {artista}", "artista"),
+                        ("Enseguida llega lo que pidió {de}, {artista} con {titulo}", "titulo"),
+                        ("A continuación, por pedido de {de}, {titulo} de {artista}", "artista")]},
+    "en": {"ahora": [("A request from {de}: now playing {titulo} by {artista}", "artista"),
+                     ("By request of {de} you are now hearing {artista} with {titulo}", "titulo"),
+                     ("This one was asked for by {de} and now playing is {titulo} by {artista}", "artista")],
+           "neutra": [("A request from {de}: here comes {titulo} by {artista}", "artista"),
+                      ("At the request of {de} here is {artista} with {titulo}", "titulo"),
+                      ("{de} asked for this one and here comes {titulo} by {artista}", "artista")],
+           "adelante": [("A request from {de}: coming up next is {titulo} by {artista}", "artista"),
+                        ("Coming up next is what {de} asked for, {artista} with {titulo}", "titulo"),
+                        ("Up next, by request of {de}, we have {titulo} by {artista}", "artista")]},
+}
 _CLASES_POR_POSICION = {"inicio": ("ahora", "neutra"), "entre": ("neutra",), "final": ("adelante", "neutra")}
 _DESCARTE = ("dato", "clima", "anterior", "album")        # lo primero que se saca si la frase no entra
 _SUELTOS = ("hora", "estacion", "momento", "anterior")
@@ -189,10 +210,15 @@ class Redaccion:
     ingredientes: tuple[str, ...]
 
 
-def marcos_para(idioma: str, posicion: str, peticion: str | None) -> list[tuple[str, str | None]]:
+def marcos_para(idioma: str, posicion: str, peticion: str | None,
+                con_de: bool = False) -> list[tuple[str, str | None]]:
     """Los marcos que se pueden decir si la voz cae en `posicion` (inicio | entre | final) respecto del corte entre
-    temas. Con `peticion` "antes" o "seguidas" son los marcos de petición; con cualquier otro valor, los normales."""
-    por_clase = _MARCOS_PETICION[idioma][peticion] if peticion in ("antes", "seguidas") else _MARCOS[idioma]
+    temas. Con `peticion` "antes" o "seguidas" son los marcos de petición; con cualquier otro valor, los normales. Con
+    `peticion` "antes" y `con_de` (se sabe quién pidió), los que lo nombran."""
+    if peticion == "antes" and con_de:
+        por_clase = _MARCOS_PETICION_DE[idioma]
+    else:
+        por_clase = _MARCOS_PETICION[idioma][peticion] if peticion in ("antes", "seguidas") else _MARCOS[idioma]
     return [marco for clase in _CLASES_POR_POSICION[posicion] for marco in por_clase[clase]]
 
 
@@ -327,7 +353,10 @@ def redactar(pedido: Pedido, lexico: Lexico, azar: random.Random, palabras_maxim
         disponibles.discard("anterior")          # la voz abre cerrando el anterior: va primero y no es opcional
     if peticion in ("antes", "seguidas"):
         disponibles -= {"clima", "album"}        # el marco de la petición no lleva comienzo enganchado
-    marcos = marcos_para(idioma, pedido.posicion, peticion)
+    con_de = peticion == "antes" and bool(pedido.de)
+    if con_de:
+        campos["de"] = m(pedido.de)
+    marcos = marcos_para(idioma, pedido.posicion, peticion, con_de)
     if "clima" in disponibles:
         c = hechos.clima
         campos["grados"] = _grados(c.temperatura, idioma)

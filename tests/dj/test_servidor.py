@@ -57,7 +57,7 @@ class Servicio:
 
 
 def montar(tmp_path, sintetizador, fonemizar=fon_falso, lexico=None, cola=None, modelos_dir=None, config=None,
-           timeout=10.0, modo=None, probar_llm=None, llm=None, hechos=None, reloj=None):
+           timeout=10.0, modo=None, probar_llm=None, llm=None, hechos=None, reloj=None, ubicacion=None):
     s = Servicio()
     s.rutas = RutasDJ(config=tmp_path / "cfg" / "config.toml", estado=tmp_path / "estado", clips=tmp_path / "clips")
     s.config = config or ConfigServicioDJ(modelos_dir=modelos_dir or tmp_path / "sin-modelos")
@@ -68,7 +68,7 @@ def montar(tmp_path, sintetizador, fonemizar=fon_falso, lexico=None, cola=None, 
                             **({"reloj": reloj} if reloj else {}))
     s.cola = cola or Cola(s.productor, trabajadores=1)
     s.srv = crear_servidor(s.cola, sintetizador, "127.0.0.1", 0, s.config.modelos_dir, timeout=timeout,
-                           modo=modo, probar_llm=probar_llm, productor=s.productor)
+                           modo=modo, probar_llm=probar_llm, productor=s.productor, ubicacion=ubicacion)
     threading.Thread(target=lambda: s.srv.serve_forever(poll_interval=0.02), daemon=True).start()
     s.base = f"http://127.0.0.1:{s.srv.server_address[1]}"
     return s
@@ -207,6 +207,19 @@ def test_salud_informa_modelos_faltantes_y_contadores(servicio, tmp_path):
     assert codigo == 200 and d["ok"] is True and d["modelo_cargado"] is False
     assert d["faltan_modelos"] == ["kokoro-v1.0.onnx", "voices-v1.0.bin"]
     assert d["trabajos"] == {"pendiente": 0, "trabajando": 0, "listo": 0, "error": 0, "cancelado": 0}
+
+
+def test_salud_dice_la_ubicacion_y_las_voces(servicio):
+    s = servicio(SintetizadorFalso(), ubicacion=(-34.6037, -58.3816))
+    codigo, d = json_de(pedir(s, "GET", "/salud"))
+    assert codigo == 200 and d["ubicacion"] == [-34.6037, -58.3816]
+    assert d["voces"] == ["am_michael", "em_santa"]
+
+
+def test_salud_sin_ubicacion_ni_modelos_da_null_y_voces_vacias(servicio, tmp_path):
+    s = servicio(Sintetizador(ConfigServicioDJ(modelos_dir=tmp_path / "vacio")), modelos_dir=tmp_path / "vacio")
+    codigo, d = json_de(pedir(s, "GET", "/salud"))
+    assert codigo == 200 and d["ubicacion"] is None and d["voces"] == []
 
 
 def test_un_pedido_sin_modelos_termina_en_error_claro(servicio, tmp_path):

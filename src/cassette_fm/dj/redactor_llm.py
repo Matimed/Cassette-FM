@@ -140,6 +140,8 @@ def construir_peticion(pedido: Pedido, ingredientes: Sequence[str], hechos: Hech
     if pedido.peticion == "antes":
         lineas.append("Este tema es una petición especial del público: presentalo como pedido de uno de los oyentes." if es
                       else "This song is a special request from a listener: introduce it as one of the listeners' requests.")
+        if pedido.de:
+            lineas.append(f"{'Lo pidió' if es else 'Requested by'}: {pedido.de}")
     elif pedido.peticion == "despues" and pedido.anterior is not None:
         lineas.append("El tema anterior fue una petición especial del público: mencionalo y presentá el siguiente."
                       if es else
@@ -231,6 +233,7 @@ def construir_peticion(pedido: Pedido, ingredientes: Sequence[str], hechos: Hech
                    + tono)
     usuario = "\n".join(lineas)
     permitido = "\n".join([usuario, pedido.estacion, pedido.siguiente.titulo, pedido.siguiente.artista,
+                           *([pedido.de] if pedido.peticion == "antes" and pedido.de else []),
                            *(["[" + " ".join(cifras) + "]"] if cifras else [])])
     return Peticion(sistema, usuario, permitido)
 
@@ -284,6 +287,8 @@ def _nombres_del_pedido(pedido: Pedido) -> list[str]:
     if pedido.anterior is not None:
         nombres += artistas_del_tag(pedido.anterior.artista)
         nombres += [pedido.anterior.titulo, _titulo_limpio(pedido.anterior.titulo)]
+    if pedido.peticion == "antes" and pedido.de:
+        nombres.append(pedido.de)
     return sorted(dict.fromkeys(n for n in nombres if n.strip()), key=len, reverse=True)
 
 

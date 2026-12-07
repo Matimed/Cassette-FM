@@ -688,3 +688,31 @@ def test_verificar_no_pide_el_anterior_en_inicio_ni_en_final():
         p = con_posicion(pedido("es"), posicion)
         pet = peticion(["cancion"], p=p)
         assert verificar("Ahora llega Take On Me de a-ha para seguir con la mejor música.", p, pet, 45) is None
+
+
+# --- el pedido de un oyente con nombre ---
+
+@pytest.mark.parametrize("idioma, frase", [("es", "Lo pidió: Juan"), ("en", "Requested by: Juan")])
+def test_pedido_nombra_a_quien_pidio(idioma, frase):
+    from dataclasses import replace
+    p = replace(pedido(idioma), peticion="antes", de="Juan")
+    pet = peticion(["cancion"], p=p)
+    assert frase in pet.usuario
+    assert "Juan" in pet.permitido                                   # la verificación deja decir el nombre
+    sin = peticion(["cancion"], p=replace(p, de=None))
+    assert "Juan" not in sin.usuario
+
+
+def test_de_no_se_dice_si_el_pedido_no_es_una_peticion_antes():
+    from dataclasses import replace
+    assert "Juan" not in peticion(["cancion"], p=replace(pedido(), de="Juan")).usuario
+
+
+def test_el_nombre_de_quien_pidio_pasa_la_verificacion_y_se_marca():
+    from dataclasses import replace
+    p = replace(pedido("en"), peticion="antes", de="Juan")
+    pet = peticion(["cancion"], p=p)
+    texto = "Here is a request from Juan for Take On Me by a-ha, enjoy it with us right now."
+    assert verificar(texto, p, pet, 45) is None
+    marcado = marcar_nombres(texto, p, HECHOS, Lexico())
+    assert re.search(r"\{[A-Za-z-]+:Juan\}", marcado)

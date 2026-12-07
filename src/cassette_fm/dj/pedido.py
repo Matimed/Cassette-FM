@@ -1,3 +1,4 @@
+import math
 import re
 from dataclasses import dataclass
 from datetime import datetime
@@ -9,6 +10,7 @@ IDIOMAS = {"es": "es", "en": "en-us", "en-us": "en-us", "en-gb": "en-gb"}   # id
 _ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _VOZ = re.compile(r"[A-Za-z0-9_+.:-]+")
 _MAX_TEXTO = 300
+_MAX_DE = 50
 
 
 @dataclass(frozen=True)
@@ -36,6 +38,8 @@ class Pedido:
                                         # "seguidas" (el anterior fue pedido y este también)
     posicion: str = "inicio"            # dónde cae la voz respecto del corte entre temas: "inicio" (después del corte),
                                         # "entre" (el corte cae dentro de la voz) o "final" (termina antes del corte)
+    ubicacion: tuple[float, float] | None = None   # (latitud, longitud) para el clima; None = la del servicio
+    de: str | None = None               # quién pidió el tema (con peticion "antes"): el anuncio lo nombra
 
     @property
     def lang(self) -> str:
@@ -70,6 +74,30 @@ def _tema(datos: object, campo: str) -> Tema:
         album=_texto(datos, "album", donde, obligatorio=False) or None,
         isrc=_texto(datos, "isrc", donde, obligatorio=False) or None,
     )
+
+
+def _ubicacion(valor: object) -> tuple[float, float] | None:
+    if valor is None:
+        return None
+    if not isinstance(valor, dict):
+        raise ValueError("campo 'ubicacion': tiene que ser un objeto con lat y lon")
+    lat, lon = valor.get("lat"), valor.get("lon")
+    for nombre, n, limite in (("lat", lat, 90), ("lon", lon, 180)):
+        if isinstance(n, bool) or not isinstance(n, (int, float)) or not math.isfinite(n) or abs(n) > limite:
+            raise ValueError(f"campo 'ubicacion.{nombre}': tiene que ser un número entre -{limite} y {limite}")
+    return float(lat), float(lon)
+
+
+def _de(datos: dict) -> str | None:
+    """Quién pidió: un texto como los demás, sin llaves ni comillas (van a una marca de pronunciación) y de a lo
+    sumo 50 caracteres."""
+    valor = datos.get("de")
+    if valor is None:
+        return None
+    if not isinstance(valor, str):
+        raise ValueError("campo 'de': tiene que ser un texto")
+    limpio = re.sub(r"\s+", " ", re.sub(r"[{}\"“”]", "", valor)).strip()[:_MAX_DE].strip()
+    return limpio or None
 
 
 def leer_pedido(datos: object) -> Pedido:
@@ -139,4 +167,5 @@ def leer_pedido(datos: object) -> Pedido:
     return Pedido(id=id_, estacion=estacion, idioma=idioma, voz=voz, momento=momento, anterior=anterior,
                   siguiente=siguiente, recientes=tuple(recientes),
                   personalidad=(personalidad or "").strip()[:_MAX_TEXTO], duracion_maxima_segundos=maxima,
-                  velocidad=velocidad, peticion=peticion, posicion=posicion)
+                  velocidad=velocidad, peticion=peticion, posicion=posicion, ubicacion=_ubicacion(datos.get("ubicacion")),
+                  de=_de(datos))

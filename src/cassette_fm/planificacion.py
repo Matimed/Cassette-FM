@@ -99,8 +99,10 @@ def elegir_hueco(estacion: Estacion, ahora: float, cfg: ConfigDJ, ultima: Ultima
 
 
 def armar_pedido(id: str, estacion: str, hueco: Hueco, cfg: ConfigDJ, recientes: Sequence[str],
-                 peticion: str | None = None) -> dict:
-    """El cuerpo del `POST /intervenciones` del servicio DJ."""
+                 peticion: str | None = None, ubicacion: tuple[float, float] | None = None,
+                 de: str | None = None) -> dict:
+    """El cuerpo del `POST /intervenciones` del servicio DJ. `ubicacion` (latitud, longitud) es la del dueño de una
+    emisora compartida, para el clima; `de`, quién pidió el tema (con `peticion="antes"`), para nombrarlo."""
     siguiente = {"artista": hueco.pista.artista, "titulo": hueco.pista.cancion}
     if hueco.pista.album:
         siguiente["album"] = hueco.pista.album
@@ -119,6 +121,10 @@ def armar_pedido(id: str, estacion: str, hueco: Hueco, cfg: ConfigDJ, recientes:
         pedido["personalidad"] = cfg.personalidad
     if peticion is not None:
         pedido["peticion"] = peticion
+    if ubicacion is not None:
+        pedido["ubicacion"] = {"lat": ubicacion[0], "lon": ubicacion[1]}
+    if de:
+        pedido["de"] = de
     anterior = hueco.anterior
     if anterior is not None and _tiene_nombre(anterior):
         pedido["anterior"] = {"artista": anterior.artista, "titulo": anterior.cancion}

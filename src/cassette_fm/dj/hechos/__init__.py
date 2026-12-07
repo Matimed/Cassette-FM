@@ -46,8 +46,10 @@ class FuenteHechos:
 
         hilos = []
         if self._clima is not None:
-            hilos.append(threading.Thread(target=pedir, args=("clima", self._clima.actual), daemon=True,
-                                          name="hechos-clima"))
+            # sin ubicación en el pedido, el cliente usa la configurada del servicio
+            actual = self._clima.actual if pedido.ubicacion is None else (
+                lambda: self._clima.actual(pedido.ubicacion))
+            hilos.append(threading.Thread(target=pedir, args=("clima", actual), daemon=True, name="hechos-clima"))
         if self._musicbrainz is not None:
             s = pedido.siguiente
             hilos.append(threading.Thread(target=pedir, daemon=True, name="hechos-musicbrainz",

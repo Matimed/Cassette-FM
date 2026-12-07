@@ -136,3 +136,37 @@ def test_una_temperatura_absurda_es_un_fallo_y_no_tumba_nada(servidor_http, temp
     import json as _json
     servidor_http.responder("/v1/forecast", _json.dumps(actual(0, temp)).replace("NaN", "NaN"))
     assert cliente(servidor_http).actual() is None
+
+
+def test_clima_usa_la_ubicacion_del_pedido(servidor_http):
+    servidor_http.responder("/v1/forecast", REAL)
+    c = cliente(servidor_http, latitud=-34.6037, longitud=-58.3816)
+    assert c.actual((40.7, -74.0)) == Clima(22, "lluvia", False)
+    ruta = servidor_http.pedidos[0][0]
+    assert "latitude=40.7" in ruta and "longitude=-74.0" in ruta           # no la de la config
+    c.actual()
+    assert "latitude=-34.6037" in servidor_http.pedidos[1][0]              # sin ubicación, la del servicio
+
+
+def test_clima_cachea_por_ubicacion(servidor_http):
+    servidor_http.responder("/v1/forecast", REAL)
+    c = cliente(servidor_http)
+    c.actual((40.7, -74.0))
+    c.actual((40.7, -74.0))
+    c.actual((40.70001, -74.00004))                  # el mismo lugar a 10 km: la misma entrada
+    assert len(servidor_http.pedidos) == 1
+    c.actual((-34.6, -58.4))
+    c.actual()
+    assert len(servidor_http.pedidos) == 3
+    c.actual((-34.6, -58.4))
+    c.actual()
+    assert len(servidor_http.pedidos) == 3
+
+
+def test_un_fallo_en_una_ubicacion_no_apaga_la_otra(servidor_http):
+    servidor_http.responder("/v1/forecast", "boom", codigo=503)
+    c = cliente(servidor_http)
+    assert c.actual((40.7, -74.0)) is None
+    servidor_http.reglas.clear()
+    servidor_http.responder("/v1/forecast", REAL)
+    assert c.actual() == Clima(22, "lluvia", False)

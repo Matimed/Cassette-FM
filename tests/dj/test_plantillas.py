@@ -777,3 +777,69 @@ def test_invariantes_de_todas_las_posiciones(idioma, posicion, peticion, anterio
         assert palabras(r) <= 45 and r.marcado.rstrip().endswith(".") and "cancion" in r.ingredientes
         assert not re.search(r"\d", MARCA.sub("", r.marcado))
         assert "{" not in MARCA.sub("", r.marcado) and "}" not in MARCA.sub("", r.marcado)
+
+
+# --- el pedido de un oyente con nombre ("Un pedido de Juan: …") ---
+
+@pytest.mark.parametrize("idioma", ["es", "en"])
+@pytest.mark.parametrize("posicion", ["inicio", "entre", "final"])
+def test_pedido_nombra_a_quien_pidio(idioma, posicion):
+    p = _replace(pedido(idioma=idioma), peticion="antes", posicion=posicion, de="Juan")
+    for semilla in range(30):
+        texto, r = _texto(p, semilla)
+        assert texto.count("Juan") == 1, texto
+        assert texto.count("Waiting for a Girl Like You") == 1
+        assert not {"clima", "album"} & set(r.ingredientes)
+
+
+@pytest.mark.parametrize("idioma", ["es", "en"])
+def test_el_nombre_de_quien_pidio_lleva_marca_de_pronunciacion(idioma):
+    r = redactar(_replace(pedido(idioma=idioma), peticion="antes", de="Juan"), Lexico(), random.Random(3), 45, zona=ZONA)
+    assert re.search(r"\{[A-Za-z-]+:Juan\}", r.marcado)
+
+
+@pytest.mark.parametrize("idioma", ["es", "en"])
+def test_sin_de_los_marcos_de_peticion_no_nombran_a_nadie(idioma):
+    from cassette_fm.dj.plantillas import marcos_para
+    assert all("{de}" not in m for m, _ in marcos_para(idioma, "inicio", "antes"))
+    assert all("{de}" in m for m, _ in marcos_para(idioma, "inicio", "antes", con_de=True))
+
+
+@pytest.mark.parametrize("idioma", ["es", "en"])
+@pytest.mark.parametrize("posicion", ["inicio", "entre", "final"])
+def test_los_marcos_con_de_tienen_cola_de_artista_y_de_titulo(idioma, posicion):
+    from cassette_fm.dj.plantillas import marcos_para
+    marcos = marcos_para(idioma, posicion, "antes", con_de=True)
+    assert len(marcos) >= 3 and {nombre for _, nombre in marcos} >= {"artista", "titulo"}
+
+
+def test_los_marcos_con_de_se_eligen_por_clase_segun_la_posicion(monkeypatch):
+    from cassette_fm.dj import plantillas
+    centinelas = {c: [(f"{c.upper()} de {{de}} suena {{titulo}} de {{artista}}", "artista"),
+                      (f"{c.upper()} de {{de}} suena {{artista}} con {{titulo}}", "titulo")]
+                  for c in ("ahora", "neutra", "adelante")}
+    monkeypatch.setattr(plantillas, "_MARCOS_PETICION_DE", {"es": centinelas, "en": centinelas})
+    for posicion, esperado in (("inicio", {"AHORA", "NEUTRA"}), ("entre", {"NEUTRA"}), ("final", {"ADELANTE", "NEUTRA"})):
+        p = _replace(pedido(), peticion="antes", posicion=posicion, de="Juan")
+        vistos = set()
+        for s in range(100):
+            texto, _ = _texto(p, s)
+            vistos |= {m for m in ("AHORA", "NEUTRA", "ADELANTE") if m in texto}
+        assert vistos == esperado
+
+
+def test_ninguna_plantilla_con_de_dice_que_el_tema_es_para_quien_escucha():
+    from cassette_fm.dj.plantillas import _MARCOS_PETICION_DE
+    for idioma in ("es", "en"):
+        for ms in _MARCOS_PETICION_DE[idioma].values():
+            for m, _ in ms:
+                assert not re.search(r"\b(para (vos|ustedes|todos ustedes)|for you)\b", m), m
+
+
+@pytest.mark.parametrize("peticion", [None, "despues", "seguidas"])
+def test_de_solo_cuenta_en_el_corte_de_un_pedido(peticion):
+    # sin "antes" el nombre no se dice (el anuncio de otros pedidos no lo lleva)
+    p = _replace(pedido(), peticion=peticion, de="Juan")
+    for semilla in range(20):
+        texto, _ = _texto(p, semilla)
+        assert "Juan" not in texto

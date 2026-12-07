@@ -226,6 +226,21 @@ def test_armar_pedido_con_peticion():
     assert armar_pedido("a", "E", h, cfg(), [], peticion="antes")["peticion"] == "antes"
 
 
+def test_armar_pedido_con_ubicacion_y_de():
+    h = hueco_de(estacion())
+    p = armar_pedido("a", "E", h, cfg(), [], peticion="antes", ubicacion=(-34.6, -58.4), de="juan")
+    assert p["ubicacion"] == {"lat": -34.6, "lon": -58.4} and p["de"] == "juan"
+    sin = armar_pedido("a", "E", h, cfg(), [])
+    assert "ubicacion" not in sin and "de" not in sin
+
+
+def test_armar_pedido_con_ubicacion_y_de_pasa_la_validacion_del_servicio():
+    from cassette_fm.dj.pedido import leer_pedido
+    h = hueco_de(estacion())
+    p = leer_pedido(armar_pedido("a", "E", h, cfg(), [], peticion="antes", ubicacion=(-34.6, -58.4), de="juan"))
+    assert p.ubicacion == (-34.6, -58.4) and p.de == "juan" and p.peticion == "antes"
+
+
 # --- posición de la voz respecto del corte ---
 
 def test_sortear_posicion_fija_devuelve_esa():
