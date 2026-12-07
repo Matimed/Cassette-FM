@@ -400,8 +400,8 @@ sistema de claves).
     independiente del orden), así el ciclo da el mismo número en las dos puntas aunque las duraciones hayan hecho ida y
     vuelta por JSON. La emisora local del dueño no cambia de orden por publicarse.
   - **La pieza** es un tema recodificado a Ogg Opus 96 kbps estéreo (~2,9 MB por 4 min) con GStreamer (`opusenc`, y
-    `avdec_aac` de gst-libav para los `.m4a`), a baja prioridad (`nice -n 19`), sin normalizar (el oyente aplica su propio
-    `dynaudnorm`). Vive en el bucket como `temas/<cuenta>/<id>.opus`. Un tema de más de 4000 s (≈ 50 MB, el tope por pieza)
+    `avdec_aac` de gst-libav para los `.m4a`), a baja prioridad (`nice -n 19`), sin normalizar (la ganancia de cada tema local es de su dueño y el protocolo del sitio no la
+    lleva: las piezas ajenas suenan tal cual). Vive en el bucket como `temas/<cuenta>/<id>.opus`. Un tema de más de 4000 s (≈ 50 MB, el tope por pieza)
     va en el catálogo pero nunca se sube: el oyente oye estática durante él.
   - **La ventana** (`ventana_piezas.py`, en la PC dueña). El sitio le avisa (`oyentes_mp3`) qué emisoras suyas escucha algún
     receptor que no sea la propia PC que publica, aunque su radio local esté dormida. Mientras haya, un hilo calcula con la

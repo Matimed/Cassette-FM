@@ -1,8 +1,8 @@
 # Funciones de instalar.sh: la distro, los paquetes del sistema y los elementos de GStreamer. No se ejecuta: se carga con `source`.
 # No activa `set -e` (lo hace quien la cargue); las funciones solo imprimen, no instalan nada.
 
-paquetes_apt="git python3-venv mpv pulseaudio-utils curl gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav xdg-utils"
-paquetes_pacman="git python mpv libpulse curl gstreamer gst-plugins-base gst-plugins-good gst-libav xdg-utils"
+paquetes_apt="git python3-venv mpv ffmpeg pulseaudio-utils curl gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav xdg-utils"
+paquetes_pacman="git python mpv ffmpeg libpulse curl gstreamer gst-plugins-base gst-plugins-good gst-libav xdg-utils"
 # los del dial de logos fuera de Cinnamon (en Wayland): PyGObject, pycairo, GTK3 y gtk-layer-shell, para el Python del sistema
 paquetes_dial_apt="python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-gtklayershell-0.1"
 paquetes_dial_pacman="python-gobject python-cairo gtk3 gtk-layer-shell"

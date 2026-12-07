@@ -231,7 +231,7 @@ def test_rutas_del_dj(tmp_path):
 
 
 def test_ganancia_de_la_voz_por_defecto_y_validacion(tmp_path):
-    assert ConfigDJ().ganancia_voz_db == 10.0
+    assert ConfigDJ().ganancia_voz_db == 7.5
     archivo = tmp_path / "config.toml"
     archivo.write_text("[dj]\nganancia_voz_db = 14\n")
     assert cargar_config(archivo).dj.ganancia_voz_db == 14.0

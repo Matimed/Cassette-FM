@@ -43,7 +43,7 @@ Las claves y la API key de Soloist son secretos: no las pongas en capturas, mens
 raiz_musica = "~/Música"   # solo para crear estaciones.json la primera vez
 puerto = 7710              # la API de control escucha solo en 127.0.0.1
 avisos = false             # true: notificación de escritorio con emisora y tema al cambiar
-normalizar = true          # parejiza el volumen entre temas (filtro dynaudnorm de mpv)
+normalizar = true          # parejiza el volumen entre temas con una ganancia por tema (-14 LUFS)
 ajuste_volumen_db = 0      # nivel de las emisoras locales frente a la voz del DJ y Spotify (-30 a 30 dB)
 bus_audio = true           # todo el audio sale al sink virtual radio_virtual (ver arquitectura.md)
 segundos_hasta_dormir = 60 # sin oyentes tanto tiempo, la radio se duerme sola
@@ -57,7 +57,7 @@ cache_piezas_mb = 1024     # tope de la caché local de las piezas de emisoras M
 | `raiz_musica` | `~/Música` | solo se usa para crear `estaciones.json` la primera vez, con sus subcarpetas |
 | `puerto` | `7710` | puerto de la API de control (solo `127.0.0.1`) |
 | `avisos` | `false` | notificación de escritorio al cambiar de emisora (el applet ya la muestra) |
-| `normalizar` | `true` | parejiza el volumen entre temas |
+| `normalizar` | `true` | parejiza el volumen de los temas **locales** llevando cada uno a -14 LUFS (con el pico real de -1 dBTP como techo). Cada tema se mide una sola vez con `ffmpeg` (o se usan sus tags ReplayGain), en segundo plano y a baja prioridad, y el resultado queda en `~/.cache/cassette-fm/duraciones.json`; hasta que se mide, el tema suena tal cual. `false` = sin ganancia. Ver [Normalización](#normalización-del-volumen) |
 | `ajuste_volumen_db` | `0` | nivel de las emisoras locales frente a la voz del DJ y a Spotify |
 | `bus_audio` | `true` | usa el bus virtual `radio_virtual`. Sin él no hay retransmisión por red ni sueño automático |
 | `segundos_hasta_dormir` | `60` | tiempo sin oyentes antes de dormirse |
@@ -67,8 +67,27 @@ cache_piezas_mb = 1024     # tope de la caché local de las piezas de emisoras M
 
 Los tres niveles (emisoras locales, voz del DJ con `[dj] ganancia_voz_db` y Spotify con `[spotify] ajuste_volumen_db`) se
 miden en el bus, antes del volumen del monitor, así que se pueden emparejar sin tocar el volumen de la radio. Con los
-valores por defecto la voz y las locales quedan cerca (~-13 dB medios) y Spotify ~-16 dB si su ajuste es 0.
+valores por defecto las locales quedan en -14 LUFS (`normalizar`), la voz ≈ 1,5 dB más abajo (≈ -15,5 LUFS) y Spotify a un nivel
+que depende de la playlist: correr `calibrar-spotify.py` de nuevo si lo notás más fuerte que las locales (las locales
+bajaron ≈ 2,5 dB al cambiar `dynaudnorm` por la ganancia por tema).
 `scripts/herramientas/calibrar-spotify.py` propone el `ajuste_volumen_db` de Spotify.
+
+### Normalización del volumen
+
+Con `normalizar = true` ningún filtro actúa en vivo sobre el audio. Cada tema local tiene una **ganancia** propia:
+
+- **Medición.** Un hilo de fondo (`normalizacion.py`, a `nice -n 19`, de a un tema por vez) mide con `ffmpeg -af ebur128=peak=true`
+  la sonoridad integrada (LUFS) y el pico real (dBTP). Si el archivo trae `REPLAYGAIN_TRACK_GAIN`/`PEAK` se usan esos
+  tags (referencia de -18 LUFS) y no se mide. Nunca frena el escaneo ni el arranque.
+- **Caché.** El resultado (`lufs`, `pico`) se guarda en `duraciones.json` junto a la duración, tema por tema, y vale
+  mientras no cambien el `mtime` ni el tamaño del archivo (si cambia, se vuelve a medir). Un tema que ffmpeg no puede
+  medir queda marcado (`sin_ganancia`) y no se reintenta hasta que el archivo cambie. Sin `ffmpeg` instalado no se marca
+  nada: los temas suenan sin ganancia y se miden solos cuando haya.
+- **Reproducción.** Al cargar cada tema, la radio le pasa a mpv, como opción de ese archivo, `af=lavfi=[volume=XdB]` con
+  `X = min(-14 - LUFS, -1 - pico)` (acotada entre -20 y +12 dB). La opción vale solo para ese archivo: no se acumula
+  entre temas ni toca la estática, el pitido ni la voz del DJ (otro mpv). Un tema sin datos suena con ganancia 0.
+- **Lo que no se normaliza:** Spotify y las piezas de emisoras MP3 de otras cadenas (el catálogo que publica el sitio no
+  lleva la ganancia).
 
 ### `[dj]`
 

@@ -46,7 +46,7 @@ class ConfigDJ:
     espera_reintento_maxima_segundos: float = 300.0   # tope de la espera creciente
     espera_trabajo_maxima_segundos: float = 600.0   # un trabajo que tarda más que esto se cancela
     velocidad: float | None = None   # velocidad de la voz de la estación (0,5 a 2); None = la del servicio
-    ganancia_voz_db: float = 10.0   # sube y comprime la voz de Kokoro (sale mucho más baja que la música); 0 = sin filtro
+    ganancia_voz_db: float = 7.5    # sube y comprime la voz de Kokoro (sale mucho más baja que la música, normalizada a -14 LUFS); 0 = sin filtro
     recientes_cantidad: int = 6   # cuántos ingredientes recordar por estación
     peticion_margen_segundos: float = 30.0   # con menos que esto hasta el pedido, se anuncia después (no antes)
     posicion_voz: str = "mixto"   # dónde cae la voz respecto del corte entre temas: inicio | entre | final | mixto (al azar)
@@ -88,7 +88,7 @@ class Config:
     puerto: int = 7710
     avisos: bool = False                   # notificación al cambiar de emisora (el applet ya la muestra)
     bus_audio: bool = True                 # todo el audio sale a un sink virtual (radio_virtual); ver audio_router.py
-    normalizar: bool = True   # filtro dynaudnorm de mpv: parejiza el volumen entre temas
+    normalizar: bool = True   # ganancia por tema (medida una vez, en segundo plano): parejiza el volumen entre temas
     ajuste_volumen_db: float = 0.0   # nivel de las emisoras locales (y la estática) frente a la voz y Spotify, en el bus
     segundos_hasta_dormir: float = 60.0   # sin oyentes tanto tiempo, la radio se duerme sola (ver vigilante.py)
     bus_nombre: str = "radio_virtual"      # el sink del bus de audio; otro nombre deja convivir dos instancias

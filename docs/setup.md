@@ -72,13 +72,14 @@ de esta guía se corren desde esa carpeta, salvo que diga otra cosa.
 **Paquetes del sistema.** En Linux Mint casi todo viene instalado; esto cubre lo que puede faltar:
 
 ```bash
-sudo apt install python3-venv mpv pulseaudio-utils curl
+sudo apt install python3-venv mpv ffmpeg pulseaudio-utils curl
 ```
 
 | Hace falta | Para qué | Paso |
 |---|---|---|
 | Python **3.12** o más nuevo (`python3 --version`) y `python3-venv` | el servicio y la CLI | 1 |
 | `mpv` | reproducir la música local | 1 |
+| `ffmpeg` | medir la sonoridad de cada tema una vez (`normalizar`); sin él los temas suenan sin normalizar | 1 |
 | `pactl` (`pulseaudio-utils`; funciona con PipeWire) | el bus de audio virtual `radio_virtual`, que viene activado | 1 |
 | `systemd` en modo usuario | los servicios `cassette-fm`, `cassette-dj` y `cassette-soloist` | 1 |
 | `gsettings` (viene con Cinnamon) | registrar atajos y habilitar el applet | 1 |
@@ -155,7 +156,7 @@ Todo funciona sin tocar nada. Si querés cambiar algo, se escribe en `~/.config/
 ```toml
 raiz_musica = "~/Música"   # de dónde salen las emisoras la primera vez
 avisos = false             # true: notificación de escritorio al cambiar de emisora
-normalizar = true          # parejiza el volumen entre temas
+normalizar = true          # parejiza el volumen entre temas (una ganancia por tema; hace falta ffmpeg)
 ```
 
 ### 1.5 Hyprland, Sway y otros escritorios Wayland

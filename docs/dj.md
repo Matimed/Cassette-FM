@@ -119,7 +119,7 @@ Todos son opcionales y también se pueden pisar por emisora en su `"dj"` de `est
 | `fraccion_entre_min` / `fraccion_entre_max` | 0.3 / 0.7 | en `entre`, qué parte del clip suena antes del corte (entre 0 y 1) |
 | `final_antes_min_segundos` / `final_antes_max_segundos` | 0 / 2 | en `final`, cuántos segundos antes del corte termina la voz |
 | `nivel_musica_con_voz` | 0.6 | volumen de la música mientras habla, como fracción del tuyo **en la escala de mpv, que es cúbica**: 0.6 ≈ 13 dB más bajo (de fondo), 0.35 ≈ 28 dB (casi mudo), 0.7 ≈ 9 dB |
-| `ganancia_voz_db` | 10 | sube y comprime la voz de Kokoro, que sale mucho más baja que la música; 0 = sin filtro |
+| `ganancia_voz_db` | 7.5 | sube y comprime la voz de Kokoro, que sale mucho más baja que la música (que `normalizar` lleva a -14 LUFS: con 7,5 la voz queda en ≈ -15,5 LUFS, un poco debajo, como antes); 0 = sin filtro |
 | `rampa_bajada_segundos` / `rampa_subida_segundos` | 0.4 / 1 | tiempo de bajar y de volver a subir la música |
 | `minimo_restante_segundos` | 1.5 | si queda menos de esto de la frase, no se reproduce |
 
