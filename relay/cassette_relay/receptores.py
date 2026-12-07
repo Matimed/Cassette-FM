@@ -27,7 +27,7 @@ suyo que está sonando.
 
 Voces compartidas (protocolo 4): cada corte del DJ de una emisora publicada (con `dj` en su catálogo) tiene una sola voz,
 que fabrica el primero que la reserva y oyen todos (ver `voces.py`; sin almacenamiento el sitio contesta `sin_voces` a
-todo). Hora del sitio en todos los instantes. Los pedidos de voces (los cinco de abajo) cuentan en un tope por minuto
+todo). Hora del sitio en todos los instantes. Los pedidos de voces (los seis de abajo) cuentan en un tope por minuto
 aparte del de las operaciones de la agenda, con el mismo límite (`max_operaciones_minuto`); los de más se contestan
 `muchas` (los que no tienen respuesta, se ignoran). Todo lo que se contesta lleva el `id` del pedido.
 
@@ -47,6 +47,10 @@ aparte del de las operaciones de la agenda, con el mismo límite (`max_operacion
   `no_llego` (todavía no se ve el clip, o no se pudo preguntar: se puede reintentar), `vencida`, `invalida`, `tope` (se
   agotaron las 3 verificaciones), `muchas` y `sin_voces`. Si es nueva, el sitio reparte `voz {usuario, emisora, corte,
   inicio_tema, inicio_voz, duracion, destino, url}` a las demás PC sintonizadas y a las del dueño.
+- `pedir_voces {id, usuario, emisora}`, de quien está sintonizado en esa emisora o es su dueño: contesta `voces {id, ok:
+  true, estado: "ok", voces: [...]}` con las voces vigentes (como las de la respuesta `emisora`, cada una con su link) o
+  `{id, ok: false, estado}` con `invalido`, `no_existe`, `no_sintonizado`, `muchas` y `sin_voces`. El dueño las pide al
+  sintonizar una emisora propia, al reconectar y cuando su agenda vuelve a coincidir con la del sitio.
 - `soltar_corte {usuario, emisora, corte}`, sin respuesta: la PC desiste de ese corte; se borra su reserva y lo que haya
   subido. El sitio suelta solo todas las reservas de una PC cuando se desconecta, y las de una emisora cuando la PC
   deja de estar sintonizada en ella.
@@ -490,6 +494,8 @@ class Receptor:
             self._voz_lista(conexion, mensaje)
         elif tipo == "soltar_corte":
             self._soltar_corte(mensaje)
+        elif tipo == "pedir_voces":
+            self._pedir_voces(conexion, mensaje)
         elif tipo == "origenes":
             self._origenes_nuevos(mensaje)
         elif tipo == "latido":
@@ -813,6 +819,27 @@ class Receptor:
             self._grupo.repartir_voz(self, dueno, emisora, voz)
         except Exception:
             _log.exception("PC %d: no se pudo repartir una voz", self.pc.id)
+
+    def _pedir_voces(self, conexion: _Control, mensaje: dict) -> None:
+        """`pedir_voces` de la PC: las voces vigentes de una emisora (las mismas que trae la respuesta `emisora`, cada una con
+        su link), para quien está sintonizado en ella o es su dueño (el dueño no la sintoniza para publicar). Siempre se
+        contesta con `voces`, salvo que ni siquiera traiga un `id`."""
+        pedido = self._pedido_de_voces(conexion, mensaje, "voces")
+        if pedido is None:
+            return
+        ident, _, responder = pedido
+        usuario, emisora = mensaje.get("usuario"), mensaje.get("emisora")
+        if not (_texto(usuario, _MAX_NOMBRE) and _texto(emisora, _MAX_NOMBRE)):
+            responder(False, "invalido")
+            return
+        quien, dueno = self._cuentas.cuenta(self.pc.cuenta_id), self._cuentas.por_usuario(usuario)
+        if quien is None or dueno is None or self._cadenas.catalogo_de(dueno.id, emisora) is None:
+            responder(False, "no_existe")
+            return
+        if dueno.id != quien.id and sintonia_de(self) != (usuario, emisora):
+            responder(False, "no_sintonizado")
+            return
+        responder(True, "ok", voces=self._grupo.voces_de(dueno, emisora))
 
     def _soltar_corte(self, mensaje: dict) -> None:
         """`soltar_corte` de la PC que desiste de su reserva: no se contesta."""

@@ -1160,6 +1160,65 @@ def test_voz_se_reparte_a_sintonizados_y_dueno(mundo, s3):
     assert uso["clase_b"] == 1 + 2 and uso["salida"] == 2 * 4000        # el HEAD y los dos links
 
 
+def pedir_voces(pc, ident="p1", usuario="ana", emisora="Rock", **campos):
+    mandar(pc.ws, {"tipo": "pedir_voces", "id": ident, "usuario": usuario, "emisora": emisora, **campos})
+    return pc.recibir("voces")
+
+
+def test_pedir_voces_trae_las_vigentes_con_su_link_al_oyente_y_al_dueno(mundo, s3):
+    relay, pcs = mundo
+    pcs["beto"].sintonizar("ana", "Rock")
+    pcs["ceci"].sintonizar("ana", "Rock")
+    assert pedir_voces(pcs["ceci"]) == {"tipo": "voces", "id": "p1", "ok": True, "estado": "ok", "voces": []}
+    inicio_tema = time.time() + 300
+    r = pcs["beto"].reservar(corte={"inicio_tema": inicio_tema})
+    assert r["ok"] is True and pcs["beto"].subir(tamano=4000)["ok"] is True
+    s3.subir(clave_ana(relay), 4000)
+    assert pcs["beto"].voz_lista(inicio_voz=inicio_tema - 4, duracion=6.5)["ok"] is True
+    for quien in ("ceci", "ana"):                        # el sintonizado y el dueño (que no la sintoniza)
+        r = pedir_voces(pcs[quien], ident="p2")
+        assert r["ok"] is True and r["id"] == "p2" and len(r["voces"]) == 1
+        voz = r["voces"][0]
+        assert (voz["corte"], voz["inicio_tema"], voz["duracion"], voz["destino"]) == (ID, inicio_tema, 6.5, URI)
+        assert voz["url"].startswith(f"https://s3.falso/{clave_ana(relay)}?firma=baja&vence=")
+
+
+def test_pedir_voces_de_quien_no_esta_sintonizado_ni_es_el_dueno_no_vale(mundo, s3):
+    relay, pcs = mundo
+    pcs["dani"].sintonizar("ana", "Jazz")
+    assert pedir_voces(pcs["dani"]) == {"tipo": "voces", "id": "p1", "ok": False, "estado": "no_sintonizado"}
+    assert pedir_voces(pcs["ana"], emisora="Nada")["estado"] == "no_existe"
+    assert pedir_voces(pcs["ana"], usuario="nadie")["estado"] == "no_existe"
+    assert pedir_voces(pcs["ana"], emisora=5)["estado"] == "invalido"
+
+
+def test_pedir_voces_sin_id_no_contesta_y_sin_almacenamiento_dice_sin_voces(mundo):
+    relay, pcs = mundo
+    mandar(pcs["ana"].ws, {"tipo": "pedir_voces", "usuario": "ana", "emisora": "Rock"})
+    mandar(pcs["ana"].ws, {"tipo": "pedir_voces", "id": "x", "usuario": "ana", "emisora": "Rock"})
+    assert pcs["ana"].recibir("voces")["id"] == "x"
+    r = RelayEnHilo(**AJUSTES_RAPIDOS)
+    try:
+        ana = Pc(r, registrar(r, "ana"))
+        assert pedir_voces(ana) == {"tipo": "voces", "id": "p1", "ok": False, "estado": "sin_voces"}
+        ana.ws.close()
+    finally:
+        r.cerrar()
+
+
+def test_pedir_voces_cuenta_para_el_tope_de_voces():
+    r = RelayEnHilo(**AJUSTES_RAPIDOS, s3=S3Falso(), max_operaciones_minuto=2)
+    try:
+        ana = Pc(r, registrar(r, "ana"))
+        mandar(ana.ws, cadena("v1", emisora("Rock")))
+        assert esperar(lambda: r.en_loop(lambda: r.app[CADENAS].nombres_de(r.app[CUENTAS].por_usuario("ana").id)) == ["Rock"])
+        assert [pedir_voces(ana, ident=str(i))["ok"] for i in range(2)] == [True, True]
+        assert pedir_voces(ana, ident="3")["estado"] == "muchas"
+        ana.ws.close()
+    finally:
+        r.cerrar()
+
+
 def test_voz_lista_repetida_contesta_ok_sin_repartir_ni_duplicar_recientes(mundo, s3):
     relay, pcs = mundo
     for n in ("beto", "ceci"):

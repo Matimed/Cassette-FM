@@ -87,7 +87,7 @@ curl -s -X POST -H @$h https://<servicio>.onrender.com/admin/piezas/reanudar    
 Cada **corte** de una emisora publicada tiene una voz del DJ que fabrica una PC (la primera que lo reserva) y oyen todas. El
 audio tampoco pasa por el sitio: el clip (Ogg Opus, hasta 512 KB) va al mismo bucket, en
 `voces/<cuenta del dueño>/<hash de la emisora>/<corte>.opus`, con un link de subida y otro de bajada. El árbitro es
-`cassette_relay/voces.py`; los mensajes del control (`reservar_corte`, `subir_voz`, `voz_lista`, `soltar_corte` y el empuje
+`cassette_relay/voces.py`; los mensajes del control (`reservar_corte`, `subir_voz`, `voz_lista`, `pedir_voces`, `soltar_corte` y el empuje
 `voz`) están en [`docs/arquitectura.md`](../docs/arquitectura.md#el-dj).
 
 - **Reserva.** Una por receptor y emisora, 60 por hora y cuenta; vale 180 s o hasta 20 s antes del corte. Repetir el pedido
