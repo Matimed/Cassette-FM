@@ -208,11 +208,19 @@ el `Planificador` (como siempre) en las propias sin publicar o con el puente ca�
   firmados, hasta 512 KB y 3 links por reserva), lo sube con un PUT y avisa `voz_lista {…, inicio_voz, duracion, usados}`; el
   sitio verifica con un `HEAD` y contesta `voz_registrada {ok, estado}` (`no_llego` se repite a los 2 s, hasta 3 veces). Si la
   PC no va a entregar (el servicio DJ falló, el PUT falló, cambió la agenda, dejó la emisora) manda `soltar_corte` y otra toma el
-  corte. La entrega tiene que ser **antes de `inicio_voz`**, no antes del `vence`.
+  corte. La entrega tiene que ser **antes de `inicio_voz`**, no antes del `vence`: antes de cada paso (`subir_voz`, el PUT y cada
+  `voz_lista`) la PC vuelve a mirar que falten al menos 3 s, y si no abandona y suelta el corte. `limite` frena todos los cortes
+  300 s, como `sin_voces`. El dueño, que no recibe las voces en la respuesta `emisora` (la emisora es suya), las pide con
+  `pedir_voces {id, usuario, emisora}` → `voces {id, ok, voces: [...]}` al sintonizar, al reconectar y cuando su agenda
+  vuelve a coincidir con la del sitio.
 - **Oír:** el sitio empuja `voz {usuario, emisora, corte, inicio_tema, inicio_voz, duracion, url}` a quien escucha la emisora (y
   las vigentes vienen en `voces` de la respuesta `emisora`); la PC baja el clip enseguida (el link vale hasta 600 s) y el
   `Locutor` lo toca en `inicio_voz − inicio_tema` sobre **su propio** corte, así que el desfase entre relojes no importa. Los
-  clips viejos (más de 15 minutos) se borran en cada paso.
+  clips viejos (más de 15 minutos, y que el locutor ya no tiene por tocar) se borran en cada paso. Las bajadas van en un hilo
+  aparte (de a una, 15 s cada una). Los ganchos de la radio (`al_sintonizar`, `al_cambiar_agenda`, `agenda_local_distinta`…)
+  solo encolan el evento: el hilo del DJ lo procesa en su próximo paso, así la radio nunca espera a `locutor.registrar` ni a
+  mpv. Entre el `Planificador` y el DJ compartido de una misma emisora, el planificador cede (cancela su trabajo y quita solo lo
+  suyo del locutor; las voces compartidas llevan el id `voz-…`) y el compartido, al irse, saca sus voces del locutor.
 - **El hilo:** `DJCompartido` es una máquina de estados con un `paso` cada 5 s en su propio hilo; la red va fuera de los locks y
   nunca bloquea la radio ni el websocket. Los mensajes viven en `PuenteSitio` (una sola capa) y los empujes entran por `Ajenas`.
 - **`/salud` de `cassette-dj`** dice las voces que tiene la PC: se cachea, y un timeout no significa «no tengo la voz».

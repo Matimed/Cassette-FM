@@ -317,7 +317,8 @@ curl -s localhost:7720/intervenciones/prueba1/audio -o prueba1.wav   # el clip
 Dos campos opcionales del pedido son para las voces de las emisoras compartidas: `"ubicacion": {"lat": -34.6, "lon":
 -58.4}` (el clima es el de ese lugar y no el configurado en el servicio; se cachea por ubicación redondeada a 1
 decimal) y `"de": "juan"` (con `"peticion": "antes"`, el anuncio nombra a quien pidió el tema: «Un pedido de juan: …»;
-hasta 50 caracteres, sin llaves ni comillas).
+hasta 50 caracteres, sin llaves ni comillas). Si el dueño no configuró su ubicación (el `dj` publicado trae `ubicacion: null`),
+el pedido va sin `ubicacion` y el servicio usa la suya: el clima es el de quien fabrica la voz.
 
 ## Ensayar el DJ
 

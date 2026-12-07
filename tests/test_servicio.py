@@ -1460,8 +1460,10 @@ class CompartidoFalso:
     def __init__(self):
         self.puente = self.secreto = None
         self.iniciado = self.cerrado = False
+        self.conectado = 0
 
     def conectar_puente(self, puente, secreto=None): self.puente, self.secreto = puente, secreto
+    def al_conectar(self): self.conectado += 1
     def al_voz(self, usuario, emisora, voz): pass
     def al_voces(self, usuario, emisora, voces): pass
 
@@ -1485,7 +1487,9 @@ def test_iniciar_sitio_conecta_el_dj_compartido(tmp_path):
     assert ajenas.al_voz == compartido.al_voz and ajenas.al_voces == compartido.al_voces
     assert radio.sitio_conectado == p.conectado
     p.al_conexion(True)                       # el puente se conecta o se cae: la radio reelige quién habla
-    assert radio.reelegidas == 1
+    assert radio.reelegidas == 1 and compartido.conectado == 1    # y al conectar el dueño vuelve a pedir las voces
+    p.al_conexion(False)
+    assert radio.reelegidas == 2 and compartido.conectado == 1
     cerrar()
 
 

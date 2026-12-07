@@ -354,8 +354,8 @@ sitio y el sitio avisa a los demás, que lo bajan y lo tocan con el *ducking* de
 esa voz) igual oye las voces que fabrican otros.
 
 - **Quién fabrica.** El dueño con su PC conectada, y cualquier oyente con el DJ activo (`[dj] activo = true` y `url`) que tenga
-  la voz de la emisora. Con `[dj] fabricar_para_otros = false` tu PC no reserva nunca cortes de emisoras ajenas (ni de las tuyas
-  cuando las oye otro): solo toca lo que fabrican los demás. Por defecto está en `true`.
+  la voz de la emisora. Con `[dj] fabricar_para_otros = false` tu PC no reserva cortes de las emisoras de otras cadenas (solo
+  toca lo que fabrican los demás); en las tuyas siempre fabrica, aunque estés solo o las oiga otro. Por defecto está en `true`.
 - **Dónde hablan.** Solo en los cortes del plan de esa emisora, que es el mismo en todas las PCs (sale de la agenda del sitio y
   de la configuración publicada). Una voz que llega tarde, o de un corte que tu agenda no tiene, no se toca. Si tu copia de la
   agenda difiere de la del sitio (un pedido que solo conoce tu PC, o un salto en una ajena) tu PC ni reserva ni toca voces de

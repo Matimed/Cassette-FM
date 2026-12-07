@@ -92,7 +92,7 @@ _MAX_OPERACIONES = 50          # operaciones sobre la agenda que se guardan sin 
 _EDAD_MAXIMA_OPERACION = 25.0  # s: una operación que esperó más sin conexión ya no vale (describe un momento que pasó)
 # las respuestas a una `consulta` (llevan el `id` del mensaje que contestan); `emisora` y `piezas` sin `id` son empujes
 _RESPUESTAS = ("emisora", "piezas_estado", "reserva", "pieza_verificada", "piezas", "corte_reservado", "voz_subida",
-               "voz_registrada")
+               "voz_registrada", "voces")
 _REFRESCO_ORIGENES = 300.0     # s: cada cuánto se revisan las carpetas aunque las emisoras no hayan cambiado
 
 
@@ -776,7 +776,7 @@ class PuenteSitio:
 
     # --- las voces compartidas (todo lo que se le dice al sitio de ellas está en esta sección) ---
     #
-    # `usuario` es el dueño de la emisora. Los instantes van en hora del sitio. Los tres pedidos con respuesta esperan
+    # `usuario` es el dueño de la emisora. Los instantes van en hora del sitio. Los pedidos con respuesta esperan
     # `timeout` s y lanzan `SinSitio` sin control o sin respuesta a tiempo; no se llaman desde el hilo del control.
 
     def reservar_corte(self, usuario: str, emisora: str, corte: str, inicio_tema: float, extra: bool = False,
@@ -801,6 +801,11 @@ class PuenteSitio:
                                "inicio_voz": inicio_voz, "duracion": duracion, "usados": list(usados)},
                               "voz_registrada", timeout)
 
+    def pedir_voces(self, usuario: str, emisora: str, timeout: float = 10.0) -> dict:
+        """`voces`: `{ok: true, voces: [...]}` con las voces vigentes de la emisora (cada una con su link, como en `voz`) o
+        `{ok: false, estado}`. Para el dueño, que no recibe las voces en la respuesta `emisora`."""
+        return self.consultar({"tipo": "pedir_voces", "usuario": usuario, "emisora": emisora}, "voces", timeout)
+
     def soltar_corte(self, usuario: str, emisora: str, corte: str) -> None:
         """Avisa que no se va a entregar la voz de un corte reservado (así lo puede tomar otro). Sin respuesta, y sin falla
         si no hay conexión: el sitio ya suelta solo las reservas de una PC que se desconecta."""
@@ -815,7 +820,7 @@ class PuenteSitio:
 
     def _respuesta(self, ws, mensaje: dict) -> None:
         """`emisora`, `piezas_estado`, `reserva`, `pieza_verificada`, `piezas` y las de las voces (`corte_reservado`,
-        `voz_subida` y `voz_registrada`): con `id` son la respuesta a una consulta
+        `voz_subida`, `voz_registrada` y `voces`): con `id` son la respuesta a una consulta
         (quien espera la recibe; si nadie, o es de otro tipo del que espera, se ignora); sin `id`, un empuje del sitio:
         la emisora sintonizada que cambió de catálogo, o piezas pedidas que ya están listas."""
         ident, tipo = mensaje.get("id"), mensaje["tipo"]

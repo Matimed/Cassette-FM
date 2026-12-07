@@ -2395,6 +2395,19 @@ def test_voz_lista_manda_los_campos_y_espera_voz_registrada(relay, armar):
     assert resultado["r"]["estado"] == "ok"
 
 
+def test_pedir_voces_ida_y_vuelta(relay, armar):
+    p = armar()
+    c = relay.control()
+    relay.recibir_tipo(c, "estado")
+    hilo, resultado = _en_hilo(p.pedir_voces, "ana", "Rock")
+    pedido = relay.recibir_tipo(c, "pedir_voces")
+    assert (pedido["usuario"], pedido["emisora"], isinstance(pedido["id"], str)) == ("ana", "Rock", True)
+    voz = {"corte": CORTE, "inicio_tema": 10.0, "inicio_voz": 11.0, "duracion": 5.0, "destino": "x", "url": "http://x/y"}
+    relay.mandar(c, {"tipo": "voces", "id": pedido["id"], "ok": True, "estado": "ok", "voces": [voz]})
+    hilo.join(3)
+    assert resultado["r"]["voces"] == [voz]
+
+
 def test_soltar_corte_manda_y_no_espera(relay, armar):
     p = armar()
     c = relay.control()

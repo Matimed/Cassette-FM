@@ -129,6 +129,8 @@ class Radio:
         # el DJ de las emisoras compartidas (ver dj_compartido.py): habla en las publicadas (con el sitio conectado) y en las de
         # otras cadenas; el planificador, en el resto. Nunca los dos en la misma emisora
         self._compartido = dj_compartido
+        if dj_compartido is not None:
+            dj_compartido.avisar = self.dejar_aviso      # lo que no pudo hacer (`cassette dj ahora`) queda como aviso
         self._configuracion_dj = configuracion_dj or (lambda nombre: ConfigDJ())
         self._dir_clips = Path(dir_clips) if dir_clips is not None else None
         self._reloj = reloj
@@ -242,6 +244,10 @@ class Radio:
             plegada = plegar_vencidos(self._con_locales(usuario, estacion, local, ahora), ahora)
             operaciones += self._sacados_por_mandar(usuario, plegada, ahora)
             self._ajena = (usuario, plegada, ajuste)
+            if self.encendida and self._compartido is not None and (
+                    self._clave_compartida is not None or isinstance(self.dj_publicado(usuario, estacion.nombre), dict)):
+                # el catálogo trae el `dj` del dueño (puede haber cambiado, aparecido o desaparecido): el compartido lo toma
+                self._elegir_dj(plegada, (usuario, ajuste), resintonizar_locutor=False)
             if self.encendida:
                 if ajuste_reloj is None:
                     self._reproductor.reacomodar(plegada)
@@ -830,7 +836,10 @@ class Radio:
             self._dj.al_sintonizar(clave if compartida else (estacion.nombre if ajena is None else None))
         if compartida:
             if self._planificador is not None:
-                self._planificador.al_apagar()
+                if ajena is None:
+                    self._planificador.ceder(estacion.nombre)    # lo suyo para esta emisora ya no vale (el compartido habla)
+                else:
+                    self._planificador.al_apagar()
             self._compartido.al_sintonizar(usuario, self._en_hora_del_sitio(estacion, ajena), dj, ajena is None)
             self._revisar_distinta()
             return
@@ -885,7 +894,13 @@ class Radio:
         ahora = self._reloj() + ajuste
         distinta = (self._ajena is not None and self._salto_local) or any(
             p.id is None and p.inicio + p.pista.duracion > ahora for p in estacion.pedidos)
-        self._compartido.agenda_local_distinta(distinta)
+        # con la agenda local (en hora del sitio) el compartido no corta la voz que ya suena si su corte sigue en ella
+        local = None
+        if distinta:
+            d = self._desfase_del_sitio() if self._ajena is None else 0.0
+            local = replace(estacion, corrimiento=estacion.corrimiento + d,
+                            pedidos=tuple(replace(p, inicio=p.inicio + d) for p in estacion.pedidos))
+        self._compartido.agenda_local_distinta(distinta, local)
 
     def _tocar(self, estacion: Estacion, ajena: bool, ajuste: float) -> None:
         """Con el lock tomado: le manda la emisora al reproductor (compartida si es ajena o está publicada)."""

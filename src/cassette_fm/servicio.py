@@ -205,7 +205,12 @@ def iniciar_sitio(config: Config, rutas: Rutas, radio, router, difusores, dj_de:
     radio.dj_publicado = lambda usuario, nombre: (
         publicar_dj(dj_de(nombre), puente.ubicacion() if puente.ubicacion else None, puente.zona() if puente.zona else None)
         if usuario is None else ajenas.dj_publicado(usuario, nombre))
-    puente.al_conexion = lambda conectado: radio.reelegir_dj()
+    def _al_conexion(conectado: bool) -> None:
+        radio.reelegir_dj()
+        if conectado and compartido is not None:
+            compartido.al_conectar()         # las voces vigentes de la emisora propia que suena se piden de nuevo
+
+    puente.al_conexion = _al_conexion
     if compartido is not None:
         compartido.conectar_puente(puente, secreto)
         ajenas.al_voz = compartido.al_voz

@@ -2689,9 +2689,10 @@ class DJCompartidoFalso:
     def al_rescan(self, estaciones):
         self.llamadas.append(("al_rescan", [e.nombre for e in estaciones]))
 
-    def agenda_local_distinta(self, valor):
+    def agenda_local_distinta(self, valor, local=None):
         self.llamadas.append(("distinta", valor))
         self.distinta = valor
+        self.local = local
 
     def pedir_ahora(self, en_segundos):
         self.pedidos.append(en_segundos)
@@ -2721,6 +2722,8 @@ def con_compartido(tmp_path, publicada=True, conectado=True, ajena=None, dj=DJ_P
     plan.estado = lambda: {"estacion": None}
     plan.al_sintonizar = lambda estacion: plan.sintonizados.append(estacion.nombre)
     plan.al_apagar = lambda: plan.apagados.append(True)
+    plan.cedidas = []
+    plan.ceder = lambda nombre: (plan.cedidas.append(nombre), plan.apagados.append(True))
     if ajena is None:
         radio.sintonizar("Rock")
     else:
@@ -2861,3 +2864,56 @@ def test_dj_estado_incluye_el_compartido(tmp_path):
     assert radio.dj_estado()["compartido"] == comp.estado()
     sin = crear_con_planificador(tmp_path)[0]
     assert "compartido" not in sin.dj_estado()
+
+
+def test_al_pasar_al_compartido_el_planificador_cede_su_emisora_propia(tmp_path):
+    radio, rep, loc, plan, comp = con_compartido(tmp_path)
+    assert plan.cedidas == ["Rock"]
+    radio2, _, _, plan2, comp2 = con_compartido(tmp_path, ajena=est("Rock", "spotify"))
+    assert plan2.cedidas == [] and plan2.apagados                                      # una ajena no era del planificador
+
+
+def test_el_dj_compartido_deja_sus_avisos_en_la_radio(tmp_path):
+    radio, rep, loc, plan, comp = con_compartido(tmp_path)
+    comp.avisar("Rock", 'No se pudo pedir el DJ ahora en "Rock"')
+    assert radio.estado()["aviso"]["texto"] == 'No se pudo pedir el DJ ahora en "Rock"'
+
+
+def test_un_catalogo_nuevo_de_la_ajena_le_lleva_el_dj_nuevo_al_compartido(tmp_path):
+    """El dueño cambió su config (la frecuencia): el catálogo que llega con el `dj` nuevo lo toma el DJ compartido."""
+    publicado = {"dj": DJ_PUBLICADO}
+    radio, rep, loc, plan, comp = con_compartido(tmp_path, ajena=est("Rock", "spotify"))
+    radio.dj_publicado = lambda usuario, nombre: publicado["dj"]
+    nuevo = DJ_PUBLICADO | {"frecuencia": {"modo": "temas", "min": 7, "max": 8}}
+    publicado["dj"] = nuevo
+    radio.actualizar_ajena("juan", est("Rock", "spotify"))
+    assert [l for l in comp.llamadas if l[0] == "al_sintonizar"][-1] == ("al_sintonizar", "juan", "Rock", nuevo, False)
+    assert [l for l in loc.llamadas if l[0] == "al_sintonizar"] == [("al_sintonizar", "juan/Rock")]   # sin cortar la voz
+
+
+def test_si_el_dueno_saca_su_dj_la_ajena_deja_de_tener_voces(tmp_path):
+    publicado = {"dj": DJ_PUBLICADO}
+    radio, rep, loc, plan, comp = con_compartido(tmp_path, ajena=est("Rock", "spotify"))
+    radio.dj_publicado = lambda usuario, nombre: publicado["dj"]
+    publicado["dj"] = None
+    radio.actualizar_ajena("juan", est("Rock", "spotify"))
+    assert comp.tipos()[-1] == "al_apagar"
+
+
+def test_republicada_le_lleva_el_dj_nuevo_al_compartido_del_dueno(tmp_path):
+    publicado = {"dj": DJ_PUBLICADO}
+    radio, rep, loc, plan, comp = con_compartido(tmp_path)
+    radio.dj_publicado = lambda usuario, nombre: publicado["dj"]
+    nuevo = DJ_PUBLICADO | {"frecuencia": {"modo": "temas", "min": 7, "max": 8}}
+    publicado["dj"] = nuevo
+    radio.republicada()
+    assert [l for l in comp.llamadas if l[0] == "al_sintonizar"][-1] == ("al_sintonizar", "ana", "Rock", nuevo, True)
+
+
+def test_la_agenda_local_distinta_lleva_la_agenda_local_en_hora_del_sitio(tmp_path):
+    tiempo = [EPOCA + 10.0]
+    radio, rep, loc, plan, comp = con_compartido(tmp_path, ajena=est("Rock", "spotify"))
+    radio._reloj = lambda: tiempo[0]
+    solo_mio = Pedido(PEDIDO, EPOCA + 20.0)
+    rep.al_cambiar_agenda(replace(radio.ajena_sonando()[1], pedidos=(solo_mio,)), solo_mio)
+    assert comp.distinta is True and comp.local.pedidos == (solo_mio,) and comp.local.nombre == "Rock"
