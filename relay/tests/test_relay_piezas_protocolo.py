@@ -1,6 +1,6 @@
 """El protocolo de las piezas en el sitio (mensajes del control): la ventana de oyentes de la PC que publica, las
 reservas y subidas, y los links de bajada con su empuje. Con el sitio de verdad (`RelayEnHilo`), un `S3Falso` y las PCs
-como WebSockets crudos (con el protocolo 3)."""
+como WebSockets crudos (con el protocolo 4)."""
 import dataclasses
 import json
 import time
@@ -106,7 +106,7 @@ def otra_pc_de(relay, usuario, token):
 def test_bienvenida_dice_si_hay_piezas(relay):
     token = registrar(relay, "ana")
     ws = casa(relay, token=token)
-    mandar(ws, {"tipo": "hola", "protocolo": 3, "calidades": [64]})
+    mandar(ws, {"tipo": "hola", "protocolo": 4, "calidades": [64]})
     assert recibir_tipo(ws, "bienvenida")["piezas"] is True
     ws.close()
 
@@ -115,7 +115,7 @@ def test_bienvenida_sin_almacenamiento_dice_que_no_hay_piezas():
     r = RelayEnHilo(**AJUSTES_RAPIDOS)
     try:
         ws = casa(r, token=registrar(r, "ana"))
-        mandar(ws, {"tipo": "hola", "protocolo": 3, "calidades": [64]})
+        mandar(ws, {"tipo": "hola", "protocolo": 4, "calidades": [64]})
         assert recibir_tipo(ws, "bienvenida")["piezas"] is False
         ws.close()
     finally:

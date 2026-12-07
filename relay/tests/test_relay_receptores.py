@@ -106,7 +106,7 @@ class Mundo:
     async def pc_en_linea(self, token, **estado):
         """Control abierto con hola y bienvenida/demanda ya recibidas; manda un primer estado si se lo piden."""
         ws = await self.conectar("/casa/control", token)
-        await ws.send_json({"tipo": "hola", "protocolo": 3, "calidades": [64, 96, 160]})
+        await ws.send_json({"tipo": "hola", "protocolo": 4, "calidades": [64, 96, 160]})
         assert (await recibir(ws, "bienvenida"))["tipo"] == "bienvenida"
         await recibir(ws, "demanda")
         if estado:
@@ -186,7 +186,7 @@ def test_hola_recibe_bienvenida_y_demanda():
         m.cadenas.cadena[cuenta.id] = "v7"
         antes = time.time()
         ws = await m.conectar("/casa/control", token)
-        await ws.send_json({"tipo": "hola", "protocolo": 3, "calidades": [64, 96]})
+        await ws.send_json({"tipo": "hola", "protocolo": 4, "calidades": [64, 96]})
         recibido = await ws.receive_json(timeout=2)
         assert recibido["tipo"] == "bienvenida"
         assert recibido["usuario"] == "ana" and recibido["publica"] is True
@@ -201,7 +201,7 @@ def test_bienvenida_sin_cadena_y_pc_no_publica():
         cuenta, _, _ = await m.cuenta()
         _, token = await m.otra_pc(cuenta)
         ws = await m.conectar("/casa/control", token)
-        await ws.send_json({"tipo": "hola", "protocolo": 3, "calidades": [96]})
+        await ws.send_json({"tipo": "hola", "protocolo": 4, "calidades": [96]})
         recibido = await recibir(ws, "bienvenida")
         assert recibido["cadena"] is None and recibido["publica"] is False
     correr(escenario)
@@ -435,7 +435,7 @@ def test_hola_trae_la_demanda_vigente():
         assert await esperar(lambda: not receptor.en_linea)
         receptor.oyentes.agregar(160, cuenta.id)
         ws2 = await m.conectar("/casa/control", token)
-        await ws2.send_json({"tipo": "hola", "protocolo": 3, "calidades": [160]})
+        await ws2.send_json({"tipo": "hola", "protocolo": 4, "calidades": [160]})
         assert await recibir(ws2, "demanda") == {"tipo": "demanda", "calidades": [160]}
     correr(escenario)
 
@@ -526,7 +526,7 @@ def test_borrar_la_que_publica_pasa_la_publicacion_a_la_ultima_conectada_y_la_re
         assert [p.id for p in m.cuentas.pcs_de(cuenta.id) if p.publica] == [pc2.id]
         assert await se_cierra(ws2)                                   # la PC reconecta y se entera por la bienvenida
         ws2 = await m.conectar("/casa/control", token2)
-        await ws2.send_json({"tipo": "hola", "protocolo": 3, "calidades": [96]})
+        await ws2.send_json({"tipo": "hola", "protocolo": 4, "calidades": [96]})
         assert (await recibir(ws2, "bienvenida"))["publica"] is True
         receptor = next(r for r in m.receptores.de_cuenta(cuenta.id) if r.pc.id == pc2.id)
         assert receptor.pc.publica is True
@@ -707,6 +707,14 @@ async def sintonizada(m, token, usuario, emisora_, **extra):
     return ws
 
 
+async def saltar_del_dueno(m, cuenta, emisora_="Rock"):
+    """Cambia la agenda como lo hace el sitio (una operación del dueño) y devuelve su versión nueva."""
+    hecha = await m.cadenas.operar(cuenta.id, emisora_, {"op": "saltar", "usuario": cuenta.usuario, "emisora": emisora_,
+                                                         "en": time.time()}, cuenta.usuario, True)
+    assert isinstance(hecha, dict)
+    return hecha["version"]
+
+
 async def pedir(ws, usuario, emisora_, ident="p1"):
     await ws.send_json({"tipo": "pedir_emisora", "id": ident, "usuario": usuario, "emisora": emisora_})
     return await recibir(ws, "emisora")
@@ -749,7 +757,8 @@ def test_pedir_emisora_devuelve_catalogo_y_agenda():
         respuesta = await pedir(ws, "ana", "Rock")
         assert respuesta == {
             "tipo": "emisora", "id": "p1", "ok": True, "usuario": "ana", "emisora": "Rock",
-            "catalogo": {"tipo": "spotify", "dj": {"voz": "es-AR-TomasNeural", "idioma": "es"}, "temas": [tema()]},
+            "catalogo": {"tipo": "spotify", "dj": {"voz": "es-AR-TomasNeural", "idioma": "es"}, "peticiones": True,
+                         "temas": [tema()]},
             "agenda": {"version": "a1", "corrimiento": 12.5, "pedidos": [{"inicio": 30, "tema": tema()}]},
             "desfase_dueno": 2.5}
         sin_agenda = await pedir(ws, "ana", "Jazz", "p2")
@@ -866,12 +875,11 @@ def test_agenda_que_cambia_entre_el_pedido_y_el_estado_se_manda_al_sintonizar():
         await ws_ana.send_json(agenda("Rock", "a1"))
         ws_beto = await m.pc_en_linea(tok_beto)
         assert (await pedir(ws_beto, "ana", "Rock"))["agenda"]["version"] == "a1"
-        await ws_ana.send_json(agenda("Rock", "a2"))                # beto todavía no figura sintonizado: no se le manda
-        assert await esperar(lambda: m.cadenas.agenda_de(ana.id, "Rock")["version"] == "a2")
+        a2 = await saltar_del_dueno(m, ana)                          # beto todavía no figura sintonizado: no se le manda
         await no_llega(ws_beto, "agenda_ajena")
         await ws_beto.send_json(estado_pc(sintonia=sintonia("ana", "Rock")))
         recibido = await recibir(ws_beto, "agenda_ajena")
-        assert recibido["usuario"] == "ana" and recibido["emisora"] == "Rock" and recibido["agenda"]["version"] == "a2"
+        assert recibido["usuario"] == "ana" and recibido["emisora"] == "Rock" and recibido["agenda"]["version"] == a2
         await ws_beto.send_json(estado_pc(seq=2, sintonia=sintonia("ana", "Rock"), oyentes=1))
         await no_llega(ws_beto, "agenda_ajena")                      # ya la tiene: no se repite
     correr(escenario, con_cadenas)
@@ -1022,7 +1030,7 @@ def test_directorio_y_presencia_tras_la_bienvenida():
         _, _, token = await m.cuenta("beto")
         await publicar(m, ana, "Rock")
         ws = await m.conectar("/casa/control", token)
-        await ws.send_json({"tipo": "hola", "protocolo": 3, "calidades": [96]})
+        await ws.send_json({"tipo": "hola", "protocolo": 4, "calidades": [96]})
         assert (await ws.receive_json(timeout=2))["tipo"] == "bienvenida"
         assert (await ws.receive_json(timeout=2))["tipo"] == "demanda"
         dir_ = await recibir(ws, "directorio")
@@ -1154,7 +1162,7 @@ def test_el_control_cuenta_lo_que_manda():
     async def escenario(m):
         _, _, token = await m.cuenta("ana")
         ws = await m.conectar("/casa/control", token)
-        await ws.send_json({"tipo": "hola", "protocolo": 3, "calidades": [64, 96, 160]})
+        await ws.send_json({"tipo": "hola", "protocolo": 4, "calidades": [64, 96, 160]})
         crudos = [(await ws.receive(timeout=2)).data for _ in range(4)]      # bienvenida, demanda, directorio, presencia
         esperado = [len(json.dumps(json.loads(c), ensure_ascii=False).encode()) + 6 for c in crudos]
         assert await esperar(lambda: len(contado) >= 4)
@@ -1206,8 +1214,7 @@ def test_no_avisa_agenda_a_la_radio_apagada():
         ws_beto = await sintonizada(m, tok_beto, "ana", "Rock", encendida=False)
         ws_carla = await sintonizada(m, tok_carla, "ana", "Jazz", encendida=False)
         assert (await pedir(ws_beto, "ana", "Rock"))["agenda"]["version"] == "a1"
-        await ws_ana.send_json(agenda("Rock", "a2"))
-        assert await esperar(lambda: m.cadenas.agenda_de(ana.id, "Rock")["version"] == "a2")
+        a2 = await saltar_del_dueno(m, ana)
         otro = tema("spotify:track:" + "b" * 22)
         await ws_ana.send_json(cadena("v2", emisora("Rock", temas=[tema(), otro])))
         assert await esperar(lambda: len(m.cadenas.catalogo_de(ana.id, "Rock")["temas"]) == 2)
@@ -1217,7 +1224,7 @@ def test_no_avisa_agenda_a_la_radio_apagada():
         await ws_beto.send_json(estado_pc(seq=2, encendida=True, sintonia=sintonia("ana", "Rock")))
         nueva = await recibir(ws_beto, "emisora")
         assert "id" not in nueva and nueva["ok"] is True and nueva["catalogo"]["temas"] == [tema(), otro]
-        assert nueva["agenda"]["version"] == "a2"                            # la agenda ya viaja en la emisora
+        assert nueva["agenda"]["version"] == a2                              # la agenda ya viaja en la emisora
         await no_llega(ws_beto, "agenda_ajena")                              # y no se manda otra vez aparte
         await ws_beto.send_json(estado_pc(seq=3, encendida=True, sintonia=sintonia("ana", "Rock"), oyentes=1))
         await no_llega(ws_beto, "agenda_ajena", "emisora")                   # ya está al día: no se repite
@@ -1247,8 +1254,8 @@ def test_otra_pc_de_la_cuenta_con_su_copia_no_recibe_avisos():
         ws_copia = await sintonizada(m, tok_copia, "ana", "Rock")            # la toca de su copia local: sin pedirla
         ws_pidio = await sintonizada(m, tok_pidio, "ana", "Rock")
         assert (await pedir(ws_pidio, "ana", "Rock"))["agenda"]["version"] == "a1"
-        await ws_ana.send_json(agenda("Rock", "a2"))
-        assert (await recibir(ws_pidio, "agenda_ajena"))["agenda"]["version"] == "a2"
+        a2 = await saltar_del_dueno(m, ana)
+        assert (await recibir(ws_pidio, "agenda_ajena"))["agenda"]["version"] == a2
         otro = tema("spotify:track:" + "b" * 22)
         await ws_ana.send_json(cadena("v2", emisora("Rock", temas=[tema(), otro])))
         assert (await recibir(ws_pidio, "emisora"))["catalogo"]["temas"] == [tema(), otro]
@@ -1267,3 +1274,252 @@ def test_aviso_valido():
                  {**bueno, "hace": False}, {**bueno, "hace": float("nan")}, {**bueno, "hace": float("inf")},
                  {**bueno, "texto": ""}, {**bueno, "emisora": None}, {"id": 4, "texto": "x", "hace": 1}):
         assert aviso_valido(malo) is None, malo
+
+
+# --- la agenda con el sitio como árbitro (operaciones) ---
+
+def operacion(ident, tipo, usuario="ana", emisora_="Rock", **campos):
+    return {"tipo": "operacion", "id": ident, "op": tipo, "usuario": usuario, "emisora": emisora_, **campos}
+
+
+async def operar(ws, ident, tipo, **campos):
+    await ws.send_json(operacion(ident, tipo, **campos))
+    return await recibir(ws, "operacion_hecha")
+
+
+async def operar_y_ver(ws, ident, tipo, **campos):
+    """La `operacion_hecha` y los demás mensajes que llegaron antes (el reparto de la agenda sale antes de la
+    contestación)."""
+    await ws.send_json(operacion(ident, tipo, **campos))
+    antes = []
+    while True:
+        mensaje = await ws.receive_json(timeout=2)
+        if mensaje.get("tipo") == "operacion_hecha":
+            return mensaje, antes
+        antes.append(mensaje)
+
+
+def encolado(**campos):
+    return {"tema": tema(), "inicio": time.time() + 300, **campos}
+
+
+def test_oyente_sintonizado_encola_y_todos_reciben_agenda_ajena():
+    async def escenario(m):
+        ana, _, tok_ana = await m.cuenta("ana")
+        _, _, tok_beto = await m.cuenta("beto")
+        _, _, tok_carla = await m.cuenta("carla")
+        _, _, tok_dani = await m.cuenta("dani")
+        await publicar(m, ana, "Rock", "Jazz")
+        ws_ana = await sintonizada(m, tok_ana, "ana", "Rock")
+        ws_beto = await sintonizada(m, tok_beto, "ana", "Rock")
+        ws_dani = await sintonizada(m, tok_dani, "ana", "Rock")
+        ws_carla = await sintonizada(m, tok_carla, "ana", "Jazz")
+        hecha, antes = await operar_y_ver(ws_beto, "o1", "pedido_encolado", **encolado())
+        guardada = m.cadenas.agenda_de(ana.id, "Rock")
+        assert hecha == {"tipo": "operacion_hecha", "id": "o1", "ok": True, "pedido": guardada["pedidos"][0]["id"]}
+        # todos los oyentes (el que pidió también) reciben la agenda nueva; el dueño, la suya; otra emisora, nada
+        ajena = {"tipo": "agenda_ajena", "usuario": "ana", "emisora": "Rock", "agenda": guardada}
+        assert ajena in antes
+        assert await recibir(ws_dani, "agenda_ajena") == ajena
+        propia = await recibir(ws_ana, "agenda_propia")
+        assert propia == {"tipo": "agenda_propia", "emisora": "Rock", "agenda": guardada}
+        await no_llega(ws_ana, "agenda_ajena")
+        await no_llega(ws_carla, "agenda_ajena", "agenda_propia")
+    correr(escenario, con_cadenas)
+
+
+def test_el_dueno_recibe_agenda_propia():
+    async def escenario(m):
+        ana, _, tok_ana = await m.cuenta("ana")
+        _, _, tok_beto = await m.cuenta("beto")
+        await publicar(m, ana, "Rock")
+        ws_ana = await m.pc_en_linea(tok_ana, sintonia=sintonia("ana", "Jazz"))    # ni siquiera está en esa emisora
+        ws_beto = await sintonizada(m, tok_beto, "ana", "Rock")
+        await operar(ws_beto, "o1", "pedido_encolado", **encolado())
+        propia = await recibir(ws_ana, "agenda_propia")
+        assert propia["emisora"] == "Rock" and [p["de"] for p in propia["agenda"]["pedidos"]] == ["beto"]
+        # lo que hace el propio dueño también le vuelve (la PC ignora la versión que ya tiene)
+        hecha, antes = await operar_y_ver(ws_ana, "o2", "saltar", en=time.time())
+        assert hecha == {"tipo": "operacion_hecha", "id": "o2", "ok": True}
+        version = m.cadenas.agenda_de(ana.id, "Rock")["version"]
+        assert [x["agenda"]["version"] for x in antes if x["tipo"] == "agenda_propia"] == [version]
+    correr(escenario, con_cadenas)
+
+
+def test_agenda_entera_de_la_pc_no_se_le_devuelve_al_dueno():
+    """La migración (el sitio no tenía agenda): se reparte a los oyentes, no a quien la mandó."""
+    async def escenario(m):
+        ana, _, tok_ana = await m.cuenta("ana")
+        _, _, tok_beto = await m.cuenta("beto")
+        await publicar(m, ana, "Rock")
+        ws_ana = await m.pc_en_linea(tok_ana)
+        ws_beto = await sintonizada(m, tok_beto, "ana", "Rock")
+        await ws_ana.send_json(agenda("Rock", "a1"))
+        assert (await recibir(ws_beto, "agenda_ajena"))["agenda"]["version"] == "a1"
+        await no_llega(ws_ana, "agenda_propia")
+    correr(escenario, con_cadenas)
+
+
+def test_no_sintonizado_no_opera():
+    async def escenario(m):
+        ana, _, tok_ana = await m.cuenta("ana")
+        _, _, tok_beto = await m.cuenta("beto")
+        _, _, tok_carla = await m.cuenta("carla")
+        await publicar(m, ana, "Rock", "Jazz")
+        ws_beto = await sintonizada(m, tok_beto, "ana", "Jazz")                   # en otra emisora
+        ws_carla = await m.pc_en_linea(tok_carla)                                # en ninguna
+        for ws in (ws_beto, ws_carla):
+            hecha = await operar(ws, "o1", "pedido_encolado", **encolado())
+            assert hecha == {"tipo": "operacion_hecha", "id": "o1", "ok": False, "error": "no_sintonizado"}
+        assert m.cadenas.agenda_de(ana.id, "Rock") is None
+    correr(escenario, con_cadenas)
+
+
+def test_peticiones_cerradas_rechaza_al_oyente():
+    async def escenario(m):
+        ana, _, tok_ana = await m.cuenta("ana")
+        _, _, tok_beto = await m.cuenta("beto")
+        assert await m.cadenas.publicar(ana.id, cadena("v1", emisora("Rock", peticiones=False)))
+        ws_ana = await sintonizada(m, tok_ana, "ana", "Rock")
+        ws_beto = await sintonizada(m, tok_beto, "ana", "Rock")
+        hecha = await operar(ws_beto, "o1", "pedido_encolado", **encolado())
+        assert hecha == {"tipo": "operacion_hecha", "id": "o1", "ok": False, "error": "cerrada"}
+        assert m.cadenas.agenda_de(ana.id, "Rock") is None
+        assert (await operar(ws_ana, "o2", "pedido_encolado", **encolado()))["ok"] is True       # el dueño pide igual
+    correr(escenario, con_cadenas)
+
+
+def test_tope_de_un_pendiente_y_el_dueno_sin_tope():
+    async def escenario(m):
+        ana, _, tok_ana = await m.cuenta("ana")
+        _, _, tok_beto = await m.cuenta("beto")
+        await publicar(m, ana, "Rock")
+        ws_ana = await sintonizada(m, tok_ana, "ana", "Rock")
+        ws_beto = await sintonizada(m, tok_beto, "ana", "Rock")
+        assert (await operar(ws_beto, "o1", "pedido_encolado", **encolado()))["ok"] is True
+        segundo = await operar(ws_beto, "o2", "pedido_encolado", **encolado(inicio=time.time() + 900))
+        assert segundo == {"tipo": "operacion_hecha", "id": "o2", "ok": False, "error": "tope"}
+        for n in range(3):
+            assert (await operar(ws_ana, f"d{n}", "pedido_encolado", **encolado(inicio=time.time() + 400 + n)))["ok"]
+        assert len(m.cadenas.agenda_de(ana.id, "Rock")["pedidos"]) == 4
+    correr(escenario, con_cadenas)
+
+
+def test_sacar_y_empezar_un_pedido_por_su_id():
+    async def escenario(m):
+        ana, _, tok_ana = await m.cuenta("ana")
+        _, _, tok_beto = await m.cuenta("beto")
+        await publicar(m, ana, "Rock")
+        ws_beto = await sintonizada(m, tok_beto, "ana", "Rock")
+        ws_ana = await sintonizada(m, tok_ana, "ana", "Rock")
+        inicio = time.time() + 60
+        ident = (await operar(ws_beto, "o1", "pedido_encolado", **encolado(inicio=inicio)))["pedido"]
+        hecha = await operar(ws_beto, "o2", "pedido_empezo", id=ident, inicio=inicio + 4)
+        assert hecha["ok"] is True
+        assert m.cadenas.agenda_de(ana.id, "Rock")["pedidos"][0]["inicio"] == inicio + 4
+        assert (await operar(ws_beto, "o3", "pedido_sacado", id="no-existe"))["error"] == "no_existe"
+        assert (await operar(ws_ana, "o4", "pedido_sacado", id=ident))["ok"] is True          # el dueño saca lo de otro
+        assert m.cadenas.agenda_de(ana.id, "Rock")["pedidos"] == []
+    correr(escenario, con_cadenas)
+
+
+def test_saltar_de_un_oyente_no_vale_el_del_dueno_si():
+    async def escenario(m):
+        ana, _, tok_ana = await m.cuenta("ana")
+        _, _, tok_beto = await m.cuenta("beto")
+        await publicar(m, ana, "Rock")
+        ws_ana = await sintonizada(m, tok_ana, "ana", "Rock")
+        ws_beto = await sintonizada(m, tok_beto, "ana", "Rock")
+        assert (await operar(ws_beto, "o1", "saltar", en=time.time())) == {
+            "tipo": "operacion_hecha", "id": "o1", "ok": False, "error": "invalida"}
+        assert m.cadenas.agenda_de(ana.id, "Rock") is None
+        assert (await operar(ws_ana, "o2", "saltar", en=time.time()))["ok"] is True
+        assert m.cadenas.agenda_de(ana.id, "Rock") is not None
+    correr(escenario, con_cadenas)
+
+
+def test_de_lo_pone_el_sitio():
+    async def escenario(m):
+        ana, _, tok_ana = await m.cuenta("ana")
+        _, _, tok_beto = await m.cuenta("beto")
+        await publicar(m, ana, "Rock")
+        ws_beto = await sintonizada(m, tok_beto, "ana", "Rock")
+        hecha = await operar(ws_beto, "o1", "pedido_encolado", de="otro", **encolado())
+        assert hecha["ok"] is True
+        assert [p["de"] for p in m.cadenas.agenda_de(ana.id, "Rock")["pedidos"]] == ["beto"]
+    correr(escenario, con_cadenas)
+
+
+def test_operacion_mal_formada_o_de_algo_que_no_existe():
+    async def escenario(m):
+        ana, _, tok_ana = await m.cuenta("ana")
+        _, _, tok_beto = await m.cuenta("beto")
+        await publicar(m, ana, "Rock")
+        ws_beto = await sintonizada(m, tok_beto, "ana", "Rock")
+        mala = await operar(ws_beto, "o1", "pedido_encolado", tema=tema(uri="no"), inicio=1)
+        assert mala == {"tipo": "operacion_hecha", "id": "o1", "ok": False, "error": "invalida"}
+        assert (await operar(ws_beto, "o2", "borrar_todo"))["error"] == "invalida"
+        assert (await operar(ws_beto, "o3", "saltar", usuario="nadie", en=1))["error"] == "no_existe"
+        assert (await operar(ws_beto, "o4", "saltar", usuario="beto", en=1))["error"] == "no_existe"   # la suya no tiene
+        # sin id de operación no hay a quién contestarle: se ignora y la conexión sigue
+        await ws_beto.send_json({"tipo": "operacion", "op": "saltar", "usuario": "ana", "emisora": "Rock", "en": 1})
+        await no_llega(ws_beto, "operacion_hecha")
+        assert not ws_beto.closed
+        assert m.cadenas.agenda_de(ana.id, "Rock") is None
+    correr(escenario, con_cadenas)
+
+
+def test_operaciones_de_mas_dan_muchas():
+    ahora = [1000.0]
+
+    async def escenario(m):
+        ana, _, tok_ana = await m.cuenta("ana")
+        await publicar(m, ana, "Rock")
+        ws = await sintonizada(m, tok_ana, "ana", "Rock")
+        for n in range(30):
+            assert (await operar(ws, f"o{n}", "saltar", en=time.time()))["ok"] is True
+        de_mas = await operar(ws, "o30", "saltar", en=time.time())
+        assert de_mas == {"tipo": "operacion_hecha", "id": "o30", "ok": False, "error": "muchas"}
+        ahora[0] += 59
+        assert (await operar(ws, "o31", "saltar", en=time.time()))["error"] == "muchas"
+        ahora[0] += 2
+        assert (await operar(ws, "o32", "saltar", en=time.time()))["ok"] is True       # pasó el minuto
+    correr(escenario, con_cadenas, reloj=lambda: ahora[0])
+
+
+def test_el_tope_de_operaciones_es_por_receptor():
+    async def escenario(m):
+        ana, _, tok_ana = await m.cuenta("ana")
+        _, _, tok_beto = await m.cuenta("beto")
+        await publicar(m, ana, "Rock")
+        ws_ana = await sintonizada(m, tok_ana, "ana", "Rock")
+        ws_beto = await sintonizada(m, tok_beto, "ana", "Rock")
+        for n in range(31):
+            await operar(ws_beto, f"b{n}", "pedido_sacado", id="x")
+        assert (await operar(ws_beto, "b31", "pedido_sacado", id="x"))["error"] == "muchas"
+        assert (await operar(ws_ana, "a0", "saltar", en=time.time()))["ok"] is True
+    correr(escenario, con_cadenas)
+
+
+def test_protocolo_3_se_rechaza(caplog):
+    caplog.set_level(logging.ERROR, logger="cassette_relay")
+
+    async def escenario(m):
+        _, _, token = await m.cuenta()
+        ws = await m.conectar("/casa/control", token)
+        await ws.send_json({"tipo": "hola", "protocolo": 3, "calidades": [96]})
+        assert await se_cierra(ws)
+        assert not any(r.en_linea for r in m.receptores.de_cuenta(1))
+    correr(escenario)
+    assert "otro protocolo" in caplog.text
+
+
+def test_el_catalogo_que_se_sirve_dice_si_acepta_peticiones():
+    async def escenario(m):
+        ana, _, _ = await m.cuenta("ana")
+        _, _, tok_beto = await m.cuenta("beto")
+        assert await m.cadenas.publicar(ana.id, cadena("v1", emisora("Rock", peticiones=False), emisora("Jazz")))
+        ws = await m.pc_en_linea(tok_beto)
+        assert (await pedir(ws, "ana", "Rock"))["catalogo"]["peticiones"] is False
+        assert (await pedir(ws, "ana", "Jazz", "p2"))["catalogo"]["peticiones"] is True
+    correr(escenario, con_cadenas)

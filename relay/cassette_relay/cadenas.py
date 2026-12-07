@@ -10,6 +10,7 @@ import dataclasses
 import logging
 import math
 import re
+import time
 from collections.abc import Callable
 
 from .almacen import Almacen, EmisoraGuardada, tipo_del_catalogo
@@ -75,14 +76,19 @@ def _emisora(e: object) -> dict | None:
     limpios = [_tema(t, tipo) for t in temas]
     if None in limpios or (tipo == "mp3" and len({t["id"] for t in limpios}) != len(limpios)):
         return None
+    peticiones = e.get("peticiones", True)           # si falta, acepta (como la opción de la PC)
+    if not isinstance(peticiones, bool):
+        return None
     return {"nombre": e["nombre"],
-            "catalogo": {"tipo": tipo, "dj": {"voz": dj["voz"], "idioma": dj["idioma"]}, "temas": limpios}}
+            "catalogo": {"tipo": tipo, "dj": {"voz": dj["voz"], "idioma": dj["idioma"]}, "peticiones": peticiones,
+                         "temas": limpios}}
 
 
 def validar_cadena(mensaje: object) -> list[dict] | None:
-    """Las emisoras como `{"nombre", "catalogo": {"tipo", "dj", "temas"}}` (lo que guarda el almacén), o None si algo
-    no cumple. Cada emisora dice su `tipo` (`"spotify"` con temas por URI, `"mp3"` con temas por id de 32 hex; sin tipo
-    no vale: protocolo 3). Una cadena sin emisoras es válida: es lo que queda cuando se borran todas."""
+    """Las emisoras como `{"nombre", "catalogo": {"tipo", "dj", "peticiones", "temas"}}` (lo que guarda el almacén), o
+    None si algo no cumple. Cada emisora dice su `tipo` (`"spotify"` con temas por URI, `"mp3"` con temas por id de 32
+    hex; sin tipo no vale: protocolo 3) y puede decir `peticiones` (bool: si acepta pedidos del público; si falta,
+    `true`). Una cadena sin emisoras es válida: es lo que queda cuando se borran todas."""
     if not isinstance(mensaje, dict) or not _texto(mensaje.get("version"), _MAX_VERSION, vacio=False):
         return None
     emisoras = mensaje.get("emisoras")
@@ -125,8 +131,10 @@ class Cadenas:
     Las escrituras de una misma cuenta van de a una (un lock por cuenta), así la memoria queda en el mismo orden
     que la base. Lo que devuelven `emisoras_de` y `icono` es lo guardado en memoria: no se modifica."""
 
-    def __init__(self, almacen: Almacen, cuenta_existe: Callable[[int], bool] | None = None):
+    def __init__(self, almacen: Almacen, cuenta_existe: Callable[[int], bool] | None = None,
+                 reloj: Callable[[], float] = time.time):
         self._almacen = almacen
+        self._reloj = reloj                      # la hora (epoch) del sitio: con la que se aplican las operaciones
         self._existe = cuenta_existe or (lambda cuenta_id: True)
         self._versiones: dict[int, str] = {}
         self._emisoras: dict[int, dict[str, EmisoraGuardada]] = {}      # cuenta -> nombre -> emisora, en orden
@@ -224,7 +232,8 @@ class Cadenas:
         return guardado[1]
 
     def catalogo_de(self, cuenta_id: int, nombre: str) -> dict | None:
-        """`{"tipo", "dj", "temas"}` de la emisora guardada (no se modifica); None si no está."""
+        """`{"tipo", "dj", "peticiones", "temas"}` de la emisora guardada (no se modifica); None si no está. Un catálogo
+        guardado antes de las peticiones no trae la clave: acepta."""
         emisora = self._emisoras.get(cuenta_id, {}).get(nombre)
         return emisora.catalogo if emisora is not None else None
 
@@ -276,7 +285,10 @@ class Cadenas:
         return True
 
     async def agenda(self, cuenta_id: int, mensaje: object) -> bool:
-        """Guarda la agenda de una emisora de la cadena. False si no vale o la emisora no está."""
+        """Guarda la agenda entera de una emisora de la cadena, **solo si el sitio todavía no tiene una**: es la migración
+        de una PC con agendas locales y la de una emisora nueva. Desde ahí el sitio es el árbitro y la agenda cambia con
+        `operar`: una agenda entera de más se ignora con un aviso al log. False si no vale, si la emisora no está o si
+        no se guardó por eso."""
         limpia = validar_agenda(mensaje)
         if limpia is None:
             return False
@@ -287,12 +299,45 @@ class Cadenas:
                 return False
             if limpia["pedidos"] and self.tipo_de(cuenta_id, nombre) == "mp3":      # las de carpetas no tienen pedidos
                 return False
+            if self._emisoras[cuenta_id][nombre].agenda is not None:
+                _log.warning("cuenta %d: la agenda de %r ya la tiene el sitio; la entera de la PC se ignora (se cambia "
+                             "con operaciones)", cuenta_id, nombre)
+                return False
             if not await self._escribir(
                     cuenta_id, self._almacen.guardar_agenda(cuenta_id, nombre, agenda, limpia["version"])):
                 return False
             self._reemplazar(cuenta_id, nombre, agenda=agenda, agenda_version=limpia["version"])
             self._avisar(cuenta_id, "agenda", nombre)
         return True
+
+    async def operar(self, cuenta_dueno: int, nombre: str, op: dict, de: str, es_dueno: bool) -> dict | str:
+        """Aplica una operación (la limpia de `validar_operacion`) de parte de `de` sobre la agenda de la emisora
+        `nombre` de la cuenta `cuenta_dueno`, con la hora del sitio. Con el lock de la cuenta guarda la agenda nueva
+        (con la versión de su contenido) y avisa `"agenda"`. Devuelve la agenda guardada (`{"version", "corrimiento",
+        "pedidos"}`, y con `pedido_encolado` también `"pedido"`, el id del pedido nuevo) o el motivo del rechazo
+        (ver `agenda_compartida.aplicar`; `"no_existe"` si la emisora no está). El `saltar` de quien no es el dueño no
+        vale: un oyente salta solo su copia."""
+        # los módulos de acá abajo importan este: se traen al usarlos
+        from .agenda_compartida import aplicar
+        from .presencia import version
+        if op.get("op") == "saltar" and not es_dueno:
+            return "invalida"
+        async with self._lock(cuenta_dueno):
+            catalogo = self.catalogo_de(cuenta_dueno, nombre)
+            if not self._existe(cuenta_dueno) or catalogo is None:
+                return "no_existe"
+            actual = self.agenda_de(cuenta_dueno, nombre) or {"corrimiento": 0.0, "pedidos": []}
+            nueva = aplicar(actual, op, de, self._reloj(), catalogo, es_dueno)
+            if isinstance(nueva, str):
+                return nueva
+            pedido = nueva.pop("pedido", None)
+            agenda_version = version(nueva)
+            if not await self._escribir(
+                    cuenta_dueno, self._almacen.guardar_agenda(cuenta_dueno, nombre, nueva, agenda_version)):
+                return "no_existe"
+            self._reemplazar(cuenta_dueno, nombre, agenda=nueva, agenda_version=agenda_version)
+            self._avisar(cuenta_dueno, "agenda", nombre)
+            return {"version": agenda_version, **nueva, **({"pedido": pedido} if pedido else {})}
 
     async def poner_icono(self, cuenta_id: int, nombre: str, version: str, tipo: str, datos: bytes) -> bool:
         """Guarda el logo de una emisora de la cadena. False si la emisora no está (o la cuenta ya no existe)."""

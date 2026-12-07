@@ -5,6 +5,7 @@ import http.client
 import json
 import logging
 import threading
+import time
 import urllib.parse
 
 import pytest
@@ -186,19 +187,20 @@ def test_cambio_de_cadena_se_publica_y_sube_el_logo_nuevo(relay, puente, tmp_pat
     assert esperar(lambda: _emisoras(relay, cuenta_id)[2].agenda is not None)
 
 
-def test_cambio_de_agenda_se_publica(relay, puente):
+def test_el_cambio_de_agenda_de_la_pc_no_pisa_la_del_sitio(relay, puente):
+    """Una vez que el sitio tiene la agenda de una emisora (la que la PC publicó al conectar), él es el árbitro: la agenda
+    entera que la PC siga mandando se ignora (los cambios son operaciones)."""
     token = registrar(relay, "ana")
     cuenta_id = _cuenta_id(relay, token)
     radio = RadioFalsa()
     puente(token, radio)
     assert _publicadas(relay, cuenta_id, 2)
+    antes = _emisoras(relay, cuenta_id)[1].agenda
     radio.lista[2] = dataclasses.replace(radio.lista[2], corrimiento=-30.0,
                                          pedidos=(Pedido(tema(7), 1_800_000_500.0),))
     radio.cambiar(pista="otro tema")                # empezó un pedido: cambia el tema y la agenda
-    assert esperar(lambda: _emisoras(relay, cuenta_id)[1].agenda["corrimiento"] == -30.0)
-    assert [p["tema"]["uri"] for p in _emisoras(relay, cuenta_id)[1].agenda["pedidos"]] == [tema(7).uri]
-    radio.lista[2] = dataclasses.replace(radio.lista[2], corrimiento=-25.0, pedidos=())      # sin avisar
-    assert esperar(lambda: _emisoras(relay, cuenta_id)[1].agenda == {"corrimiento": -25.0, "pedidos": []})
+    time.sleep(0.6)                                  # lo que tarda la PC en publicarla (intervalo de prueba: 0,1 s)
+    assert _emisoras(relay, cuenta_id)[1].agenda == antes
 
 
 def test_pc_que_no_publica_no_manda_cadena(relay, puente, caplog):

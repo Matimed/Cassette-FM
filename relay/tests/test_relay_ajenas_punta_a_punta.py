@@ -2,15 +2,15 @@
 `PuenteSitio` y sus `Ajenas` armados como `servicio.iniciar_sitio`. Beto sintoniza la emisora de Ana desde la API del
 sitio y la oye con su agenda; la presencia, el cambio de agenda y el borrado de la emisora llegan donde tienen que llegar,
 y nadie le manda órdenes al receptor de otra cuenta."""
-import dataclasses
 import json
 import threading
+import time
 
 import pytest
 
 from ayudas_relay import CADENAS, CUENTAS, RECEPTORES, entrar, esperar, registrar, todo_el_log
 from cassette_fm.ajenas import Ajenas
-from cassette_fm.biblioteca import Estacion, Pedido
+from cassette_fm.biblioteca import Estacion
 from cassette_fm.puente_sitio import PuenteSitio
 from test_relay_puente_sitio import EsperaCorta, RadioFalsa, dj_de, tema
 
@@ -154,16 +154,20 @@ def test_b_escucha_la_emisora_de_a(mundo):
 
 
 def test_cambio_de_agenda_de_a_llega_a_b(mundo):
-    radio_ana, _, radio_beto, (_, sesion_beto, _, _) = _con_dos_cuentas(mundo)
+    """El sitio es el árbitro de la agenda: un cambio (acá, un pedido de la dueña, como lo manda su PC) se reparte a Beto."""
+    radio_ana, (_, _, cuenta_ana, _), radio_beto, (_, sesion_beto, _, _) = _con_dos_cuentas(mundo)
     assert _a_rock(mundo, sesion_beto)[0] == 200
     _beto_en_rock(mundo, radio_beto, sesion_beto)
-    radio_ana.lista[0] = dataclasses.replace(radio_ana.lista[0], corrimiento=-40.0,
-                                             pedidos=(Pedido(tema(9), 1_900_000_000.0),))
-    radio_ana.cambiar(pista="otro")                 # empezó un pedido: cambia el tema y la agenda
+    inicio = time.time() + 300
+    hecha = mundo.relay.en_loop(lambda: mundo.relay.app[CADENAS].operar(
+        cuenta_ana, "Rock", {"op": "pedido_encolado", "usuario": "ana", "emisora": "Rock",
+                             "tema": {"uri": tema(9).uri, "duracion": tema(9).duracion, "titulo": "t", "artista": None,
+                                      "cancion": None, "album": None, "isrc": None}, "inicio": inicio}, "ana", True))
+    assert isinstance(hecha, dict)
     assert esperar(lambda: radio_beto.de("actualizar_ajena"), timeout=2.0)
     _, usuario, estacion = radio_beto.de("actualizar_ajena")[-1]
-    assert usuario == "ana" and estacion.corrimiento == -40.0
-    assert [p.pista.uri for p in estacion.pedidos] == [tema(9).uri]
+    assert usuario == "ana" and estacion.corrimiento == 12.5
+    assert [(p.pista.uri, p.inicio) for p in estacion.pedidos] == [(tema(9).uri, inicio)]
     assert [t.uri for t in estacion.pistas] == [tema(1).uri, tema(2).uri]     # el catálogo no cambió
 
 

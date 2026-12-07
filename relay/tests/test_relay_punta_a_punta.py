@@ -4,11 +4,13 @@ escucha, y el sitio reiniciado sobre el mismo almacén no pierde nada. Más lo q
 import http.client
 import json
 import logging
+import time
 import urllib.parse
 
 import pytest
 
-from ayudas_relay import AJUSTES_RAPIDOS, CADENAS, CODIGO, CUENTAS, RECEPTORES, RelayEnHilo, abrir_link, cookie_de, esperar
+from ayudas_relay import (AJUSTES_RAPIDOS, CADENAS, CODIGO, CUENTAS, RECEPTORES, RelayEnHilo, abrir_link, cadena, cookie_de,
+                          emisora, esperar, pc_en_linea, recibir_tipo, registrar, tema)
 from cassette_fm import cuenta
 from cassette_fm.config import Rutas
 from cassette_fm.puente_sitio import PuenteSitio
@@ -230,3 +232,33 @@ def test_service_worker_minimo_en_la_raiz(relay):
 
 def test_pagina_tapa_el_silencio_del_cambio_con_estatica(pagina):
     assert "empezarEstatica" in pagina and "pararEstatica" in pagina and "esperandoAudio" in pagina
+
+
+def test_punta_a_punta_el_oyente_encola_y_el_dueno_recibe_la_agenda(relay):
+    """Dos PCs falsas: Ana (dueña, publica Rock) y Beto (oyente). Beto encola un pedido por el control del sitio y Ana
+    recibe `agenda_propia` con el pedido, ya con su id y su `de`; Beto, la `agenda_ajena`."""
+    tok_ana, tok_beto = registrar(relay, "ana"), registrar(relay, "beto")
+    ws_ana = pc_en_linea(relay, tok_ana, estacion="Rock")
+    ws_ana.send(json.dumps(cadena("v1", emisora("Rock"))))
+    cuenta_ana = relay.en_loop(lambda: relay.app[CUENTAS].por_usuario("ana").id)
+    assert esperar(lambda: relay.en_loop(lambda: relay.app[CADENAS].nombres_de(cuenta_ana)) == ["Rock"])
+    ws_beto = pc_en_linea(relay, tok_beto, sintonia={"usuario": "ana", "emisora": "Rock"})
+    try:
+        inicio = time.time() + 300
+        ws_beto.send(json.dumps({"tipo": "operacion", "id": "o1", "op": "pedido_encolado", "usuario": "ana",
+                                 "emisora": "Rock", "tema": tema(), "inicio": inicio, "de": "ana"}))
+        propia = recibir_tipo(ws_ana, "agenda_propia")
+        assert propia["emisora"] == "Rock"
+        ajena = recibir_tipo(ws_beto, "agenda_ajena")           # (el reparto sale antes que la contestación)
+        assert ajena["agenda"] == propia["agenda"] and ajena["usuario"] == "ana"
+        hecha = recibir_tipo(ws_beto, "operacion_hecha")
+        assert hecha["ok"] is True and hecha["id"] == "o1" and len(hecha["pedido"]) == 16
+        assert propia["agenda"]["pedidos"] == [{"id": hecha["pedido"], "inicio": inicio, "tema": tema(), "de": "beto"}]
+        # el tope: un segundo pedido pendiente de Beto se rechaza y no cambia la agenda
+        ws_beto.send(json.dumps({"tipo": "operacion", "id": "o2", "op": "pedido_encolado", "usuario": "ana",
+                                 "emisora": "Rock", "tema": tema(), "inicio": inicio + 400}))
+        assert recibir_tipo(ws_beto, "operacion_hecha")["error"] == "tope"
+        assert relay.en_loop(lambda: relay.app[CADENAS].agenda_de(cuenta_ana, "Rock"))["version"] == propia["agenda"]["version"]
+    finally:
+        ws_ana.close()
+        ws_beto.close()

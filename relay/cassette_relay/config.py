@@ -4,8 +4,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
-CALIDADES = (32, 64, 96, 160)      # kbps que sube la PC (protocolo del puente, versión 3)
-PROTOCOLO = 3
+CALIDADES = (32, 64, 96, 160)      # kbps que sube la PC (protocolo del puente, versión 4)
+PROTOCOLO = 4
 
 _MIN_CLAVE = 8
 _GB = 1_000_000_000
@@ -46,6 +46,7 @@ class Ajustes:
     entre_cadenas: float = 10.0   # s mínimos entre dos cadenas de una misma PC: más seguido se le corta el control
     entre_difusiones: float = 1.0  # s mínimos entre dos repartos del directorio (y dos de la presencia) a las PCs
     max_pedidos_emisora: int = 30  # `pedir_emisora` por minuto y por PC; los de más se contestan con un error
+    max_operaciones_minuto: int = 30  # operaciones sobre la agenda (`operacion`) por minuto y por PC; las de más, `muchas`
     max_bytes_emisora_hora: int = 30_000_000  # bytes de respuestas a `pedir_emisora` por hora y por PC
     cf_turn_key_id: str | None = None      # CF_TURN_KEY_ID: la clave de Cloudflare TURN; sin las dos, el audio directo usa solo STUN
     cf_turn_key_secret: str | None = field(default=None, repr=False)   # CF_TURN_KEY_SECRET: no sale del sitio ni se loguea

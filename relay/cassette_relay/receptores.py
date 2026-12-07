@@ -15,6 +15,13 @@ Crear emisoras desde la web (dos mensajes nuevos; un sitio o una PC viejos los i
   vuelve a validar todo y contesta enseguida `resultado {ok}` («aceptada», se crea en segundo plano) o `{ok: false, error}`
   con un texto fijo; el resultado final llega por el `aviso` de su estado.
 
+Agenda compartida (protocolo 4): el sitio es el árbitro de la agenda de cada emisora publicada. Las PC no mandan la agenda
+entera (solo se acepta si el sitio no tiene una: migración y emisoras nuevas) sino **operaciones**:
+`operacion {id, op, usuario, emisora, ...}` con `op` en `pedido_encolado {tema, inicio}`, `pedido_sacado {id}`,
+`pedido_empezo {id, inicio}` y `saltar {en}` (ver `agenda_compartida.py`), de la PC dueña o de una sintonizada en esa
+emisora; contesta `operacion_hecha {id, ok, error?, pedido?}`. El sitio aplica la operación, guarda la agenda y la reparte
+a todos: `agenda_ajena` a los oyentes y `agenda_propia {emisora, agenda}` a la PC que publica de la dueña.
+
 Audio directo por WebRTC (ntqx): `webrtc {id, sdp, ice_servers}`, del sitio al receptor que pidió la web (sale de
 `POST /api/webrtc`, con el SDP de la oferta y los `iceServers` que armó `turn.py`). La PC contesta `resultado {ok, sdp}` con
 la respuesta ya con sus candidatos, o `{ok: false, error}`; se espera `espera_webrtc` s (la negociación tarda más que una
@@ -33,6 +40,7 @@ from typing import Protocol
 
 from aiohttp import WSMsgType, web
 
+from .agenda_compartida import validar_operacion
 from .almacen import Pc
 from .config import CALIDADES, PROTOCOLO, Ajustes
 from .cuentas import Cuentas
@@ -87,7 +95,11 @@ class Cadenas(Protocol):
         """Guarda la cadena que mandó la PC; False si el mensaje no vale (no se toca nada)."""
 
     async def agenda(self, cuenta_id: int, mensaje: dict) -> bool:
-        """Guarda la agenda de una emisora de la cadena; False si no vale o la emisora no está."""
+        """Guarda la agenda entera de una emisora de la cadena si el sitio no tiene una; False si no vale, si la emisora
+        no está o si ya tiene."""
+
+    async def operar(self, cuenta_dueno: int, nombre: str, op: dict, de: str, es_dueno: bool) -> dict | str:
+        """Aplica una operación sobre la agenda de la emisora: la agenda guardada o el motivo del rechazo."""
 
     def emisoras_de(self, cuenta_id: int) -> list:
         """Las emisoras guardadas de la cuenta, en orden (`EmisoraGuardada`)."""
@@ -235,6 +247,7 @@ class Receptor:
         self._grupo = grupo
         self._contar = contar
         self._pedidos_emisora: collections.deque[float] = collections.deque()   # cuándo (con `reloj`) pidió ajenas
+        self._operaciones: collections.deque[float] = collections.deque()       # cuándo (con `reloj`) operó la agenda
         # (cuándo con `reloj`, bytes) de cada respuesta ok a `pedir_emisora`, de la última hora
         self._bytes_emisora: collections.deque[tuple[float, int]] = collections.deque()
         self._avisos: dict[str, float] = {}           # el último aviso de cada clase, para no llenar el log
@@ -421,6 +434,8 @@ class Receptor:
             self._pedir_emisora(conexion, mensaje)
         elif tipo in ("cadena", "agenda"):
             await self._publicacion(conexion, tipo, mensaje)
+        elif tipo == "operacion":
+            await self._operacion(conexion, mensaje)
         elif tipo in _RESPUESTA_PIEZAS:
             self._mensaje_de_piezas(conexion, tipo, mensaje)
         elif tipo == "origenes":
@@ -460,6 +475,58 @@ class Receptor:
             _log.warning("PC %d: %s inválida (o de algo que ya no está); se ignora", self.pc.id, tipo)
         elif tipo == "cadena":
             self._ultima_cadena = self._reloj()
+
+    async def _operacion(self, conexion: _Control, mensaje: dict) -> None:
+        """`operacion` de la PC: un cambio en la agenda de una emisora (de la cuenta de esta PC o de otra en la que está
+        sintonizada). Con a lo sumo `max_operaciones_minuto` por minuto y PC. Siempre se contesta con `operacion_hecha`,
+        salvo que ni siquiera traiga un `id`. Quien pide es el `de` del pedido: lo pone el sitio, no el mensaje."""
+        ident = mensaje.get("id")
+        if not _texto(ident, _MAX_ID):
+            self._avisar_poco("operacion inválida", "operacion sin un id que se entienda; se ignora")
+            return
+
+        def responder(**campos) -> None:
+            conexion.mandar({"tipo": "operacion_hecha", "id": ident, **campos})
+
+        op = validar_operacion(mensaje)
+        if op is None:
+            responder(ok=False, error="invalida")
+            return
+        ahora = self._reloj()
+        recientes = self._operaciones
+        while recientes and ahora - recientes[0] >= _VENTANA:
+            recientes.popleft()
+        if len(recientes) >= self._a.max_operaciones_minuto:
+            self._avisar_poco("operacion de más", f"más de {self._a.max_operaciones_minuto} operaciones por minuto")
+            responder(ok=False, error="muchas")
+            return
+        recientes.append(ahora)
+        quien, dueno = self._cuentas.cuenta(self.pc.cuenta_id), self._cuentas.por_usuario(op["usuario"])
+        catalogo = self._cadenas.catalogo_de(dueno.id, op["emisora"]) if dueno is not None else None
+        if quien is None or catalogo is None:
+            responder(ok=False, error="no_existe")
+            return
+        es_dueno = dueno.id == quien.id
+        if not es_dueno:
+            if sintonia_de(self) != (op["usuario"], op["emisora"]):
+                responder(ok=False, error="no_sintonizado")
+                return
+            if op["op"] == "pedido_encolado" and catalogo.get("peticiones", True) is False:
+                responder(ok=False, error="cerrada")
+                return
+        try:
+            resultado = await self._cadenas.operar(dueno.id, op["emisora"], op, quien.usuario, es_dueno)
+        except Exception:
+            _log.exception("PC %d: no se pudo guardar la operación; se corta el control para que reconecte y se ponga al "
+                           "día", self.pc.id)
+            await conexion.cerrar()
+            return
+        if isinstance(resultado, str):
+            responder(ok=False, error=resultado)
+        elif resultado.get("pedido") is not None:
+            responder(ok=True, pedido=resultado["pedido"])
+        else:
+            responder(ok=True)
 
     def _origenes_nuevos(self, mensaje: dict) -> None:
         """`origenes` de la PC. Solo vale el de una PC que publica; si no cumple la forma se descarta entero (y queda lo
@@ -891,7 +958,16 @@ class Receptores:
             return
         if que == "agenda":
             agenda = self._cadenas.agenda_de(cuenta_id, nombre)
-            for r in self._sintonizados(dueno.usuario, nombre, origen) if agenda is not None else ():
+            if agenda is None:
+                return
+            # la PC que publica de la dueña toma la agenda como propia (esté o no en esa emisora, y apagada o no); a las
+            # operaciones las contestó el sitio (`origen` es None) y la que operó la recibe también
+            for r in self.de_cuenta(cuenta_id):
+                if r.en_linea and r.pc.publica and r.pc.id != origen:
+                    r.avisar({"tipo": "agenda_propia", "emisora": nombre, "agenda": agenda})
+            for r in self._sintonizados(dueno.usuario, nombre, origen):
+                if r.pc.cuenta_id == dueno.id and r.pc.publica:         # ya recibió `agenda_propia`
+                    continue
                 if not self._recibe_avisos(r, dueno, nombre):
                     continue
                 r.avisar({"tipo": "agenda_ajena", "usuario": dueno.usuario, "emisora": nombre, "agenda": agenda})
