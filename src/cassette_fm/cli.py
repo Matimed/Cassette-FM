@@ -346,27 +346,43 @@ def _limpiar_sin_radio(rutas, texto: str | None) -> dict:
         except config.ErrorConfig:
             conocidas = []
         conocidas += [i.estacion for i in registro.todas() if i.estacion not in conocidas]     # también las de otras cadenas
-        try:
-            nombre = conocidas[emisora_nueva.buscar([{"nombre": c} for c in conocidas], texto)]
-        except config.ErrorConfig as e:
-            raise _ErrorCli(str(e))
+        buscado = emisora_nueva._normalizar(texto.strip())          # como la radio: el nombre exacto o un prefijo único
+        exactas = [c for c in conocidas if emisora_nueva._normalizar(c) == buscado]
+        prefijo = [c for c in conocidas if emisora_nueva._normalizar(c).startswith(buscado)]
+        if exactas:
+            nombre = exactas[0]
+        elif len(prefijo) == 1:
+            nombre = prefijo[0]
+        else:
+            hay = ", ".join(conocidas) or "ninguna"
+            raise _ErrorCli(f"la emisora «{texto}» es ambigua (hay: {hay})" if prefijo
+                            else f"no hay ninguna emisora que se llame «{texto}» (hay: {hay})")
     quitadas, clips = registro.vaciar(nombre, carpetas_extra=(rutas.runtime / "voces",))
     return {"estacion": nombre, "intervenciones": len(quitadas), "clips": clips, "conservadas": 0,
             "pedido_cancelado": _descartar_pedido_guardado(rutas.planificador, nombre)}
 
 
 def _descartar_pedido_guardado(archivo: Path, nombre: str | None) -> bool:
-    """Saca el `en_curso` de `planificador.json` (si es de `nombre`, o de cualquiera sin nombre); no toca nada más."""
+    """Saca de `planificador.json` el `en_curso` (si es de `nombre`, o de cualquiera sin nombre) y la `ultima` intervención
+    de esa emisora (o de todas), como hace el planificador con la radio andando; no toca nada más. True si había un
+    pedido en curso."""
     try:
         datos = json.loads(archivo.read_text(encoding="utf-8"))
-        en_curso = datos.get("en_curso") if isinstance(datos, dict) else None
-        if not isinstance(en_curso, dict) or (nombre is not None and en_curso.get("estacion") != nombre):
+        if not isinstance(datos, dict):
             return False
-        datos["en_curso"] = None
+        en_curso = datos.get("en_curso")
+        hay_pedido = isinstance(en_curso, dict) and (nombre is None or en_curso.get("estacion") == nombre)
+        ultima = datos.get("ultima")
+        if isinstance(ultima, dict):
+            datos["ultima"] = {} if nombre is None else {n: v for n, v in ultima.items() if n != nombre}
+        if hay_pedido:
+            datos["en_curso"] = None
+        elif datos.get("ultima") == ultima:
+            return False
         tmp = archivo.with_suffix(archivo.suffix + ".tmp")
         tmp.write_text(json.dumps(datos, ensure_ascii=False), encoding="utf-8")
         os.replace(tmp, archivo)
-        return True
+        return hay_pedido
     except (OSError, ValueError):
         return False
 

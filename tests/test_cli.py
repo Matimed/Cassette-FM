@@ -1939,3 +1939,31 @@ def test_mover_con_un_rescan_que_falla_lo_dice(tmp_path, monkeypatch, capsys, se
     r, _ = _mover(monkeypatch, tmp_path, servidor_http, llamar=roto)
     assert main(["mover", "Sing", "arriba"]) == 1
     assert _nombres(r)[0] == "Sing" and "quedó movida" in capsys.readouterr().err
+
+
+def test_dj_limpiar_sin_radio_resuelve_un_prefijo_unico_como_la_radio(tmp_path, monkeypatch, capsys, puerto_libre):
+    import json as _json
+    r, clips, _ = _con_intervenciones(monkeypatch, tmp_path)
+    assert main(["dj", "limpiar", "ALF", "--puerto", puerto_libre]) == 0
+    assert "de «Alfa»" in capsys.readouterr().out
+    assert [i["estacion"] for i in _json.loads(r.intervenciones.read_text())] == ["Beta"]
+
+
+def test_dj_limpiar_sin_radio_prefijo_ambiguo_da_error_y_no_toca_nada(tmp_path, monkeypatch, capsys, puerto_libre):
+    import json as _json
+    r, clips, _ = _con_intervenciones(monkeypatch, tmp_path)
+    r.emisoras.write_text(_json.dumps([{"nombre": "Alfa"}, {"nombre": "Alfonso"}, {"nombre": "Beta"}]))
+    assert main(["dj", "limpiar", "al", "--puerto", puerto_libre]) == 1
+    assert "ambigua" in capsys.readouterr().err
+    assert clips["Alfa"].exists() and clips["Beta"].exists()
+
+
+def test_dj_limpiar_sin_radio_olvida_la_ultima_intervencion_como_con_radio(tmp_path, monkeypatch, capsys, puerto_libre):
+    import json as _json
+    r, _, _ = _con_intervenciones(monkeypatch, tmp_path)
+    r.planificador.write_text(_json.dumps({"ultima": {"Alfa": [1.0, 2.0], "Beta": [3.0, 4.0]}, "recientes": {},
+                                           "apagado": False, "en_curso": None}))
+    assert main(["dj", "limpiar", "Alfa", "--puerto", puerto_libre]) == 0
+    assert _json.loads(r.planificador.read_text())["ultima"] == {"Beta": [3.0, 4.0]}
+    assert main(["dj", "limpiar", "--puerto", puerto_libre]) == 0
+    assert _json.loads(r.planificador.read_text())["ultima"] == {}

@@ -239,6 +239,8 @@ class DJCompartido:
         self._trabajo: _Trabajo | None = None
         self._extra: tuple[_Emisora, Corte] | None = None                 # el corte de `cassette dj ahora` por reservar
         self._por_bajar: list[_PorBajar] = []
+        self._generacion: dict[str | None, int] = {}                      # sube con `olvidar_voces` (por emisora; None: todas):
+                                                                          # lo que se estaba bajando antes ya no se publica
         self._a_soltar: list[tuple[str, str, str]] = []                   # (usuario, emisora, corte) por soltar en el sitio
         self._a_cancelar: list[str] = []                                  # pedidos al servicio DJ por cancelar
         self._proximo: dict[str, float] = {}                              # corte -> hasta cuándo no se prueba (hora de esta PC)
@@ -451,6 +453,7 @@ class DJCompartido:
                         del voces[id_]
                         archivos.append(v.audio)
             self._por_bajar = [p for p in self._por_bajar if clave is not None and p.em.clave != clave]
+            self._generacion[clave] = self._generacion.get(clave, 0) + 1     # y las que `bajar_pendientes` ya sacó tampoco se publican
             t = self._trabajo
             if t is not None and (clave is None or t.em.clave == clave):
                 self._soltar_trabajo()
@@ -789,15 +792,20 @@ class DJCompartido:
             self.al_voces(usuario, nombre, r.get("voces"))
             self.procesar_eventos()
 
+    def _generacion_de(self, clave: str) -> tuple[int, int]:
+        """Con el lock tomado: cuántas veces se limpiaron las voces de `clave` (o todas)."""
+        return self._generacion.get(None, 0), self._generacion.get(clave, 0)
+
     def bajar_pendientes(self) -> None:
         """Baja las voces que llegaron, de a una (en el hilo de las bajadas; sin él, en el `paso`) y las toca (o las guarda, si
         la agenda local es distinta)."""
         with self._lock:
             pendientes, self._por_bajar = self._por_bajar, []
+            generacion = {p.em.clave: self._generacion_de(p.em.clave) for p in pendientes}
         for p in pendientes:
             with self._lock:
                 em = self._activa
-                valida = em is p.em and p.corte.id not in em.voces
+                valida = em is p.em and p.corte.id not in em.voces and generacion[p.em.clave] == self._generacion_de(p.em.clave)
             if not valida:
                 continue
             destino = self._carpeta / f"{p.corte.id}.opus"
@@ -808,7 +816,7 @@ class DJCompartido:
                 continue
             with self._lock:
                 cfg = self._cfg(p.em)
-                if (self._activa is not p.em or p.corte.id in p.em.voces
+                if (self._activa is not p.em or p.corte.id in p.em.voces or generacion[p.em.clave] != self._generacion_de(p.em.clave)
                         or p.inicio_voz + cfg.minimo_restante_segundos <= self._ahora_sitio()):
                     destino.unlink(missing_ok=True)       # mientras se bajaba cambió todo o se hizo tarde
                     continue

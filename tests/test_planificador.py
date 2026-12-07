@@ -1397,3 +1397,27 @@ def test_limpiar_olvida_la_ultima_intervencion_y_la_estacion_vuelve_a_pedir(mund
 
 def test_limpiar_sin_pedido_en_curso_devuelve_false(mundo):
     assert mundo.p.limpiar() is False
+
+
+def test_limpiar_durante_el_post_de_pedir_ahora_cancela_el_pedido(mundo):
+    mundo.p.al_sintonizar(estacion())
+    original = mundo.cliente.enviar
+
+    def enviar(pedido):
+        mundo.p.limpiar()                       # el usuario limpia mientras se manda el pedido manual
+        return original(pedido)
+
+    mundo.cliente.enviar = enviar
+    with pytest.raises(ValueError):
+        mundo.p.pedir_ahora(20.0)
+    assert mundo.p.estado()["en_curso"] is None
+    mundo.p.paso()
+    assert mundo.cliente.cancelados == [mundo.cliente.enviados[0]["id"]]
+
+
+def test_limpiar_sin_nombre_tambien_vence_la_epoca_de_la_estacion_del_trabajo(mundo):
+    sintonizar_y_pedir(mundo, "E")
+    mundo.p.al_sintonizar(estacion("F"))        # la sintonizada cambió: el trabajo en curso sigue siendo de E
+    antes = mundo.p._epoca.get("E", 0)
+    mundo.p.limpiar()
+    assert mundo.p._epoca["E"] == antes + 1

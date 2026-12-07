@@ -165,7 +165,8 @@ class Planificador:
         True si había un pedido en curso que cancelar."""
         with self._lock:
             nombres = {nombre} if nombre is not None else set(self._epoca) | set(self._ultima) | (
-                {self._estacion.nombre} if self._estacion is not None else set())
+                {self._estacion.nombre} if self._estacion is not None else set()) | (
+                {self._trabajo.estacion} if self._trabajo is not None else set())
             for n in nombres:
                 self._epoca[n] = self._epoca.get(n, 0) + 1       # un pedido a medio mandar se cancela al volver el POST
                 self._ultima.pop(n, None)
@@ -318,6 +319,7 @@ class Planificador:
                 # con poco tiempo hasta el corte el clip no llega a generarse antes de una voz que empieza antes
                 hueco = replace(hueco, posicion=sortear_posicion(cfg, self._azar, hueco.inicio_tema - ahora))
                 id_ = uuid.uuid4().hex
+                epoca = self._epoca.get(estacion.nombre, 0)
                 pedido = armar_pedido(id_, estacion.nombre, hueco, cfg, self._recientes.get(estacion.nombre, []))
             try:
                 devuelto = self._cliente.enviar(pedido)
@@ -326,6 +328,9 @@ class Planificador:
             except ErrorDJ as e:
                 raise ValueError(str(e)) from None
             with self._lock:
+                if self._epoca.get(estacion.nombre, 0) != epoca:     # limpiaron el DJ o cambió la agenda durante el POST
+                    self._a_cancelar.append(id_)
+                    raise ValueError("el pedido se canceló: la agenda cambió o limpiaron el DJ mientras se enviaba")
                 self._trabajo = self._trabajo_de(id_, estacion.nombre, hueco, ahora, cfg)
                 self._guardar()
                 self._no_antes_de = 0.0       # un pedido manual no hereda esperas de caídas anteriores

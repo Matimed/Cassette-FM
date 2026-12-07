@@ -1669,3 +1669,37 @@ def test_olvidar_voces_suelta_el_corte_en_curso_y_cancela_su_pedido(mundo):
     mundo.dj.paso()
     assert ("ana", "Rock", corte.id) in mundo.puente.soltados
     assert mundo.cliente.cancelados[0] == mundo.cliente.enviados[0]["id"]
+
+
+def test_olvidar_voces_mientras_se_baja_una_no_la_deja_reaparecer(mundo):
+    mundo.sintonizar(propia=False, usuario="juan")
+    corte = mundo.cortes()[0]
+    mundo.antes_del_corte(corte)
+    bajar = mundo._bajar
+
+    def bajar_y_limpiar(url, destino, limite):
+        bajar(url, destino, limite)
+        mundo.dj.olvidar_voces("juan/Rock")         # el usuario limpia justo mientras la voz se baja
+
+    mundo.dj._bajar = bajar_y_limpiar
+    mundo.dj.al_voz(voz_de(corte, "juan"))
+    mundo.dj.paso()
+    [(_, destino, _)] = mundo.bajados
+    assert not destino.exists()                     # el archivo bajado se borra
+    assert mundo.locutor.registradas == [] and mundo.dj.estado()["voces"] == 0
+
+
+def test_olvidar_las_voces_de_otra_emisora_mientras_se_baja_no_pierde_la_que_se_baja(mundo):
+    mundo.sintonizar(propia=False, usuario="juan")
+    corte = mundo.cortes()[0]
+    mundo.antes_del_corte(corte)
+    bajar = mundo._bajar
+
+    def bajar_y_limpiar_otra(url, destino, limite):
+        bajar(url, destino, limite)
+        mundo.dj.olvidar_voces("ana/Pop")
+
+    mundo.dj._bajar = bajar_y_limpiar_otra
+    mundo.dj.al_voz(voz_de(corte, "juan"))
+    mundo.dj.paso()
+    assert len(mundo.locutor.registradas) == 1

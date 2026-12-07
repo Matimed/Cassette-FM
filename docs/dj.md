@@ -82,8 +82,10 @@ y los `.wav` de `~/.cache/cassette-fm/dj`.
 - También se limpian las **voces compartidas** ya bajadas (`voz-…`, ver [`uso.md`](uso.md#las-voces-del-dj-en-las-emisoras-compartidas))
   de esa(s) emisora(s): salen del registro y sus archivos se borran, y el corte que tu PC estaba fabricando se suelta. Nada se
   vuelve a bajar solo: si el sitio las reenvía (al sintonizar o reconectar) entran como siempre.
-- Con la radio apagada limpia directamente `intervenciones.json`, los clips y el pedido en curso guardado de `planificador.json`,
-  y lo dice.
+- Con la radio apagada limpia directamente `intervenciones.json`, los clips y, de `planificador.json`, el pedido en curso y la
+  última intervención de esa emisora (el nombre se resuelve igual: exacto o prefijo único), y lo dice. Ahí no se puede avisar al
+  servicio DJ: un pedido que ya estaba en marcha allá no se cancela (lo termina el servicio y nadie lo recoge: el planificador ya no lo
+  tiene guardado).
 - Termina con un resumen: `Se limpiaron 3 intervenciones y 3 clips de todas las emisoras.`
 
 ## Parámetros de `[dj]`
