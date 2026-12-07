@@ -8,7 +8,8 @@ Spotify. El DJ tiene su propio documento: [`dj.md`](dj.md).
 Todas las emisoras "están sonando" todo el tiempo, pero **la radio solo suena si alguien la escucha**. Esta PC es un
 oyente más (su monitor local), igual que otra PC por la red o el teléfono por el sitio central. Cuando nadie escucha durante
 un minuto, la radio se duerme sola; abrir un stream o elegir una emisora sin oyentes la despierta. No hay un "apagar":
-dejar de escuchar en todos lados es apagarla, y `cassette stop` la baja del todo.
+dejar de escuchar en todos lados es apagarla, y `cassette stop` la baja del todo. En la web, pausar (también desde los controles del
+teléfono o los auriculares) o bajar el volumen a 0 es dejar de escuchar: cierra el audio, y subirlo desde 0 lo reabre.
 
 ## Comandos
 

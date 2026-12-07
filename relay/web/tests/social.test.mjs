@@ -417,3 +417,23 @@ test("test_texto_via", () => {
   assert.deepEqual(textoVia("conectando"), { texto: "", ayuda: "" });
   assert.deepEqual(textoVia(null), { texto: "", ayuda: "" });
 });
+
+test("volumen en 0 cierra el audio y subirlo desde 0 lo reabre solo si se cerró por el volumen", async () => {
+  const { accionPorVolumen, volumenAlEscuchar, VOLUMEN_MINIMO } = await import("../social.js");
+  assert.equal(accionPorVolumen(30, 0, true, false), "cerrar");
+  assert.equal(accionPorVolumen(0, 10, false, true), "abrir");
+  assert.equal(accionPorVolumen(0, 10, false, false), null);        // estaba en pausa: subir el volumen no la saca
+  assert.equal(accionPorVolumen(30, 40, true, false), null);
+  assert.equal(accionPorVolumen(30, 0, false, false), null);        // ya no escuchaba
+  assert.equal(accionPorVolumen(0, 0, false, true), null);
+  assert.equal(volumenAlEscuchar(0), VOLUMEN_MINIMO);
+  assert.equal(volumenAlEscuchar(20), 20);
+});
+
+test("una pausa de afuera se distingue de las de la propia página", async () => {
+  const { esPausaDeAfuera } = await import("../social.js");
+  assert.equal(esPausaDeAfuera({ escuchando: true, terminado: false, ahora: 10000, ultimaPropia: 1000 }), true);
+  assert.equal(esPausaDeAfuera({ escuchando: true, terminado: false, ahora: 2000, ultimaPropia: 1000 }), false);
+  assert.equal(esPausaDeAfuera({ escuchando: false, terminado: false, ahora: 10000, ultimaPropia: 1000 }), false);
+  assert.equal(esPausaDeAfuera({ escuchando: true, terminado: true, ahora: 10000, ultimaPropia: 1000 }), false);
+});

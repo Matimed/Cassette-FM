@@ -263,3 +263,24 @@ export function textoVia(via) {
   if (via === "sitio") return { texto: "por el sitio", ayuda: "El audio pasa por el sitio" };
   return { texto: "", ayuda: "" };
 }
+
+// La regla de oyentes (docs/superpowers/specs/2026-11-20-radio-por-oyentes-design.md, «Qué es un oyente»): en la web,
+// pausar, cerrar la reproducción o poner el volumen en 0 cierra la conexión de audio, que es lo que cuenta como oyente;
+// subirlo desde 0 la reabre. Al ponerse a escuchar con el volumen en 0, arranca en `VOLUMEN_MINIMO` (como en la PC).
+export const VOLUMEN_MINIMO = 50;
+
+/** Qué hacer al mover el volumen de `anterior` a `nuevo`: "cerrar" (bajó a 0 escuchando), "abrir" (subió desde 0 y lo
+ * que se cerró fue por el volumen, no por una pausa) o null. */
+export function accionPorVolumen(anterior, nuevo, escuchando, cerradoPorVolumen) {
+  if (escuchando && nuevo === 0) return "cerrar";
+  if (!escuchando && cerradoPorVolumen && anterior === 0 && nuevo > 0) return "abrir";
+  return null;
+}
+
+export const volumenAlEscuchar = (v) => (v > 0 ? v : VOLUMEN_MINIMO);
+
+/** Si un evento `pause` del `<audio>` es una pausa de afuera (los controles del sistema, una llamada, los auriculares) y
+ * no una de la propia página, que cambia o corta la fuente: esas pasan a menos de `margen` ms de `ultimaPropia`. */
+export function esPausaDeAfuera({ escuchando, terminado, ahora, ultimaPropia, margen = 1500 }) {
+  return escuchando && !terminado && ahora - ultimaPropia > margen;
+}

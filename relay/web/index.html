@@ -298,7 +298,7 @@
 <div id="aviso" role="status"></div>
 
 <script type="module">
-import { cadenaDeRuta, filasAhora, rotuloCadena, emisorasDelDial, esLaQueSuena, puedeSintonizar, textoOyentes, disponible, SOLO_PREMIUM, textoTrafico, textoPiezas, textoPista, avisoNuevo, conPc, crearVigia, usarWebrtc, conStereo, esperarCandidatos, textoVia, vocesDeIdioma, cuerpoNuevaEmisora, hayPublicadora, textoCreando } from "/web/social.js";
+import { cadenaDeRuta, filasAhora, rotuloCadena, emisorasDelDial, esLaQueSuena, puedeSintonizar, textoOyentes, disponible, SOLO_PREMIUM, textoTrafico, textoPiezas, textoPista, avisoNuevo, conPc, crearVigia, usarWebrtc, conStereo, esperarCandidatos, textoVia, accionPorVolumen, volumenAlEscuchar, esPausaDeAfuera, vocesDeIdioma, cuerpoNuevaEmisora, hayPublicadora, textoCreando } from "/web/social.js";
 
 const $ = (id) => document.getElementById(id);
 const audio = $("audio"), fila = $("fila");
@@ -378,14 +378,19 @@ function ponerVia(nueva) {
   $("via").title = $("via-menu").title = ver ? t.ayuda : "";
   document.body.classList.toggle("directo", escuchando && via === "directo");
 }
+// Lo que la página le hace al `<audio>` (cambiar o cortar la fuente) también dispara `pause`: se anota cuándo, para no
+// confundirlo con una pausa de afuera.
+let ultimaPropia = 0, cerradoPorVolumen = false;
+const marcarPropia = () => { ultimaPropia = Date.now(); };
 function abrirStream() {
+  marcarPropia();
   cerrarDirecto();
   audio.srcObject = null;
   audio.src = conPc("/api/escuchar?calidad=" + calidad + "&t=" + Date.now(), pcElegida);
   audio.play().catch(() => {});
   ponerVia("sitio");
 }
-function cerrarStream() { audio.pause(); audio.removeAttribute("src"); audio.srcObject = null; audio.load(); }
+function cerrarStream() { marcarPropia(); audio.pause(); audio.removeAttribute("src"); audio.srcObject = null; audio.load(); }
 function abrirAudio() {
   if (quiereDirecto()) abrirDirecto(); else abrirStream();
 }
@@ -418,7 +423,7 @@ async function abrirDirecto() {
     pc.addTransceiver("audio", { direction: "recvonly" });
     pc.ontrack = (ev) => {
       if (!vigente()) return;
-      audio.srcObject = ev.streams[0] || new MediaStream([ev.track]);
+      marcarPropia(); audio.srcObject = ev.streams[0] || new MediaStream([ev.track]);
       aplicarVolumen(); audio.play().catch(() => {});
     };
     pc.onconnectionstatechange = () => { if (rtc === pc) estadoDirecto(pc, mia); };
@@ -463,6 +468,8 @@ function reabrir() {
   setTimeout(() => { if (escuchando && !$("radio").hidden && via === "sitio") abrirStream(); }, 1000);
 }
 audio.addEventListener("error", reabrir);
+// Una pausa que no hizo la página (los controles del sistema sin `mediaSession`, una llamada, los auriculares) es dejar de escuchar
+audio.addEventListener("pause", () => { if (esPausaDeAfuera({ escuchando, terminado: audio.ended, ahora: Date.now(), ultimaPropia })) alternar(); });
 audio.addEventListener("ended", reabrir);
 audio.addEventListener("playing", () => { sinAudio = false; document.body.classList.remove("cargando"); if (esperandoAudio) pararEstatica(); });
 audio.addEventListener("waiting", () => { if (escuchando) document.body.classList.add("cargando"); });
@@ -501,7 +508,8 @@ function pintarReproduccion() {
 }
 function alternar() {
   if (!escuchando && estado) { const p = puedeSintonizar(estado); if (!p.ok) { aviso(conMayuscula(p.motivo)); return; } }     // sin receptor no hay música
-  escuchando = !escuchando;
+  escuchando = !escuchando; cerradoPorVolumen = false;
+  if (escuchando && volumen === 0) { volumen = volumenAlEscuchar(volumen); guardar("volumen", volumen); pintarVolumen(); }
   if (escuchando) { soloStream = false; reintentoDirecto = false; aplicarVolumen(); abrirAudio(); if (volumenNativo) { const e = prepararEstatica(); if (e) e.ctx.suspend().catch(() => {}); } } else { pararEstatica(); cerrarAudio(); }
   pintarReproduccion();
 }
@@ -836,8 +844,11 @@ addEventListener("keydown", (e) => {
 
 /* ---------- volumen ---------- */
 function pintarVolumen() { $("volumen").value = volumen; $("volumen").style.setProperty("--v", volumen + "%"); $("vol-num").textContent = volumen; }
-function ponerVolumen(v) { volumen = Math.min(100, Math.max(0, Math.round(v))); guardar("volumen", volumen); pintarVolumen(); aplicarVolumen();
-  if (estActiva && est) est.gain.gain.setTargetAtTime(NIVEL_ESTATICA * volumen / 100, est.ctx.currentTime, 0.03); }
+function ponerVolumen(v) { const anterior = volumen; volumen = Math.min(100, Math.max(0, Math.round(v))); guardar("volumen", volumen); pintarVolumen(); aplicarVolumen();
+  if (estActiva && est) est.gain.gain.setTargetAtTime(NIVEL_ESTATICA * volumen / 100, est.ctx.currentTime, 0.03);
+  // volumen en 0 = dejé de escuchar (se cierra la conexión: deja de contar como oyente); subirlo desde 0 la reabre
+  const accion = accionPorVolumen(anterior, volumen, escuchando, cerradoPorVolumen);
+  if (accion === "cerrar") { alternar(); cerradoPorVolumen = true; } else if (accion === "abrir") alternar(); }
 $("volumen").addEventListener("input", (e) => ponerVolumen(+e.target.value));
 
 /* ---------- calidad y menú ---------- */
