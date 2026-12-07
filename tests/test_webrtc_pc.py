@@ -538,3 +538,11 @@ def test_una_conexion_real_sin_relay_suma_cero_y_se_lee_el_par_de_verdad(banco, 
         assert await loop.run_in_executor(None, receptor.bytes_turn_desde_ultima) == 0
         await web.close()
     correr(prueba())
+
+
+def test_cada_paquete_suma_los_encabezados_que_bytes_sent_no_cuenta(receptor):
+    reporte = reporte_de_stats(10_000, local="relay")
+    reporte["transport"].packetsSent = 100
+    _con_pc(receptor, reporte=reporte)
+    assert receptor.bytes_turn_desde_ultima() == 10_000 + 100 * webrtc_pc.SOBRECARGA_POR_PAQUETE
+    assert webrtc_pc.SOBRECARGA_POR_PAQUETE >= 52            # IPv6 (40) + UDP (8) + ChannelData de TURN (4)

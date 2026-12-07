@@ -181,12 +181,16 @@ def lados_relay(reporte) -> int:
     return sum(reporte[par_id].candidateType == "relay" for par_id in (par.localCandidateId, par.remoteCandidateId))
 
 
+SOBRECARGA_POR_PAQUETE = 56    # bytes por paquete que `bytesSent` no cuenta: IPv6 (40) + UDP (8) + ChannelData de TURN (4), redondeado
+
+
 def _bytes_enviados(reporte) -> int:
-    """Los bytes que mandó la conexión: los del transporte o, si el reporte no lo trae, los del RTP saliente."""
-    transportes = [e.bytesSent for e in reporte.values() if e.type == "transport"]
-    if transportes:
-        return sum(transportes)
-    return sum(e.bytesSent for e in reporte.values() if e.type == "outbound-rtp")
+    """Los bytes que mandó la conexión, con los encabezados de cada paquete (Cloudflare cobra el paquete entero): los del
+    transporte o, si el reporte no lo trae, los del RTP saliente."""
+    def total(tipo: str) -> list[int]:
+        return [e.bytesSent + (getattr(e, "packetsSent", 0) or 0) * SOBRECARGA_POR_PAQUETE
+                for e in reporte.values() if e.type == tipo]
+    return sum(total("transport") or total("outbound-rtp"))
 
 
 class _Conexion:
