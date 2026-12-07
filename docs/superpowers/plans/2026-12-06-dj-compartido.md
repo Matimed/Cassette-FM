@@ -337,6 +337,15 @@ Algoritmo (fijado acá para que todas las PCs coincidan):
   `al_cambiar_agenda(estacion)`, `al_voz(mensaje: dict)`, `agenda_local_distinta(valor: bool)`, `al_apagar()`,
   `paso()` (el hilo cada 5 s), `estado() -> dict`.
 
+Reglas de la revisión del grupo C (obligatorias, para que todas las PCs coincidan):
+- El plan se calcula con la **agenda cruda del sitio** (`corrimiento` y pedidos tal como llegaron, sin `plegar_vencidos`,
+  sin `conservar_inicios` ni pedidos locales) y en **la hora del sitio**. Guardá esa agenda aparte por emisora; la que
+  suena localmente puede estar convertida o retocada. Los instantes se pasan a la hora local recién para tocar.
+- El dueño de una emisora de carpetas llama a `plan_de_cortes` con la `clave_de` portable (el id publicado de la pieza);
+  el oyente y Spotify, sin ella.
+- Al tocar una voz ajena se usa `inicio_voz - inicio_tema` del mensaje sobre el corte propio, no el `inicio_voz` absoluto.
+- Las `voces` de `GET /salud` se cachean; un timeout no es «no tengo la voz».
+
 Comportamiento:
 - Corre para la emisora que suena si es compartida (propia publicada con el puente conectado, o ajena). Si no, el
   `Planificador` de hoy, sin cambios. Con el dueño desconectado del sitio, su propia vuelve al `Planificador`.
