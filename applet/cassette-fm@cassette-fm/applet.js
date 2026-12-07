@@ -378,6 +378,9 @@ class CassetteApplet extends Applet.TextIconApplet {
             const nueva = new PopupMenu.PopupMenuItem("    Nueva emisora…");
             nueva.connect("activate", () => new DialogoEmisora(this).abrir());
             this._seccionEstaciones.addMenuItem(nueva);
+            const reordenar = new PopupMenu.PopupMenuItem("    Reordenar emisoras…");
+            reordenar.connect("activate", () => new DialogoReordenar(this).abrir());
+            this._seccionEstaciones.addMenuItem(reordenar);
         }
         this._seccionEstaciones.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
     }
@@ -916,6 +919,86 @@ class DialogoEmisora {
             }
             this._ocupado(false);
             this._mostrarError(r.error || AppletDir.logic.mensajeDeError(r.codigo, r.stdout, r.stderr));
+        });
+    }
+}
+
+// El modal de "Reordenar emisoras…": las emisoras propias (las de esta PC) con ▲ y ▼ en cada fila; cada clic corre
+// `cassette mover` (que reescribe estaciones.json y le pide a la radio que relea) y la lista se redibuja.
+// Compone un ModalDialog en vez de heredarlo, igual que DialogoEmisora.
+class DialogoReordenar {
+    constructor(applet) {
+        this._applet = applet;
+        this._nombres = AppletDir.logic.emisorasPropias(applet.estado).slice();
+        this._cerrado = false;
+        this._ocupado = false;
+        this._dialogo = new ModalDialog.ModalDialog({ destroyOnClose: true });
+        const caja = this._dialogo.contentLayout;
+        caja.set_style("width: 24em; spacing: 8px;");
+        caja.add_child(new St.Label({ text: "Reordenar emisoras", style: "font-weight: bold; font-size: 1.2em;" }));
+        this._filas = new St.BoxLayout({ vertical: true, style: "spacing: 2px;" });
+        const lista = new St.ScrollView({ hscrollbar_policy: St.PolicyType.NEVER,
+                                          vscrollbar_policy: St.PolicyType.AUTOMATIC,
+                                          style: "max-height: 22em;" });
+        lista.add_actor(this._filas);
+        caja.add_child(lista);
+        this._error = new St.Label({ style: "color: #e66;" });
+        this._error.clutter_text.line_wrap = true;
+        this._error.hide();
+        caja.add_child(this._error);
+        this._dialogo.addButton({ label: "Cerrar", action: () => this._cerrar(), key: Clutter.KEY_Escape,
+                                  default: true });
+        this._refrescar();
+    }
+
+    abrir() {
+        this._dialogo.open();
+    }
+
+    _cerrar() {
+        this._cerrado = true;
+        this._dialogo.close();
+    }
+
+    _refrescar() {
+        this._filas.destroy_all_children();
+        if (this._nombres.length === 0) {
+            this._filas.add_child(new St.Label({ text: "No hay emisoras (¿la radio está corriendo?)" }));
+            return;
+        }
+        for (const fila of AppletDir.logic.filasReordenar(this._nombres)) {
+            const caja = new St.BoxLayout({ style: "spacing: 6px;" });
+            caja.add_child(new St.Label({ text: fila.nombre, x_expand: true, y_align: Clutter.ActorAlign.CENTER }));
+            for (const [texto, donde, activa] of [["▲", "arriba", fila.sube], ["▼", "abajo", fila.baja]]) {
+                const boton = new St.Button({ label: texto, style_class: "dialog-button", can_focus: true,
+                                              reactive: activa && !this._ocupado });
+                boton.connect("clicked", () => this._mover(fila.nombre, donde));
+                caja.add_child(boton);
+            }
+            this._filas.add_child(caja);
+        }
+    }
+
+    // Mientras corre `cassette mover` (espera el rescan de la radio) los botones quedan quietos: sin dos pedidos a la vez.
+    _mover(nombre, donde) {
+        if (this._ocupado) return;
+        this._ocupado = true;
+        this._error.hide();
+        this._refrescar();
+        this._applet._correr("cassette", AppletDir.logic.argumentosMover(nombre, donde), LIMITE_NUEVA_SEGUNDOS, (r) => {
+            if (this._cerrado) {
+                if (!r.error && r.codigo === 0) this._applet._sondear();
+                return;
+            }
+            this._ocupado = false;
+            if (!r.error && r.codigo === 0) {
+                this._nombres = AppletDir.logic.moverEmisora(this._nombres, nombre, donde);
+                this._applet._sondear();
+            } else {
+                this._error.text = r.error || AppletDir.logic.mensajeDeError(r.codigo, r.stdout, r.stderr);
+                this._error.show();
+            }
+            this._refrescar();
         });
     }
 }

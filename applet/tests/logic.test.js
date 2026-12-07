@@ -741,3 +741,40 @@ test("esEnter: Enter y el Enter del teclado numérico", () => {
   assert.equal(L.esEnter("Escape"), false);
   assert.equal(L.esEnter(null), false);
 });
+
+// --- Reordenar emisoras ---
+
+test("argumentosMover: el nombre va después de -- (uno que empieza con - no es una opción)", () => {
+  assert.deepEqual(L.argumentosMover("-80s-", "arriba"), ["mover", "--", "-80s-", "arriba"]);
+  assert.deepEqual(L.argumentosMover("Sing", "abajo"), ["mover", "--", "Sing", "abajo"]);
+});
+
+test("filasReordenar: la primera no sube y la última no baja", () => {
+  assert.deepEqual(L.filasReordenar(["A", "B", "C"]), [
+    { nombre: "A", sube: false, baja: true },
+    { nombre: "B", sube: true, baja: true },
+    { nombre: "C", sube: true, baja: false },
+  ]);
+  assert.deepEqual(L.filasReordenar(["A"]), [{ nombre: "A", sube: false, baja: false }]);
+  assert.deepEqual(L.filasReordenar([]), []);
+  assert.deepEqual(L.filasReordenar(null), []);
+});
+
+test("moverEmisora: la lista que queda tras subir o bajar una (sin tocar la original)", () => {
+  const lista = ["A", "B", "C"];
+  assert.deepEqual(L.moverEmisora(lista, "C", "arriba"), ["A", "C", "B"]);
+  assert.deepEqual(L.moverEmisora(lista, "A", "abajo"), ["B", "A", "C"]);
+  assert.deepEqual(lista, ["A", "B", "C"]);
+});
+
+test("moverEmisora: en el borde, o con un nombre que no está, deja la lista igual", () => {
+  assert.deepEqual(L.moverEmisora(["A", "B"], "A", "arriba"), ["A", "B"]);
+  assert.deepEqual(L.moverEmisora(["A", "B"], "B", "abajo"), ["A", "B"]);
+  assert.deepEqual(L.moverEmisora(["A", "B"], "Z", "arriba"), ["A", "B"]);
+});
+
+test("emisorasPropias: los nombres de las emisoras de esta PC, en el orden de la radio", () => {
+  assert.deepEqual(L.emisorasPropias({ estaciones: ["A", "B"] }), ["A", "B"]);
+  assert.deepEqual(L.emisorasPropias(null), []);
+  assert.deepEqual(L.emisorasPropias({}), []);
+});

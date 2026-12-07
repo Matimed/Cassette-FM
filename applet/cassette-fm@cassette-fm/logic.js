@@ -183,6 +183,35 @@ function mensajeDeError(codigo, stdout, stderr) {
     return "cassette nueva terminó con error (código " + codigo + ")";
 }
 
+// --- Reordenar emisoras: "Reordenar emisoras…" corre `cassette mover` con ▲ y ▼ ---
+
+// Las emisoras propias (las de esta PC), en el orden de la radio.
+function emisorasPropias(estado) {
+    return estado && Array.isArray(estado.estaciones) ? estado.estaciones : [];
+}
+
+// Los argumentos de `cassette mover`; el nombre va después de "--" para que uno que empieza con "-" no sea una opción.
+// `donde` es "arriba" o "abajo".
+function argumentosMover(nombre, donde) {
+    return ["mover", "--", nombre, donde];
+}
+
+// Una fila por emisora; la primera no puede subir ni la última bajar.
+function filasReordenar(nombres) {
+    const lista = nombres || [];
+    return lista.map((nombre, i) => ({ nombre: nombre, sube: i > 0, baja: i < lista.length - 1 }));
+}
+
+// La lista como queda tras `cassette mover` (para que el diálogo se vea al toque); una lista nueva.
+function moverEmisora(nombres, nombre, donde) {
+    const lista = nombres.slice();
+    const i = lista.indexOf(nombre);
+    const j = donde === "arriba" ? i - 1 : i + 1;
+    if (i < 0 || j < 0 || j >= lista.length) return lista;
+    [lista[i], lista[j]] = [lista[j], lista[i]];
+    return lista;
+}
+
 // --- Muestra de voz: ▶ al lado de la voz corre `cassette-dj muestra` y reproduce el WAV ---
 
 // Cada valor pegado a su opción (--radio=-h): un nombre que empieza con "-" no se toma como otra opción.
@@ -561,5 +590,6 @@ if (typeof module !== "undefined") {
         parsearUrlServidor, idEstacion, planRemoto, estadoRemoto, parsearReceptor, parsearIconos, musicaSonando,
         TIMEOUT_MS, TIMEOUT_SINTONIZAR_MS, timeoutDe, claveEmisora, cadenasODeEstado, esLaQueSuena, rotuloCadena,
         rotuloOyentes, nombreDelDial, FUERA_DEL_AIRE, menuCadenas, cadenasDelDial, pasoCiclico, emisoraAlEntrar, dialInicial, pedidoSintonizar, firmaLogos, rutaLogo,
+        emisorasPropias, argumentosMover, filasReordenar, moverEmisora,
     };
 }
