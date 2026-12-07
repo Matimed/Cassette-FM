@@ -19,7 +19,8 @@ from cassette_relay.voces import (HUERFANOS, MAX_BYTES, MAX_SUBIDAS, MAX_VERIFIC
 T0 = float(calendar.timegm((2026, 12, 15, 12, 0, 0)))
 CORTE, OTRO = "a" * 16, "b" * 16
 HASH_ROCK = hashlib.sha256(b"Rock").hexdigest()[:16]
-CLAVE = f"voces/1/{HASH_ROCK}/{CORTE}.opus"
+NONCE = "0badc0de"
+CLAVE = f"voces/1/{HASH_ROCK}/{CORTE}-{NONCE}.opus"
 
 
 class Reloj:
@@ -65,7 +66,7 @@ class S3Lento(S3Falso):
 def armar(s3=None, timeout=None, **ajustes):
     s3, reloj = s3 or S3Falso(), Reloj()
     piezas = Piezas(s3, Ajustes(codigo_grupo="x" * 8, clave_admin="y" * 8, **ajustes), reloj=reloj)
-    return Voces(s3, piezas, reloj, **({"timeout": timeout} if timeout else {})), piezas, s3, reloj
+    return Voces(s3, piezas, reloj, nonce=lambda: NONCE, **({"timeout": timeout} if timeout else {})), piezas, s3, reloj
 
 
 def correr(escenario, s3=None, timeout=None, **ajustes):
@@ -92,15 +93,15 @@ async def estado_de(voces, *args, **campos):
 
 
 def test_la_clave_lleva_la_cuenta_el_hash_de_la_emisora_y_el_corte():
-    assert clave_de(1, "Rock", CORTE) == CLAVE
-    assert clave_de(1, "Jazz", CORTE) != CLAVE and clave_de(2, "Rock", CORTE) != CLAVE
-    assert clave_de(1, "Rock", OTRO) != CLAVE
-    assert clave_de(1, "ñandú/../x \ud800", CORTE).count("/") == 3         # el nombre nunca arma el camino
+    assert clave_de(1, "Rock", CORTE, NONCE) == CLAVE
+    assert clave_de(1, "Jazz", CORTE, NONCE) != CLAVE and clave_de(2, "Rock", CORTE, NONCE) != CLAVE
+    assert clave_de(1, "Rock", OTRO, NONCE) != CLAVE
+    assert clave_de(1, "ñandú/../x \ud800", CORTE, NONCE).count("/") == 3         # el nombre nunca arma el camino
     for mal in ("A" * 16, "a" * 15, "../" + "a" * 13, 5, None):
         with pytest.raises(ValueError):
-            clave_de(1, "Rock", mal)
+            clave_de(1, "Rock", mal, NONCE)
     with pytest.raises(ValueError):
-        clave_de(1, 5, CORTE)
+        clave_de(1, 5, CORTE, NONCE)
 
 
 def test_primero_reserva_segundo_ocupado():
@@ -119,6 +120,69 @@ def test_vence_antes_del_corte():
         assert reservar(voces, reloj, corte=OTRO, inicio=T0 + 20) == {"ok": False, "estado": "tarde"}
         assert reservar(voces, reloj, corte=OTRO, inicio=T0 - 5) == {"ok": False, "estado": "tarde"}
     correr(escenario)
+
+
+def test_pasado_vence_no_se_entrega_aunque_falte_para_la_voz():
+    """La PC reserva a 60 s del corte: vence en el corte − 20 s. A 15 s del corte faltan 16 s para una voz «inicio» (que empieza
+    en corte + 1), pero el sitio ya no acepta nada: hay que entregar antes de `vence` **y** antes de `inicio_voz`."""
+    async def escenario(voces, piezas, s3, reloj):
+        corte = reloj.t + 60
+        r = voces.reservar(1, "Rock", CORTE, corte, 10, receptor=100)
+        assert r["ok"] and r["vence"] == corte - 20
+        reloj.t = corte - 21
+        assert subir(voces, tamano=1000)["ok"]                      # antes de `vence`, sí
+        reloj.t = corte - 15
+        assert subir(voces, tamano=1000) == {"ok": False, "estado": "vencida"}
+        s3.subir(CLAVE, 1000)
+        assert await estado_de(voces, 1, "Rock", CORTE, 10, corte + 1, 6.0, [], receptor=100) == "vencida"
+    correr(escenario)
+
+
+# --- el nonce de cada reserva ---
+
+def test_cada_reserva_tiene_su_clave_con_un_nonce_nuevo():
+    async def escenario(voces, piezas, s3, reloj):
+        nonces = iter(["00000001", "00000002"])
+        voces._nonce = lambda: next(nonces)
+        a = reservar(voces, reloj, quien=10, receptor=100)
+        assert a["ok"] and subir(voces)["subida"]["url"].startswith(f"https://s3.falso/{clave_de(1, 'Rock', CORTE, '00000001')}?")
+        reloj.t += 181                                               # vence sin entrega: la toma otro, con otra clave
+        b = reservar(voces, reloj, inicio=T0 + 600, quien=11, receptor=200)
+        assert b["ok"]
+        assert subir(voces, quien=11, receptor=200)["subida"]["url"].startswith(
+            f"https://s3.falso/{clave_de(1, 'Rock', CORTE, '00000002')}?")
+    correr(escenario)
+
+
+def test_el_put_tardio_de_una_reserva_vieja_no_pisa_el_clip_de_la_nueva():
+    async def escenario(voces, piezas, s3, reloj):
+        nonces = iter(["00000001", "00000002"])
+        voces._nonce = lambda: next(nonces)
+        vieja, nueva = clave_de(1, "Rock", CORTE, "00000001"), clave_de(1, "Rock", CORTE, "00000002")
+        reservar(voces, reloj, quien=10, receptor=100)
+        subir(voces)
+        reloj.t += 181
+        reservar(voces, reloj, inicio=T0 + 600, quien=11, receptor=200)
+        subir(voces, quien=11, receptor=200)
+        s3.subir(nueva, 3000)                                        # la PC nueva sube su clip y avisa
+        voz = await lista(voces, 1, "Rock", CORTE, 11, T0 + 600, 3.0, [], receptor=200)
+        assert voz["clave"] == nueva
+        s3.subir(vieja, 4000)                                        # el PUT tardío de la PC vieja: otro objeto
+        assert s3.objetos[nueva] == 3000 and s3.objetos[vieja] == 4000
+        assert [v["clave"] for v in voces.vigentes(1, "Rock")] == [nueva]
+        # el barrido de huérfanos borra el viejo (no es de ninguna reserva ni voz) y deja el de la voz
+        reloj.t += 120
+        await voces.barrer_huerfanos()
+        assert vieja not in s3.objetos and s3.objetos[nueva] == 3000
+        # la bajada y la limpieza usan la clave guardada
+        assert voces.bajada(nueva) is not None and voces.bajada(vieja) is None
+    correr(escenario)
+
+
+def test_la_clave_pide_un_nonce_de_8_hex():
+    for mal in ("", "0badc0d", "0badc0dee", "0BADC0DE", None, 5):
+        with pytest.raises(ValueError):
+            clave_de(1, "Rock", CORTE, mal)
 
 
 # --- renovar ---
@@ -333,7 +397,7 @@ def test_lista_guarda_la_voz_y_los_recientes():
         assert voces.vigentes(1, "Jazz") == [] and voces.vigentes(2, "Rock") == []
         assert reservar(voces, reloj, quien=11, receptor=200) == {"ok": False, "estado": "lista"}
         # los recientes se guardan por emisora, recortados a `recientes_cantidad`, y los recibe quien reserva después
-        s3.subir(clave_de(1, "Rock", OTRO), 100)
+        s3.subir(clave_de(1, "Rock", OTRO, NONCE), 100)
         r = reservar(voces, reloj, corte=OTRO, inicio=T0 + 900, quien=11, receptor=200)
         assert r["recientes"] == ["cancion", "clima"]
         await voces.lista(1, "Rock", OTRO, 11, T0 + 905, 3.0, ["dato", "album"], receptor=200, recientes_cantidad=3)
@@ -420,13 +484,13 @@ def test_el_mismo_corte_de_otra_emisora_del_mismo_dueno_no_se_bloquea():
         jazz = voces.reservar(1, "Jazz", CORTE, reloj.t + 300, 11, receptor=200)
         assert jazz["ok"] is True
         s3.subir(CLAVE, 100)
-        s3.subir(clave_de(1, "Jazz", CORTE), 100)
+        s3.subir(clave_de(1, "Jazz", CORTE, NONCE), 100)
         assert await lista(voces, 1, "Rock", CORTE, 10, T0 + 300, 3.0, [], receptor=100) is not None
         # ya hay una voz de Rock con ese id, y Jazz sigue con su reserva
         assert voces.reservar(1, "Jazz", CORTE, reloj.t + 300, 11, receptor=200)["ok"] is True
         assert reservar(voces, reloj, quien=12, receptor=300) == {"ok": False, "estado": "lista"}
         voz_jazz = await lista(voces, 1, "Jazz", CORTE, 11, T0 + 300, 3.0, [], receptor=200)
-        assert voz_jazz["clave"] == clave_de(1, "Jazz", CORTE) != CLAVE
+        assert voz_jazz["clave"] == clave_de(1, "Jazz", CORTE, NONCE) != CLAVE
         assert [v["clave"] for v in voces.vigentes(1, "Rock")] == [CLAVE]
     correr(escenario)
 
@@ -472,7 +536,7 @@ def test_bajada_firma_con_vigencia_hasta_la_voz_y_cuenta():
         assert voces.bajada(voz["clave"]).endswith("vence=130")
         reloj.t += 100                                              # la voz ya empezó: el link vale lo mínimo
         assert voces.bajada(voz["clave"]).endswith("vence=60")
-        assert voces.bajada(clave_de(1, "Rock", OTRO)) is None      # lo que no hay, no se firma
+        assert voces.bajada(clave_de(1, "Rock", OTRO, NONCE)) is None      # lo que no hay, no se firma
     correr(escenario)
 
 
@@ -544,13 +608,13 @@ def test_soltar_de_suelta_todas_las_reservas_de_la_pc_o_las_de_una_emisora():
         voces.reservar(1, "Pop", OTRO, reloj.t + 300, 10, receptor=100)
         voces.reservar(1, "Rock", OTRO, reloj.t + 300, 11, receptor=200)
         voces.subir(1, "Jazz", CORTE, 10, 100, receptor=100)
-        s3.subir(clave_de(1, "Jazz", CORTE), 100)
+        s3.subir(clave_de(1, "Jazz", CORTE, NONCE), 100)
         await voces.soltar_de(100, 1, "Jazz")
         assert sorted(voces._reservas) == [(1, "Pop", OTRO), (1, "Rock", CORTE), (1, "Rock", OTRO)]
-        assert s3.borradas == [clave_de(1, "Jazz", CORTE)]
+        assert s3.borradas == [clave_de(1, "Jazz", CORTE, NONCE)]
         await voces.soltar_de(100)
         assert list(voces._reservas) == [(1, "Rock", OTRO)]              # la de otra PC queda
-        assert s3.borradas == [clave_de(1, "Jazz", CORTE)]               # nadie había subido las demás
+        assert s3.borradas == [clave_de(1, "Jazz", CORTE, NONCE)]               # nadie había subido las demás
     correr(escenario)
 
 
@@ -606,7 +670,7 @@ def vencidas_con_objeto(voces, s3, reloj, cuantas=3):
     for i in range(cuantas):
         corte = f"{i:016x}"
         voces.reservar(1, "Rock", corte, reloj.t + 300, 10, receptor=i)
-        s3.subir(clave_de(1, "Rock", corte), 100)
+        s3.subir(clave_de(1, "Rock", corte, NONCE), 100)
     reloj.t += 181
 
 
@@ -653,11 +717,11 @@ def test_al_arrancar_se_borra_todo_voces():
         s3.objetos.update({viejo: 5, de_otra_cuenta: 6, "temas/1/x.opus": 7})
         s3.modificados[de_otra_cuenta] = reloj.t - 5
         reservar(voces, reloj, corte=OTRO, quien=10, receptor=100)
-        s3.subir(clave_de(1, "Rock", OTRO), 100)                    # una reserva de ahora: se respeta
+        s3.subir(clave_de(1, "Rock", OTRO, NONCE), 100)                    # una reserva de ahora: se respeta
         s3.modificados[nuevo] = reloj.t + 5
         s3.objetos[nuevo] = 9                                       # subida mientras se limpiaba: se respeta
         await voces.borrar_todo()
-        assert sorted(s3.objetos) == sorted(["temas/1/x.opus", nuevo, clave_de(1, "Rock", OTRO)])
+        assert sorted(s3.objetos) == sorted(["temas/1/x.opus", nuevo, clave_de(1, "Rock", OTRO, NONCE)])
         assert piezas.uso_del_mes()["clase_c"] == 1                 # el listado cuenta
     correr(escenario)
 
@@ -733,7 +797,7 @@ def test_el_barrido_de_huerfanos_respeta_reservas_vigentes_y_voces():
     async def escenario(voces, piezas, s3, reloj):
         reservar(voces, reloj, quien=10, receptor=100)
         s3.subir(CLAVE, 4000)
-        registrada = clave_de(1, "Rock", OTRO)
+        registrada = clave_de(1, "Rock", OTRO, NONCE)
         voces.reservar(1, "Rock", OTRO, reloj.t + 300, 11, receptor=200)
         s3.subir(registrada, 100)
         await voces.lista(1, "Rock", OTRO, 11, T0 + 300, 3.0, [], receptor=200)
@@ -918,7 +982,13 @@ def cuenta_id(relay, usuario):
 
 
 def clave_ana(relay, corte=ID, emisora="Rock"):
-    return clave_de(cuenta_id(relay, "ana"), emisora, corte)
+    """La clave del objeto de la reserva (o de la voz) de ese corte: lleva el nonce que le puso el sitio a la reserva."""
+    def buscar():
+        llave = (cuenta_id_ana, emisora, corte)
+        voces = relay.app[VOCES]
+        return (voces._reservas.get(llave) or voces._voces[llave]).clave
+    cuenta_id_ana = cuenta_id(relay, "ana")
+    return relay.en_loop(buscar)
 
 
 def reservas(relay):

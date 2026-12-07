@@ -1,6 +1,7 @@
 """Las voces compartidas: cada corte de una emisora tiene una sola voz del DJ, que fabrica un oyente (el primero que la
 reserva) y que oyen todos. El audio nunca pasa por el sitio: la PC que la fabricó sube el clip (Ogg Opus) a
-`voces/<cuenta_del_dueño>/<h>/<corte>.opus` (`h` = los primeros 16 hex del sha256 del nombre de la emisora) con un link
+`voces/<cuenta_del_dueño>/<h>/<corte>-<nonce>.opus` (`h` = los primeros 16 hex del sha256 del nombre de la emisora; `nonce`,
+8 hex nuevos en cada reserva: el PUT tardío de una reserva vencida no pisa el clip de la que la reemplazó) con un link
 firmado y los demás lo bajan con otro. Todo se indexa por `(cuenta del dueño, emisora, corte)`: el mismo id de corte en
 dos emisoras del mismo dueño son dos cosas distintas.
 
@@ -14,8 +15,8 @@ dos emisoras del mismo dueño son dos cosas distintas.
   `MAX_SUBIDAS` por reserva). El tamaño no puede pasar de `MAX_BYTES`, y como lo firma el link, el almacenamiento lo exige.
 - **Entrega:** la PC avisa (`lista`) y el sitio verifica con `HEAD`, a lo sumo `MAX_VERIFICACIONES` veces por reserva
   (un `HEAD` que falla por el almacenamiento no gasta una); si el clip no pesa lo que dice la reserva permite, se
-  borra. La PC tiene que entregar antes de `inicio_voz` (cuando empieza a sonar la voz, los demás ya tienen que haberla
-  bajado), no esperar a `vence`: pasado `vence` el sitio ya no la acepta. `lista` repetida de una voz ya registrada contesta `ok`.
+  borra. La PC tiene que entregar antes de `vence` **y** antes de `inicio_voz` (cuando empieza a sonar la voz, los demás ya
+  tienen que haberla bajado): pasado `vence` el sitio ya no la acepta, aunque falte para la voz. `lista` repetida de una voz ya registrada contesta `ok`.
 - **Memoria:** las voces, las reservas y lo dicho hace poco (`recientes`) viven solo acá, en memoria. Si el sitio se
   reinicia se pierden, y al arrancar se borra todo `voces/` del almacenamiento (`borrar_todo`).
 - **Cuotas:** son las de las piezas. Cada link firmado y cada pedido al almacenamiento suma a los contadores de `Piezas`
@@ -25,13 +26,15 @@ dos emisoras del mismo dueño son dos cosas distintas.
   vencida, y cada `HUERFANOS` s lista `voces/` y borra lo que no es de ninguna reserva vigente ni voz registrada y tiene
   más de `JOVEN` s (lo que sube una PC después de que se le venció la reserva).
 
-La clave de un objeto nunca se arma con texto de la PC sin validar: el id del corte es de 16 hex en minúscula y el nombre
-de la emisora solo entra como hash."""
+La clave de un objeto nunca se arma con texto de la PC sin validar: el id del corte es de 16 hex en minúscula, el nonce lo
+genera el sitio y el nombre de la emisora solo entra como hash. Cada reserva guarda su clave y la voz registrada la hereda:
+la bajada, el borrado y el barrido de huérfanos usan esa clave guardada."""
 import asyncio
 import hashlib
 import logging
 import math
 import re
+import secrets
 import time
 from collections import deque
 from collections.abc import Awaitable, Callable
@@ -59,16 +62,29 @@ JOVEN = 60.0                # s: el barrido de huérfanos no toca lo modificado 
 TIMEOUT = 30.0              # s que se espera cada pedido al almacenamiento
 
 _CORTE = re.compile(r"[0-9a-f]{16}")
-_CLAVE = re.compile(r"voces/[0-9]+/[0-9a-f]{16}/[0-9a-f]{16}\.opus")
+_NONCE = re.compile(r"[0-9a-f]{8}")
+_CLAVE = re.compile(r"voces/[0-9]+/[0-9a-f]{16}/[0-9a-f]{16}-[0-9a-f]{8}\.opus")
 
 
-def clave_de(cuenta_id: int, emisora: str, corte_id: str) -> str:
-    """La clave del objeto de la voz de un corte de la emisora. `ValueError` si el id no es de 16 hex en minúscula."""
+def _validar(cuenta_id: int, emisora: str, corte_id: str) -> None:
     if (type(cuenta_id) is not int or type(emisora) is not str or type(corte_id) is not str
             or not _CORTE.fullmatch(corte_id)):
         raise ValueError("el id de un corte tiene que ser de 16 hex en minúscula")
+
+
+def nonce_nuevo() -> str:
+    """8 hex al azar: uno por reserva."""
+    return secrets.token_hex(4)
+
+
+def clave_de(cuenta_id: int, emisora: str, corte_id: str, nonce: str) -> str:
+    """La clave del objeto de la voz de un corte de la emisora, para la reserva con ese `nonce`. `ValueError` si el id no es
+    de 16 hex en minúscula o el nonce no es de 8."""
+    _validar(cuenta_id, emisora, corte_id)
+    if type(nonce) is not str or not _NONCE.fullmatch(nonce):
+        raise ValueError("el nonce de una reserva tiene que ser de 8 hex en minúscula")
     h = hashlib.sha256(emisora.encode("utf-8", "surrogatepass")).hexdigest()[:16]
-    return f"voces/{cuenta_id}/{h}/{corte_id}.opus"
+    return f"voces/{cuenta_id}/{h}/{corte_id}-{nonce}.opus"
 
 
 @dataclass
@@ -105,8 +121,10 @@ class _Voz:
 
 
 class Voces:
-    def __init__(self, s3, piezas: Piezas, reloj: Callable[[], float] = time.time, timeout: float = TIMEOUT):
+    def __init__(self, s3, piezas: Piezas, reloj: Callable[[], float] = time.time, timeout: float = TIMEOUT,
+                 nonce: Callable[[], str] = nonce_nuevo):
         self._s3 = s3
+        self._nonce = nonce
         self._piezas = piezas
         self._reloj = reloj
         self._timeout = timeout
@@ -144,7 +162,7 @@ class Voces:
         `inicio_tema` y mismo `destino` que al principio): la reserva no se extiende ni cuenta otra vez para el tope por
         hora. Precondiciones de quien llama: `quien` está sintonizado o es el dueño, `inicio_tema` es un número finito;
         `ValueError` si el id del corte no es de 16 hex."""
-        clave = clave_de(cuenta_dueno, emisora, corte_id)
+        _validar(cuenta_dueno, emisora, corte_id)
         llave = (cuenta_dueno, emisora, corte_id)
         ahora = self._reloj()
         if llave in self._voces:
@@ -169,6 +187,7 @@ class Voces:
         if len(horas) >= RESERVAS_HORA:
             return {"ok": False, "estado": "limite"}
         horas.append(ahora)
+        clave = clave_de(cuenta_dueno, emisora, corte_id, self._nonce())     # una clave nueva por reserva
         self._reservas[llave] = _Reserva(cuenta_dueno, emisora, quien, receptor, inicio_tema, vence, destino, clave)
         return {"ok": True, "recientes": self.recientes(cuenta_dueno, emisora), "vence": vence}
 
@@ -178,7 +197,7 @@ class Voces:
         `VIGENCIA_SUBIDA` s y cuenta una clase A) o `{"ok": False, "estado"}` con `vencida` (no tiene una reserva viva de
         ese corte), `invalida` (el tamaño no está entre 1 y `MAX_BYTES`), `cortado` o `muchas` (ya firmó `MAX_SUBIDAS`
         links de esa reserva). `ValueError` si el id del corte no es de 16 hex."""
-        clave = clave_de(cuenta_dueno, emisora, corte_id)
+        _validar(cuenta_dueno, emisora, corte_id)
         reserva = self._vigente((cuenta_dueno, emisora, corte_id), quien, receptor, self._reloj())
         if reserva is None:
             return {"ok": False, "estado": "vencida"}
@@ -189,7 +208,7 @@ class Voces:
         if reserva.subidas >= MAX_SUBIDAS:
             return {"ok": False, "estado": "muchas"}
         reserva.subidas += 1
-        url, encabezados = self._s3.url_subida(clave, tamano, VIGENCIA_SUBIDA)
+        url, encabezados = self._s3.url_subida(reserva.clave, tamano, VIGENCIA_SUBIDA)
         self._piezas.contar_voz("clase_a", 1)
         return {"ok": True, "subida": {"url": url, "encabezados": encabezados}}
 
@@ -204,7 +223,7 @@ class Voces:
         una reserva viva de esa PC para ese corte), `invalida` (`inicio_voz` cae a más de `ANTES_VOZ` antes o `DESPUES_VOZ`
         después del corte, o el clip no vale) y `tope` (se agotaron las `MAX_VERIFICACIONES`; el `HEAD` que falla por el
         almacenamiento no gasta una)."""
-        clave = clave_de(cuenta_dueno, emisora, corte_id)
+        _validar(cuenta_dueno, emisora, corte_id)
         llave = (cuenta_dueno, emisora, corte_id)
         voz = self._voces.get(llave)
         if voz is not None:
@@ -212,6 +231,7 @@ class Voces:
         reserva = self._vigente(llave, quien, receptor, self._reloj())
         if reserva is None:
             return "vencida", None
+        clave = reserva.clave                           # la de esta reserva: no la de otra del mismo corte
         if not reserva.inicio_tema - ANTES_VOZ <= inicio_voz <= reserva.inicio_tema + DESPUES_VOZ:
             return "invalida", None                     # una voz que no cae junto a su corte no vale
         if reserva.verificaciones >= MAX_VERIFICACIONES:
@@ -278,7 +298,7 @@ class Voces:
     async def soltar(self, cuenta_dueno: int, emisora: str, corte_id: str, quien, *, receptor=None) -> None:
         """La PC ya no va a fabricar ese corte: se suelta su reserva y se borra lo que haya subido (si firmó algún link).
         No hace nada si la reserva no es suya o ya hay una voz registrada."""
-        clave_de(cuenta_dueno, emisora, corte_id)
+        _validar(cuenta_dueno, emisora, corte_id)
         llave = (cuenta_dueno, emisora, corte_id)
         reserva = self._reservas.get(llave)
         if reserva is None or not self._es_de(reserva, quien, receptor):

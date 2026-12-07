@@ -361,7 +361,10 @@ esa voz) igual oye las voces que fabrican otros.
   agenda difiere de la del sitio (un pedido que solo conoce tu PC, o un salto en una ajena) tu PC ni reserva ni toca voces de
   esa emisora hasta que vuelva a coincidir.
 - **Sin conexión con el sitio** (o con el dueño desconectado) vale lo de siempre: en tus emisoras habla el planificador local
-  como antes, y en las ajenas suena lo que ya tenías bajado.
+  como antes, y en las ajenas suena lo que ya tenías bajado. Si el control se corta, tu PC espera 20 segundos antes de pasar
+  al planificador: un corte corto no cambia nada.
+- **Pedidos con poco tiempo.** Un pedido encolado cuando al tema que suena le queda menos de un minuto (aprox.) no lleva
+  anuncio del DJ: la voz hay que reservarla y fabricarla antes del corte, y no alcanza el tiempo.
 - **`cassette dj pedir`** en una emisora tuya publicada crea un **corte extra** que se reserva en el sitio y suena para todos.
   En una emisora ajena contesta «En una emisora ajena el DJ habla solo en sus cortes».
 - **Cuánto cuesta.** Las voces pesan hasta 512 KB y se borran del sitio a los pocos minutos; cuentan en la cuota del

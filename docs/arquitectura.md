@@ -208,8 +208,10 @@ el `Planificador` (como siempre) en las propias sin publicar o con el puente ca�
   firmados, hasta 512 KB y 3 links por reserva), lo sube con un PUT y avisa `voz_lista {…, inicio_voz, duracion, usados}`; el
   sitio verifica con un `HEAD` y contesta `voz_registrada {ok, estado}` (`no_llego` se repite a los 2 s, hasta 3 veces). Si la
   PC no va a entregar (el servicio DJ falló, el PUT falló, cambió la agenda, dejó la emisora) manda `soltar_corte` y otra toma el
-  corte. La entrega tiene que ser **antes de `inicio_voz`**, no antes del `vence`: antes de cada paso (`subir_voz`, el PUT y cada
-  `voz_lista`) la PC vuelve a mirar que falten al menos 3 s, y si no abandona y suelta el corte. `limite` frena todos los cortes
+  corte. La entrega tiene que ser **antes de `vence` y antes de `inicio_voz`** (pasado `vence`, que es 20 s antes del corte, el
+  sitio ya no acepta nada): la PC no empieza a fabricar si a la reserva le quedan menos de 45 s (suelta el corte), y antes de
+  cada paso (`subir_voz`, el PUT y cada `voz_lista`) vuelve a mirar que falten al menos 3 s para las dos cosas; si no, abandona
+  y suelta el corte. `limite` frena todos los cortes
   300 s, como `sin_voces`. El dueño, que no recibe las voces en la respuesta `emisora` (la emisora es suya), las pide con
   `pedir_voces {id, usuario, emisora}` → `voces {id, ok, voces: [...]}` al sintonizar, al reconectar y cuando su agenda
   vuelve a coincidir con la del sitio.
@@ -221,6 +223,10 @@ el `Planificador` (como siempre) en las propias sin publicar o con el puente ca�
   solo encolan el evento: el hilo del DJ lo procesa en su próximo paso, así la radio nunca espera a `locutor.registrar` ni a
   mpv. Entre el `Planificador` y el DJ compartido de una misma emisora, el planificador cede (cancela su trabajo y quita solo lo
   suyo del locutor; las voces compartidas llevan el id `voz-…`) y el compartido, al irse, saca sus voces del locutor.
+  Si se corta el control con el sitio, la radio espera `GRACIA_SIN_SITIO` (20 s) antes de pasar del compartido al planificador
+  (si reconecta antes no cambia nada). El dueño arma su plan con el `dj` de la última cadena que el sitio aceptó
+  (`PuenteSitio.dj_enviado`), no con su config local: así su plan es igual al de los oyentes aunque haya cambiado la config sin
+  republicar.
 - **El hilo:** `DJCompartido` es una máquina de estados con un `paso` cada 5 s en su propio hilo; la red va fuera de los locks y
   nunca bloquea la radio ni el websocket. Los mensajes viven en `PuenteSitio` (una sola capa) y los empujes entran por `Ajenas`.
 - **`/salud` de `cassette-dj`** dice las voces que tiene la PC: se cachea, y un timeout no significa «no tengo la voz».
@@ -324,7 +330,7 @@ sistema de claves).
   - *PC → sitio*: `pedir_emisora {id, usuario, emisora}` (el sitio contesta con ese `id`; tope de 30 por minuto y por PC,
     los de más reciben un error) y, en el `estado`, la `sintonia` (`{usuario, emisora}` de lo que suena, también la propia)
     y el `desfase_reloj` de la PC (hora del sitio − hora de la PC, medido por ida y vuelta).
-  - *sitio → PC*: `emisora {id, ok, usuario, emisora, catalogo, agenda, desfase_dueno}` (respuesta a `pedir_emisora`; sin
+  - *sitio → PC*: `emisora {id, ok, usuario, emisora, catalogo, agenda, voces}` (respuesta a `pedir_emisora`; sin
     `id`, el catálogo nuevo de la que ya sonaba), `agenda_ajena {usuario, emisora, agenda}` cuando el dueño cambia la
     agenda, y `emisora_quitada {usuario, emisora}` cuando el dueño la saca de su cadena (o borra la cuenta). El sitio solo
     manda estos a las PCs cuya última `sintonia` es esa emisora: nadie recibe agendas de lo que no escucha.
@@ -333,8 +339,9 @@ sistema de claves).
   - **Cómo suena una ajena.** La radio de quien escucha reproduce *la agenda del dueño* con **su propio receptor**: el
     sitio solo da el catálogo (temas en orden, de Spotify o de carpeta), el corrimiento y los pedidos, y no pasa audio
     (en las de carpeta, el audio viaja como piezas; ver abajo). Para que dos
-    receptores suenen dentro de 1–2 s, la ajena corre con el **reloj del dueño**: el ajuste es `desfase_reloj` propio −
-    `desfase_dueno` (los dos medidos contra la hora del sitio, así no hace falta que los relojes de las PCs coincidan).
+    receptores suenen dentro de 1–2 s, la ajena corre con el **reloj del sitio**, en el que está toda agenda compartida: el
+    ajuste es el `desfase_reloj` propio (hora del sitio − hora de esta PC, medido contra el sitio al conectar), así no hace falta
+    que los relojes de las PCs coincidan ni saber el del dueño.
     Cuando el dueño pide un tema o corre la agenda, `agenda_ajena` llega en menos de un segundo y la radio se reacomoda sin
     cortar el tema. **Sin planificador**: las voces de una ajena las fabrican las PCs que la escuchan y las oyen todas (ver «El DJ
     compartido» en «El DJ»), pero el DJ local no le agenda nada. Si Soloist no logra cargar un
