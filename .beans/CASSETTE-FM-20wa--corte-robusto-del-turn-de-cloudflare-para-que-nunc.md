@@ -1,11 +1,11 @@
 ---
 # CASSETTE-FM-20wa
 title: Corte robusto del TURN de Cloudflare para que nunca cobre
-status: todo
+status: in-progress
 type: task
 priority: normal
 created_at: 2026-12-07T02:49:03Z
-updated_at: 2026-12-07T02:55:48Z
+updated_at: 2026-12-07T19:34:01Z
 parent: CASSETTE-FM-k960
 ---
 
