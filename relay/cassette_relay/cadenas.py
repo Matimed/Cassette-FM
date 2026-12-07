@@ -68,6 +68,11 @@ def _tema(t: object, tipo: str = "spotify") -> dict | None:
 
 _MAX_PERSONALIDAD = 300
 _POSICIONES = ("inicio", "entre", "final", "mixto")
+# las mismas reglas que el servicio DJ (`dj/pedido.py`, `IDIOMAS` y `_VOZ`): lo que no cumple falla en cada pedido
+_IDIOMAS = ("es", "en", "en-us", "en-gb")
+_VOZ = re.compile(r"[A-Za-z0-9_+.:-]+")
+_MAX_ZONA = 64
+_ZONA = re.compile(r"[A-Za-z0-9_+/-]+")        # un nombre IANA (America/Argentina/Buenos_Aires, Etc/GMT+3)
 # el DJ publicado: campo -> (mínimo, máximo) de los números sueltos (los mismos que acota la PC en `dj_publicado.py`)
 _DJ_NUMEROS = {
     "fraccion_entre_min": (0, 1), "fraccion_entre_max": (0, 1), "final_antes_min_segundos": (0, 30),
@@ -84,7 +89,8 @@ def _dj(dj: dict) -> dict | None:
     """`{"voz", "idioma", ...}` limpio, o None. `voz` e `idioma` son obligatorios; el resto de lo que decide el dueño
     (velocidad, personalidad, frecuencia, posición de la voz, duración máxima, márgenes, ubicación redondeada a 1
     decimal) se valida si viene y no se inventa si falta."""
-    if not _texto(dj.get("voz"), _MAX_DJ) or not _texto(dj.get("idioma"), _MAX_DJ):
+    if (not _texto(dj.get("voz"), _MAX_DJ, vacio=False) or not _VOZ.fullmatch(dj["voz"])
+            or dj.get("idioma") not in _IDIOMAS):
         return None
     limpio = {"voz": dj["voz"], "idioma": dj["idioma"]}
     if "velocidad" in dj:
@@ -116,6 +122,15 @@ def _dj(dj: dict) -> dict | None:
         if not isinstance(n, int) or isinstance(n, bool) or not 0 <= n <= 20:
             return None
         limpio["recientes_cantidad"] = n
+    for minimo, maximo in (("fraccion_entre_min", "fraccion_entre_max"),
+                           ("final_antes_min_segundos", "final_antes_max_segundos")):
+        if minimo in limpio and maximo in limpio and limpio[minimo] > limpio[maximo]:
+            return None
+    if "zona" in dj:
+        z = dj["zona"]
+        if z is not None and not (isinstance(z, str) and len(z) <= _MAX_ZONA and _ZONA.fullmatch(z)):
+            return None
+        limpio["zona"] = z
     if "ubicacion" in dj:
         u = dj["ubicacion"]
         if u is not None:

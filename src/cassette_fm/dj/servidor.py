@@ -84,8 +84,8 @@ def crear_servidor(cola: Cola, sintetizador, host: str, puerto: int, modelos_dir
                    probar_llm: Callable[[], bool | str] | None = None,
                    productor: Productor | None = None,
                    ubicacion: tuple[float, float] | None = None) -> ThreadingHTTPServer:
-    """`ubicacion`: (latitud, longitud) que usa el clima de este servicio; `GET /salud` la dice, para que la radio la
-    publique (redondeada) con las emisoras que comparten su voz."""
+    """`ubicacion`: (latitud, longitud) que `GET /salud` dice, para que la radio la publique (redondeada) con las
+    emisoras que comparten su voz; None si el usuario no la puso a mano (`ConfigServicioDJ.ubicacion_publicable`)."""
     modo = modo or ModoDJ()
     voces = _Voces(sintetizador)
     voces.arrancar(ESPERA_VOCES_INICIAL_SEGUNDOS)
@@ -288,7 +288,7 @@ def servir(config: ConfigServicioDJ, rutas: RutasDJ, parar: threading.Event | No
     cola = Cola(productor, trabajadores=config.trabajadores, retencion_segundos=config.retencion_minutos * 60)
     servidor = crear_servidor(cola, sintetizador, config.host, config.puerto, config.modelos_dir, modo=modo,
                               probar_llm=llm.estado, productor=productor,
-                              ubicacion=(config.latitud, config.longitud))
+                              ubicacion=config.ubicacion_publicable)
     threading.Thread(target=lambda: servidor.serve_forever(poll_interval=0.05), daemon=True,
                      name="dj-http").start()
     faltan = faltan_modelos(config.modelos_dir)

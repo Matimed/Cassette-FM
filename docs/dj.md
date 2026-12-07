@@ -175,8 +175,8 @@ Claves en `~/.config/cassette-dj/config.toml` (todas opcionales):
 | `velocidad` | 1.05 | velocidad de la voz (0,5 a 2) |
 | `pausa_oracion_segundos` / `pausa_coma_segundos` | 0.25 / 0.1 | pausas mínimas tras un punto y una coma |
 | `continuo` | `false` | síntesis continua de Kokoro (a probar con frases largas) |
-| `zona_horaria` | `America/Argentina/Buenos_Aires` | para la hora que dice el DJ |
-| `latitud` / `longitud` | Buenos Aires | de dónde sale el clima |
+| `zona_horaria` | `America/Argentina/Buenos_Aires` | para la consulta del clima; la hora que dice el DJ es la del `momento` del pedido (con su offset: en una emisora compartida, la de la PC del dueño) |
+| `latitud` / `longitud` | Buenos Aires | de dónde sale el clima. Si las ponés las dos, `/salud` las dice y la radio las publica (a 1 decimal) con tus emisoras compartidas; si no, los oyentes usan su propia ubicación |
 | `contacto` | vacío | tu mail, para el `User-Agent` de MusicBrainz (sin él no se consulta) |
 
 ### Voces con nombre (alias)

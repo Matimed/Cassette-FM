@@ -176,6 +176,21 @@ def test_pedido_completo():
     assert armar_pedido("x", "E", h, c, recientes)["recientes"] == ["hora"] and recientes == ["hora"]
 
 
+def test_el_momento_del_pedido_va_en_la_zona_del_dueno():
+    """Una voz compartida dice la hora de la PC del dueño, no la de quien la fabrica."""
+    est = estacion()
+    h = hueco_de(est)
+    local = armar_pedido("x", "E", h, cfg(), [])
+    tokio = armar_pedido("x", "E", h, cfg(), [], zona="Asia/Tokyo")
+    lima = armar_pedido("x", "E", h, cfg(), [], zona="America/Lima")
+    assert tokio["momento"].endswith("+09:00") and lima["momento"].endswith("-05:00")
+    for p in (local, tokio, lima):                              # el mismo instante, en otra zona
+        assert datetime.fromisoformat(p["momento"]).timestamp() == pytest.approx(h.inicio_voz, abs=1)
+    # con una zona que no existe (o ninguna) queda la de esta PC
+    assert armar_pedido("x", "E", h, cfg(), [], zona="Marte/Olimpo")["momento"] == local["momento"]
+    assert armar_pedido("x", "E", h, cfg(), [], zona=None)["momento"] == local["momento"]
+
+
 def test_pedido_minimo():
     est = estacion()
     h = hueco_de(est)

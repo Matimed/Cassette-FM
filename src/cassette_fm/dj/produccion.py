@@ -5,7 +5,6 @@ import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 from cassette_fm.dj.config import ConfigServicioDJ, RutasDJ
 from cassette_fm.dj.hechos import FuenteHechos, Hechos
@@ -61,7 +60,6 @@ class Productor:
         self._llm = llm
         self._llm_avisado = False
         self._reloj = reloj
-        self._zona = ZoneInfo(config.zona_horaria)
         self._ritmos: dict[str, float] = {}          # palabras por segundo de cada voz, medidas en sus clips
         for g in guiones.ultimos(_GUIONES_PARA_RITMO):
             self._medir(g.get("voz"), g.get("texto"), g.get("duracion"))
@@ -151,7 +149,7 @@ class Productor:
                                        c.penalizacion_reciente)
         if con_dato:
             elegidos = (*elegidos, "dato")
-        campos = campos_de_voz(pedido, hechos, self._zona)
+        campos = campos_de_voz(pedido, hechos)
         arranque = self._azar.choice(sorted(ARRANQUES))
         ultimo = "el LLM no dio una frase"
         limite = pedido.momento.timestamp() - c.llm_margen_segundos      # la voz arranca en `momento`
@@ -176,9 +174,9 @@ class Productor:
             self._llm_avisado = False
             guion["crudo"] = crudo
             texto = limpiar_salida(crudo)
-            motivo = verificar(texto, pedido, peticion, palabras, self._zona)
+            motivo = verificar(texto, pedido, peticion, palabras)
             if motivo is not None:
-                salvado = salvar(texto, pedido, peticion, palabras, self._zona)
+                salvado = salvar(texto, pedido, peticion, palabras)
                 if salvado is not None:
                     guion["recortado"] = motivo
                     texto, motivo = salvado, None
@@ -186,7 +184,7 @@ class Productor:
             if motivo is None:
                 try:       # primero se marcan los nombres: los números que llevan (U2, Blink-182) no se convierten
                     marcado = numeros_a_palabras(marcar_nombres(texto, pedido, hechos, self._lexico), pedido.idioma)
-                    marcado = corregir_momento(marcado, pedido.momento.astimezone(self._zona), pedido.idioma)
+                    marcado = corregir_momento(marcado, pedido.momento, pedido.idioma)
                 except ValueError as e:
                     motivo = str(e)
             if motivo is not None:
@@ -213,7 +211,7 @@ class Productor:
         descartadas: list[float] = []
         c = self._config
         for _ in range(INTENTOS):
-            redaccion = redactar(pedido, self._lexico, self._azar, palabras, self._zona, hechos=hechos,
+            redaccion = redactar(pedido, self._lexico, self._azar, palabras, hechos=hechos,
                                  pesos=c.pesos_ingredientes, maximo=c.ingredientes_max,
                                  penalizacion=c.penalizacion_reciente)
             prep, duracion = decir(self._sintetizador, self._fonemizar, redaccion.marcado, pedido.voz, pedido.lang,

@@ -146,20 +146,21 @@ def clave_publica(estacion: Estacion, secreto: bytes | None) -> Callable[[Pista]
     return lambda pista: piezas.id_de(secreto, pista.ruta)
 
 
-def _dj(dj: ConfigDJ, ubicacion, emisora: str) -> dict:
+def _dj(dj: ConfigDJ, ubicacion, emisora: str, zona: str | None = None) -> dict:
     """La config del DJ de una emisora como va en la cadena (`dj_publicado.publicar_dj`), con los textos largos
     recortados y avisados como el resto."""
     dj = replace(dj, voz=_recortar(dj.voz, _MAX_DJ, emisora), idioma=_recortar(dj.idioma, _MAX_DJ, emisora),
                  personalidad=_recortar(dj.personalidad, MAX_PERSONALIDAD, emisora))
-    return publicar_dj(dj, ubicacion)
+    return publicar_dj(dj, ubicacion, zona)
 
 
 def cadena(estaciones: list[Estacion], dj_de: Callable[[str], ConfigDJ], secreto: bytes | None = None,
-           ubicacion: tuple[float, float] | None = None) -> dict:
+           ubicacion: tuple[float, float] | None = None, zona: str | None = None) -> dict:
     """`{"version", "emisoras": [{"nombre", "tipo", "peticiones", "dj", "temas"}]}` con las emisoras de Spotify y,
     con `secreto`, las de carpetas; cada una con sus temas (los de carpetas, por id y en el orden de su `clave`). El
     `dj` es lo que decide el dueño (ver `dj_publicado.publicar_dj`); `ubicacion` es la de su servicio DJ (con 1
-    decimal, para el clima de las voces compartidas)."""
+    decimal, para el clima de las voces compartidas); `zona`, la zona horaria de esta PC (nombre IANA), para que la voz diga
+    la hora del dueño."""
     emisoras = []
     for e in _publicables(estaciones, secreto):
         temas = _temas_de(e, secreto)
@@ -172,7 +173,7 @@ def cadena(estaciones: list[Estacion], dj_de: Callable[[str], ConfigDJ], secreto
                     "primeros", e.nombre, len(validos), MAX_TEMAS)
             validos = validos[:MAX_TEMAS]
         emisoras.append({"nombre": e.nombre, "tipo": _tipo(e), "peticiones": e.peticiones, "temas": validos,
-                         "dj": _dj(dj_de(e.nombre), ubicacion, e.nombre)})
+                         "dj": _dj(dj_de(e.nombre), ubicacion, e.nombre, zona)})
     return {"version": version(emisoras), "emisoras": emisoras}
 
 

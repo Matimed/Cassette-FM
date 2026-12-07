@@ -2,6 +2,7 @@ import random
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from cassette_fm.agenda import secuencia, transiciones
 from cassette_fm.biblioteca import Estacion, Pista
@@ -98,11 +99,21 @@ def elegir_hueco(estacion: Estacion, ahora: float, cfg: ConfigDJ, ultima: Ultima
     return None
 
 
+def _momento(epoch: float, zona: str | None) -> str:
+    try:
+        tz = ZoneInfo(zona) if zona else None
+    except (ZoneInfoNotFoundError, ValueError, OSError):
+        tz = None
+    return datetime.fromtimestamp(epoch, tz).astimezone(tz).isoformat(timespec="seconds")
+
+
 def armar_pedido(id: str, estacion: str, hueco: Hueco, cfg: ConfigDJ, recientes: Sequence[str],
                  peticion: str | None = None, ubicacion: tuple[float, float] | None = None,
-                 de: str | None = None) -> dict:
+                 de: str | None = None, zona: str | None = None) -> dict:
     """El cuerpo del `POST /intervenciones` del servicio DJ. `ubicacion` (latitud, longitud) es la del dueño de una
-    emisora compartida, para el clima; `de`, quién pidió el tema (con `peticion="antes"`), para nombrarlo."""
+    emisora compartida, para el clima; `de`, quién pidió el tema (con `peticion="antes"`), para nombrarlo; `zona`, la
+    zona horaria (nombre IANA) del dueño: el `momento` va en ella y la voz dice su hora (sin ella, o desconocida, la de
+    esta PC)."""
     siguiente = {"artista": hueco.pista.artista, "titulo": hueco.pista.cancion}
     if hueco.pista.album:
         siguiente["album"] = hueco.pista.album
@@ -110,7 +121,7 @@ def armar_pedido(id: str, estacion: str, hueco: Hueco, cfg: ConfigDJ, recientes:
         siguiente["isrc"] = hueco.pista.isrc
     pedido = {
         "id": id, "estacion": estacion, "idioma": cfg.idioma, "voz": cfg.voz,
-        "momento": datetime.fromtimestamp(hueco.inicio_voz).astimezone().isoformat(timespec="seconds"),
+        "momento": _momento(hueco.inicio_voz, zona),
         "siguiente": siguiente, "recientes": list(recientes),
         "duracion_maxima_segundos": cfg.duracion_maxima_segundos,
         "posicion": hueco.posicion,

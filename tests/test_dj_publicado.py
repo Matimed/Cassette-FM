@@ -1,12 +1,15 @@
 import json
 import threading
+from pathlib import Path
+from dataclasses import replace
 
 import pytest
 from cassette_relay.cadenas import validar_cadena
 
 from cassette_fm.cliente_dj import ErrorDJ
 from cassette_fm.config import ConfigDJ, Frecuencia
-from cassette_fm.dj_publicado import UbicacionDelDJ, config_de, publicar_dj, ubicacion_de
+from cassette_fm import dj_publicado
+from cassette_fm.dj_publicado import UbicacionDelDJ, config_de, publicar_dj, ubicacion_de, zona_de, zona_local
 
 
 def test_publicar_dj_lleva_lo_que_decide_el_dueno():
@@ -19,7 +22,8 @@ def test_publicar_dj_lleva_lo_que_decide_el_dueno():
                   "frecuencia": {"modo": "minutos", "min": 5, "max": 9}, "posicion_voz": "entre",
                   "fraccion_entre_min": 0.2, "fraccion_entre_max": 0.6, "final_antes_min_segundos": 0.5,
                   "final_antes_max_segundos": 3.0, "duracion_maxima_segundos": 20, "retraso_voz_segundos": 2,
-                  "margen_minutos": 8, "recientes_cantidad": 4, "ubicacion": {"lat": -34.6, "lon": -58.4}}
+                  "margen_minutos": 8, "recientes_cantidad": 4, "ubicacion": {"lat": -34.6, "lon": -58.4},
+                  "zona": None}
 
 
 def test_publicar_dj_por_defecto_lo_acepta_el_sitio():
@@ -89,6 +93,44 @@ def test_config_de_ignora_lo_que_no_tiene_la_forma():
     assert config_de(basura, local) == local
     assert config_de(None, local) == local
     assert config_de([], local) == local
+
+
+@pytest.mark.parametrize("campo, valor", [
+    ("voz", "voz con espacios"), ("voz", "a;b"), ("voz", 'a"b'), ("voz", "é"),
+    ("idioma", "fr"), ("idioma", "ES"), ("idioma", "en_US"),
+])
+def test_config_de_filtra_la_voz_y_el_idioma_como_el_servicio_dj(campo, valor):
+    local = ConfigDJ(voz="local", idioma="es")
+    assert config_de({"voz": "ef_dora", "idioma": "en-gb", campo: valor}, local) == replace(
+        local, **{"voz": "ef_dora", "idioma": "en-gb"} | {campo: getattr(local, campo)})
+
+
+@pytest.mark.parametrize("voz", ["piper:es_AR-daniela", "bf_emma", "v.1+x"])
+def test_config_de_acepta_voces_validas(voz):
+    assert config_de({"voz": voz, "idioma": "en-us"}, ConfigDJ()).voz == voz
+
+
+def test_config_de_intercambia_los_rangos_al_reves():
+    cfg = config_de({"fraccion_entre_min": 0.9, "fraccion_entre_max": 0.2, "final_antes_min_segundos": 4.0,
+                     "final_antes_max_segundos": 1.0}, ConfigDJ())
+    assert (cfg.fraccion_entre_min, cfg.fraccion_entre_max) == (0.2, 0.9)
+    assert (cfg.final_antes_min_segundos, cfg.final_antes_max_segundos) == (1.0, 4.0)
+
+
+def test_config_de_un_solo_extremo_se_compara_con_el_local():
+    local = ConfigDJ(fraccion_entre_min=0.3, fraccion_entre_max=0.7)
+    cfg = config_de({"fraccion_entre_min": 0.9}, local)
+    assert (cfg.fraccion_entre_min, cfg.fraccion_entre_max) == (0.7, 0.9)
+
+
+def test_publicar_dj_no_publica_lo_que_el_sitio_rechazaria():
+    cfg = ConfigDJ(voz="con espacios", idioma="fr", fraccion_entre_min=0.9, fraccion_entre_max=0.2,
+                   final_antes_min_segundos=5.0, final_antes_max_segundos=1.0)
+    dj = publicar_dj(cfg, None)
+    assert dj["voz"] == ConfigDJ().voz and dj["idioma"] == ConfigDJ().idioma
+    assert (dj["fraccion_entre_min"], dj["fraccion_entre_max"]) == (0.2, 0.9)
+    assert (dj["final_antes_min_segundos"], dj["final_antes_max_segundos"]) == (1.0, 5.0)
+    assert validar_cadena({"version": "v", "emisoras": [{"nombre": "R", "tipo": "spotify", "dj": dj, "temas": []}]})
 
 
 def test_config_de_velocidad_nula_usa_la_del_servicio():
@@ -169,3 +211,55 @@ def test_ubicacion_del_dj_conserva_lo_ultimo_si_el_servicio_falla_y_reintenta_de
 def test_publicar_dj_es_json_puro():
     dj = publicar_dj(ConfigDJ(velocidad=1.0), (1.23, 4.56))
     assert json.loads(json.dumps(dj)) == dj
+
+
+# --- la zona horaria del dueño ---
+
+def test_publicar_dj_lleva_la_zona_del_dueno():
+    dj = publicar_dj(ConfigDJ(), None, "America/Argentina/Buenos_Aires")
+    assert dj["zona"] == "America/Argentina/Buenos_Aires"
+    assert publicar_dj(ConfigDJ(), None)["zona"] is None
+    assert validar_cadena({"version": "v", "emisoras": [{"nombre": "R", "tipo": "spotify", "dj": dj, "temas": []}]})
+
+
+@pytest.mark.parametrize("zona", ["America/Buenos Aires", "x" * 65, 3, "a;b", ""])
+def test_publicar_dj_no_publica_una_zona_que_el_sitio_rechazaria(zona):
+    assert publicar_dj(ConfigDJ(), None, zona)["zona"] is None
+
+
+def test_zona_de():
+    assert zona_de({"zona": "Asia/Tokyo"}) == "Asia/Tokyo"
+    assert zona_de({"zona": "Marte/Olimpo"}) is None              # ni siquiera existe
+    assert zona_de({"zona": "a b"}) is None
+    assert zona_de({"zona": None}) is None and zona_de({}) is None and zona_de(None) is None and zona_de([]) is None
+
+
+def test_zona_local_sale_del_enlace_de_localtime(tmp_path, monkeypatch):
+    monkeypatch.delenv("TZ", raising=False)
+    destino = tmp_path / "zoneinfo" / "America" / "Argentina" / "Buenos_Aires"
+    destino.parent.mkdir(parents=True)
+    destino.write_text("")
+    enlace = tmp_path / "localtime"
+    enlace.symlink_to(destino)
+    monkeypatch.setattr(dj_publicado, "_LOCALTIME", enlace)
+    monkeypatch.setattr(dj_publicado, "_TIMEZONE", tmp_path / "no-existe")
+    assert zona_local() == "America/Argentina/Buenos_Aires"
+
+
+def test_zona_local_cae_en_etc_timezone_y_sin_nada_es_none(tmp_path, monkeypatch):
+    monkeypatch.delenv("TZ", raising=False)
+    monkeypatch.setattr(dj_publicado, "_LOCALTIME", tmp_path / "no-existe")
+    archivo = tmp_path / "timezone"
+    monkeypatch.setattr(dj_publicado, "_TIMEZONE", archivo)
+    assert zona_local() is None
+    archivo.write_text("Europe/Madrid\n")
+    assert zona_local() == "Europe/Madrid"
+    archivo.write_text("Marte/Olimpo\n")
+    assert zona_local() is None
+
+
+def test_zona_local_prefiere_tz(tmp_path, monkeypatch):
+    monkeypatch.setattr(dj_publicado, "_LOCALTIME", tmp_path / "no-existe")
+    monkeypatch.setattr(dj_publicado, "_TIMEZONE", tmp_path / "no-existe")
+    monkeypatch.setenv("TZ", ":Asia/Tokyo")
+    assert zona_local() == "Asia/Tokyo"

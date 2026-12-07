@@ -11,7 +11,7 @@ from cassette_fm.avisos import Notificador
 from cassette_fm.bajada_piezas import BajadaPiezas
 from cassette_fm.capacidad_spotify import CapacidadSpotify
 from cassette_fm.cliente_dj import ClienteDJ
-from cassette_fm.dj_publicado import UbicacionDelDJ
+from cassette_fm.dj_publicado import UbicacionDelDJ, zona_local
 from cassette_fm.config import Config, ConfigDJ, Rutas, cargar_estado, guardar_estado
 from cassette_fm.emisora_web import CreadorWeb
 from cassette_fm.emisoras import Catalogo
@@ -192,6 +192,7 @@ def iniciar_sitio(config: Config, rutas: Rutas, radio, router, difusores, dj_de:
     puente.ajenas = ajenas
     puente.ubicacion = UbicacionDelDJ(ClienteDJ(config.dj.url, config.dj.timeout_http_segundos)
                                       if config.dj.url else None)       # el clima de las voces compartidas
+    puente.zona = zona_local                                           # la hora que dicen las voces compartidas
     radio.publicada = puente.publica_emisora
     radio.operar_agenda = puente.operar          # la agenda de lo compartido la lleva el sitio
     radio.usuario = puente.usuario

@@ -217,3 +217,25 @@ def test_margen_del_llm(tmp_path):
     archivo.write_text('wikipedia_url = "https://{lang}.wikipedia.org"\n')
     with pytest.raises(ErrorConfig):
         cargar_config_dj(archivo)
+
+
+def test_la_ubicacion_se_publica_solo_si_esta_puesta_a_mano(tmp_path):
+    """Los valores de fábrica son los de Buenos Aires: publicarlos le cambiaría el clima a quien vive en otro lado."""
+    assert ConfigServicioDJ().ubicacion_publicable is None
+    archivo = tmp_path / "config.toml"
+    archivo.write_text("")
+    assert cargar_config_dj(archivo).ubicacion_publicable is None
+    archivo.write_text("latitud = -31.4\n")
+    assert cargar_config_dj(archivo).ubicacion_publicable is None            # solo una
+    archivo.write_text("longitud = -64.2\n")
+    assert cargar_config_dj(archivo).ubicacion_publicable is None
+    archivo.write_text("latitud = -31.4\nlongitud = -64.2\n")
+    assert cargar_config_dj(archivo).ubicacion_publicable == (-31.4, -64.2)
+    archivo.write_text("latitud = -34.6037\nlongitud = -58.3816\n")        # a mano, aunque sea la de Buenos Aires
+    assert cargar_config_dj(archivo).ubicacion_publicable == (-34.6037, -58.3816)
+
+
+def test_ubicacion_propia_no_es_una_clave_del_toml(tmp_path):
+    archivo = tmp_path / "config.toml"
+    archivo.write_text("ubicacion_propia = true\n")
+    assert cargar_config_dj(archivo).ubicacion_publicable is None

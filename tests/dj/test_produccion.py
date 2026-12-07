@@ -143,13 +143,25 @@ def test_los_nombres_en_otro_idioma_llevan_su_marca(montaje, hacer_pedido):
     assert all("{es:Daddy Yankee}" not in m for m in marcados)
 
 
-def test_el_productor_habla_en_la_zona_horaria_configurada(montaje, hacer_pedido):
+def test_el_productor_habla_con_el_offset_del_pedido_y_no_con_la_zona_del_servicio(montaje, hacer_pedido):
+    """La hora es la del dueño de la emisora (que puede estar en otra zona que este servicio): manda el offset del
+    `momento`, no `zona_horaria` (que queda para la consulta del clima)."""
     crear, _, guiones = montaje
     productor, _ = crear()
     for i in range(40):
-        productor.producir(hacer_pedido(f"z{i}", momento="2026-11-14T00:47:00+00:00"))   # 21:47 en Buenos Aires
+        productor.producir(hacer_pedido(f"z{i}", momento="2026-11-14T21:47:00-03:00"))
+        productor.producir(hacer_pedido(f"t{i}", momento="2026-11-14T21:47:00+09:00"))       # en Tokio también 21:47
+    textos = [g["texto"] for g in guiones.ultimos(200) if "hora" in g.get("ingredientes", [])]
+    assert len(textos) > 10 and all("diez menos cuarto" in t for t in textos)
+
+
+def test_un_momento_en_utc_se_dice_en_utc(montaje, hacer_pedido):
+    crear, _, guiones = montaje
+    productor, _ = crear()
+    for i in range(40):
+        productor.producir(hacer_pedido(f"u{i}", momento="2026-11-14T00:47:00+00:00"))
     textos = [g["texto"] for g in guiones.ultimos(100) if "hora" in g.get("ingredientes", [])]
-    assert textos and all("diez menos cuarto" in t for t in textos)
+    assert textos and all("diez menos cuarto" not in t for t in textos)
 
 
 def test_la_velocidad_del_pedido_llega_al_sintetizador(montaje, hacer_pedido):

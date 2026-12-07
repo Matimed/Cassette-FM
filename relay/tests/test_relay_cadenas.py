@@ -171,9 +171,30 @@ def test_validar_cadena_dj_acepta_velocidad_y_ubicacion_nulas():
     ("ubicacion", "Buenos Aires"), ("ubicacion", {"lat": 1.0}), ("ubicacion", {"lat": 91.0, "lon": 0.0}),
     ("ubicacion", {"lat": 0.0, "lon": 181.0}), ("ubicacion", {"lat": -34.6037, "lon": -58.4}),
     ("ubicacion", {"lat": 1.0, "lon": float("nan")}), ("ubicacion", {"lat": True, "lon": 1.0}),
+    # la voz y el idioma tienen las reglas del servicio DJ (`dj/pedido.py`): si no, el pedido falla en cada corte
+    ("voz", "voz con espacios"), ("voz", "voz;rm"), ("voz", 'a"b'), ("voz", "é"), ("voz", ""),
+    ("idioma", "fr"), ("idioma", "ES"), ("idioma", ""),
+    ("fraccion_entre_min", 0.8), ("final_antes_min_segundos", 5.0),
+    ("zona", "x" * 65), ("zona", "America/Buenos Aires"), ("zona", "a;b"), ("zona", 3), ("zona", ""),
 ])
 def test_validar_cadena_dj_rechaza_lo_que_no_cumple(campo, valor):
     assert validar_cadena(cadena("v1", emisora(dj={**DJ_COMPLETO, campo: valor}))) is None
+
+
+@pytest.mark.parametrize("voz", ["em_santa", "piper:es_AR-daniela-high", "bf_emma+am_adam", "v.1", "es-AR-TomasNeural"])
+def test_validar_cadena_dj_acepta_voces_del_servicio(voz):
+    assert validar_cadena(cadena("v1", emisora(dj={**DJ_COMPLETO, "voz": voz}))) is not None
+
+
+@pytest.mark.parametrize("idioma", ["es", "en", "en-us", "en-gb"])
+def test_validar_cadena_dj_acepta_idiomas_del_servicio(idioma):
+    assert validar_cadena(cadena("v1", emisora(dj={**DJ_COMPLETO, "idioma": idioma}))) is not None
+
+
+@pytest.mark.parametrize("zona", ["America/Argentina/Buenos_Aires", "Etc/GMT+3", "UTC", "a" * 64, None])
+def test_validar_cadena_dj_guarda_la_zona(zona):
+    [e] = validar_cadena(cadena("v1", emisora(dj={**DJ_COMPLETO, "zona": zona})))
+    assert e["catalogo"]["dj"]["zona"] == zona
 
 
 def test_validar_cadena_peticiones_por_defecto_true():

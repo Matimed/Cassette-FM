@@ -280,6 +280,14 @@ def test_la_cadena_publica_la_ubicacion_con_un_decimal():
     assert publicacion.cadena([spotify("Rock", tema(1))], dj_de)["emisoras"][0]["dj"]["ubicacion"] is None
 
 
+def test_la_cadena_publica_la_zona_del_dueno():
+    c = publicacion.cadena([spotify("Rock", tema(1))], dj_de, zona="America/Argentina/Buenos_Aires")
+    assert c["emisoras"][0]["dj"]["zona"] == "America/Argentina/Buenos_Aires"
+    assert validar_cadena(c)[0]["catalogo"]["dj"]["zona"] == "America/Argentina/Buenos_Aires"
+    assert publicacion.cadena([spotify("Rock", tema(1))], dj_de)["emisoras"][0]["dj"]["zona"] is None
+    assert (c["version"] != publicacion.cadena([spotify("Rock", tema(1))], dj_de)["version"])
+
+
 def test_cambiar_el_dj_cambia_la_version_de_la_cadena():
     base = publicacion.cadena([spotify("Rock", tema(1))], dj_de)["version"]
     otro = publicacion.cadena([spotify("Rock", tema(1))], lambda n: ConfigDJ(voz="ef_dora", idioma="es",

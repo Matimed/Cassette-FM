@@ -34,6 +34,7 @@ class ConfigServicioDJ:
     open_meteo_url: str = "https://api.open-meteo.com/v1/forecast"
     latitud: float = -34.6037               # Buenos Aires
     longitud: float = -58.3816
+    ubicacion_propia: bool = field(default=False, repr=False)   # `latitud` y `longitud` están en el config.toml (no es una clave)
     timeout_hechos_segundos: float = 10.0
     cache_clima_minutos: float = 15.0
     cache_datos_dias: float = 90.0          # dato encontrado
@@ -54,6 +55,13 @@ class ConfigServicioDJ:
     wikipedia_url: str = "https://{idioma}.wikipedia.org"
     wikidata_url: str = "https://www.wikidata.org/w/api.php"
     voces: Mapping[str, str] = field(default_factory=dict)   # voces con nombre: alias -> voz o mezcla ("em_alex+em_santa")
+
+    @property
+    def ubicacion_publicable(self) -> tuple[float, float] | None:
+        """(latitud, longitud) que `/salud` dice (y la radio publica con sus emisoras compartidas): solo si el usuario las
+        puso a mano. Los valores de fábrica son los de Buenos Aires: publicarlos le cambiaría el clima a los oyentes de
+        quien vive en otro lado y no configuró nada (cada oyente usa entonces la suya)."""
+        return (self.latitud, self.longitud) if self.ubicacion_propia else None
 
 
 @dataclass(frozen=True)
@@ -99,7 +107,7 @@ _TIPOS = {c.name: {"host": str, "modelos_dir": str, "zona_horaria": str, "contin
                    "contacto": str, "musicbrainz_url": str, "open_meteo_url": str, "ingredientes_max": int,
                    "modo": str, "llm_url": str, "llm_modelo": str, "llm_intentos": int,
                    "wikipedia_palabras_maximas": int, "wikipedia_url": str, "wikidata_url": str}.get(c.name, float)
-          for c in fields(ConfigServicioDJ)}
+          for c in fields(ConfigServicioDJ) if c.name != "ubicacion_propia"}
 _NOMBRE_TIPO = {str: "un texto", int: "un número entero", float: "un número", bool: "true o false"}
 
 
@@ -131,7 +139,8 @@ def cargar_config_dj(archivo: Path) -> ConfigServicioDJ:
     _validar(archivo, campos)
     if "modelos_dir" in campos:
         campos["modelos_dir"] = Path(campos["modelos_dir"]).expanduser()
-    return replace(ConfigServicioDJ(), voces=voces, pesos_ingredientes=pesos, **campos)
+    return replace(ConfigServicioDJ(), voces=voces, pesos_ingredientes=pesos,
+                   ubicacion_propia="latitud" in campos and "longitud" in campos, **campos)
 
 
 _NOMBRE_VOZ = re.compile(r"[A-Za-z0-9_.-]+")

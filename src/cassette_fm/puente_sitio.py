@@ -236,6 +236,7 @@ class PuenteSitio:
         # emisoras ajenas: lo conecta el servicio
         self.al_mensaje: Callable[[dict], None] | None = None   # recibe lo que el sitio empuja (`_EMPUJES` y `emisora`)
         self.ubicacion: Callable[[], tuple[float, float] | None] | None = None   # la del servicio DJ (`UbicacionDelDJ`)
+        self.zona: Callable[[], str | None] | None = None        # la zona horaria de esta PC (`dj_publicado.zona_local`)
         self.ajenas = None                                       # `Ajenas`: las órdenes de sintonizar emisoras de otros
         # piezas (los conecta el servicio): a quién le tiene que subir (las emisoras MP3 propias con oyentes en otra PC) y
         # las piezas pedidas que el sitio dice que ya están listas; los dos corren en el hilo de las órdenes
@@ -664,11 +665,12 @@ class PuenteSitio:
         con playlists largas, y se revisa seguido). Las tuplas de temas se comparan primero por identidad."""
         secreto = self._secreto_de_piezas()
         ubicacion = self.ubicacion() if self.ubicacion is not None else None
-        clave = (secreto is not None, ubicacion,
+        zona = self.zona() if self.zona is not None else None
+        clave = (secreto is not None, ubicacion, zona,
                  *((e.nombre, e.pistas, publicar_dj(self._dj_de(e.nombre), None), e.publicar, e.peticiones)
                    for e in estaciones if e.fuente in ("spotify", "carpeta")))
         if self._cadena_cache is None or self._cadena_cache[0] != clave:
-            self._cadena_cache = (clave, publicacion.cadena(estaciones, self._dj_de, secreto, ubicacion))
+            self._cadena_cache = (clave, publicacion.cadena(estaciones, self._dj_de, secreto, ubicacion, zona))
         return self._cadena_cache[1]
 
     def _secreto_de_piezas(self) -> bytes | None:

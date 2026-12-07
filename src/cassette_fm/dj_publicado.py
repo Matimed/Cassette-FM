@@ -6,12 +6,17 @@ Sale en la forma que acepta el sitio (`relay/cassette_relay/cadenas.py`, `_dj`),
 no cumple: por eso acá los números se acotan a sus rangos en vez de publicar algo inválido."""
 import logging
 import math
+import os
+import re
 import threading
 import time
+import zoneinfo
 from collections.abc import Callable
 from dataclasses import replace
+from pathlib import Path
 
 from cassette_fm.config import ConfigDJ, Frecuencia
+from cassette_fm.dj.pedido import _VOZ, IDIOMAS
 from cassette_fm.posiciones import POSICIONES
 
 _log = logging.getLogger("cassette_fm")
@@ -29,9 +34,14 @@ RANGOS = {
     "duracion_maxima_segundos": (1.0, 60.0), "retraso_voz_segundos": (0.0, 10.0),
     "margen_minutos": (1.0, 30.0), "recientes_cantidad": (0, 20),
 }
+PARES = (("fraccion_entre_min", "fraccion_entre_max"), ("final_antes_min_segundos", "final_antes_max_segundos"))
+MAX_ZONA = 64
 FRECUENCIA_MAXIMA = 120.0
 VELOCIDAD = (0.5, 2.0)
 
+_ZONA = re.compile(r"[A-Za-z0-9_+/-]+")
+_LOCALTIME = Path("/etc/localtime")
+_TIMEZONE = Path("/etc/timezone")
 _avisados: set[str] = set()
 
 
@@ -56,6 +66,22 @@ def _acotar(valor, minimo, maximo, campo: str):
     return acotado
 
 
+def _voz_valida(voz) -> bool:
+    """Lo que acepta el servicio DJ de una voz (`dj/pedido.py`): lo demás falla en cada pedido."""
+    return isinstance(voz, str) and bool(_VOZ.fullmatch(voz))
+
+
+def _idioma_valido(idioma) -> bool:
+    return isinstance(idioma, str) and idioma in IDIOMAS
+
+
+def _ordenar(valores: dict) -> None:
+    """Deja cada par (mínimo, máximo) en orden: al revés el sitio rechaza la cadena y el sorteo daría cualquier cosa."""
+    for minimo, maximo in PARES:
+        if minimo in valores and maximo in valores and valores[minimo] > valores[maximo]:
+            valores[minimo], valores[maximo] = valores[maximo], valores[minimo]
+
+
 def _ubicacion(ubicacion) -> dict | None:
     """`{"lat", "lon"}` con 1 decimal (~10 km), o None."""
     if ubicacion is None:
@@ -69,14 +95,26 @@ def _ubicacion(ubicacion) -> dict | None:
     return {"lat": round(float(lat), 1) + 0.0, "lon": round(float(lon), 1) + 0.0}      # + 0.0: "-0.0" sale "0.0"
 
 
-def publicar_dj(cfg: ConfigDJ, ubicacion: tuple[float, float] | None) -> dict:
+def _zona(zona) -> str | None:
+    return zona if isinstance(zona, str) and len(zona) <= MAX_ZONA and _ZONA.fullmatch(zona) else None
+
+
+def publicar_dj(cfg: ConfigDJ, ubicacion: tuple[float, float] | None, zona: str | None = None) -> dict:
     """El `dj` de una emisora en la cadena: lo que sigue quien fabrique su voz. `ubicacion` (latitud y longitud, la del
-    servicio DJ de esta PC; None si no hay) sale redondeada a 1 decimal."""
+    servicio DJ de esta PC si las puso a mano; None si no) sale redondeada a 1 decimal. `zona` es la zona horaria de la
+    PC del dueño (nombre IANA; None si no se sabe): la hora que dice la voz es la suya."""
     f = cfg.frecuencia
     modo = f.modo if f.modo in MODOS else "temas"
     minimo = _acotar(f.min, 0.1, FRECUENCIA_MAXIMA, "frecuencia.min")
     maximo = _acotar(f.max, minimo, FRECUENCIA_MAXIMA, "frecuencia.max")
-    dj = {"voz": cfg.voz[:MAX_TEXTO], "idioma": cfg.idioma[:MAX_TEXTO],
+    voz, idioma = cfg.voz[:MAX_TEXTO], cfg.idioma
+    if not _voz_valida(voz) or not _idioma_valido(idioma):
+        por_defecto = ConfigDJ()
+        _avisar("voz", "el DJ publicado: la voz %r o el idioma %r no los acepta el servicio DJ: se publican %r y %r",
+                voz, idioma, por_defecto.voz, por_defecto.idioma)
+        voz = voz if _voz_valida(voz) else por_defecto.voz
+        idioma = idioma if _idioma_valido(idioma) else por_defecto.idioma
+    dj = {"voz": voz, "idioma": idioma,
           "velocidad": _acotar(cfg.velocidad, *VELOCIDAD, "velocidad") if cfg.velocidad is not None else None,
           "personalidad": cfg.personalidad[:MAX_PERSONALIDAD],
           "frecuencia": {"modo": modo, "min": minimo, "max": maximo},
@@ -84,8 +122,47 @@ def publicar_dj(cfg: ConfigDJ, ubicacion: tuple[float, float] | None) -> dict:
     for campo, (bajo, alto) in RANGOS.items():
         valor = _acotar(getattr(cfg, campo), bajo, alto, campo)
         dj[campo] = int(valor) if campo == "recientes_cantidad" else valor
+    _ordenar(dj)
     dj["ubicacion"] = _ubicacion(ubicacion)
+    dj["zona"] = _zona(zona)
     return dj
+
+
+def _zona_conocida(nombre) -> str | None:
+    """`nombre` si es una zona IANA que existe en esta PC y entra en lo que acepta el sitio; si no, None."""
+    if not isinstance(nombre, str) or not nombre or len(nombre) > MAX_ZONA or not _ZONA.fullmatch(nombre):
+        return None
+    try:
+        zoneinfo.ZoneInfo(nombre)
+    except (zoneinfo.ZoneInfoNotFoundError, ValueError, OSError):
+        return None
+    return nombre
+
+
+def zona_local() -> str | None:
+    """El nombre IANA de la zona horaria de esta PC (`America/Argentina/Buenos_Aires`), o None si no se sabe: `TZ`, el
+    enlace de `/etc/localtime` o `/etc/timezone`."""
+    candidatos = []
+    tz = os.environ.get("TZ")
+    if tz:
+        candidatos.append(tz.lstrip(":"))
+    try:
+        destino = str(_LOCALTIME.resolve())
+        if "zoneinfo/" in destino:
+            candidatos.append(destino.split("zoneinfo/", 1)[1])
+    except OSError:
+        pass
+    try:
+        candidatos.append(_TIMEZONE.read_text().strip())
+    except OSError:
+        pass
+    return next((z for z in map(_zona_conocida, candidatos) if z), None)
+
+
+def zona_de(publicado: dict | None) -> str | None:
+    """La zona horaria (nombre IANA) del dueño en el `dj` publicado, o None si no la dice o no es una que esta PC
+    conozca."""
+    return _zona_conocida(publicado.get("zona")) if isinstance(publicado, dict) else None
 
 
 def ubicacion_de(publicado: dict | None) -> tuple[float, float] | None:
@@ -104,9 +181,10 @@ def config_de(publicado: dict | None, local: ConfigDJ) -> ConfigDJ:
     if not isinstance(publicado, dict):
         return local
     cambios: dict = {}
-    for campo in ("voz", "idioma"):
-        if isinstance(publicado.get(campo), str) and publicado[campo]:
-            cambios[campo] = publicado[campo][:MAX_TEXTO]
+    if _voz_valida(publicado.get("voz")):
+        cambios["voz"] = publicado["voz"][:MAX_TEXTO]
+    if _idioma_valido(publicado.get("idioma")):
+        cambios["idioma"] = publicado["idioma"]
     if isinstance(publicado.get("personalidad"), str):
         cambios["personalidad"] = publicado["personalidad"][:MAX_PERSONALIDAD]
     if "velocidad" in publicado:
@@ -125,6 +203,9 @@ def config_de(publicado: dict | None, local: ConfigDJ) -> ConfigDJ:
         v = publicado.get(campo)
         if _numero(v) and bajo <= v <= alto:
             cambios[campo] = int(v) if campo == "recientes_cantidad" else float(v)
+    pares = {campo: cambios.get(campo, getattr(local, campo)) for par in PARES for campo in par}
+    _ordenar(pares)            # un extremo publicado puede quedar al revés del otro, que es el local
+    cambios.update({campo: valor for campo, valor in pares.items() if valor != getattr(local, campo)})
     return replace(local, **cambios)
 
 
