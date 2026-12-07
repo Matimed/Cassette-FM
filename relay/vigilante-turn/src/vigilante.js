@@ -1,8 +1,8 @@
 // Vigilante del TURN de Cloudflare para Cassette FM.
 //
 // Corre cada 5 minutos (cron). Suma los bytes que el TURN de toda la cuenta
-// mandó en el mes en curso (UTC). Si llega a TOPE_GB, borra la clave TURN, que
-// corta el tráfico y la facturación al instante, y avisa por ntfy.sh.
+// mandó en el mes en curso (UTC). Si llega a TOPE_GB, borra la clave TURN (no se generan
+// más credenciales; las ya dadas valen hasta vencer, como mucho 1 h) y avisa por ntfy.sh.
 //
 // Sin estado: no guarda nada entre corridas. Por eso avisa solo cuando el
 // borrado tiene éxito (una vez), y los errores, como mucho una vez por hora.

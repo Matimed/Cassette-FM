@@ -1,8 +1,8 @@
 # Vigilante del TURN de Cloudflare
 
 Un Worker de Cloudflare (plan gratis) que cada 5 minutos suma lo que el TURN de **toda tu cuenta** mandó en el mes
-(UTC). Si llega a `TOPE_GB` (300 por defecto; Cloudflare regala 1.000 GB por mes), **borra la clave TURN**. Eso corta
-el tráfico y la facturación al instante, y te avisa al celular por [ntfy.sh](https://ntfy.sh). Es la última red: sigue
+(UTC). Si llega a `TOPE_GB` (300 por defecto; Cloudflare regala 1.000 GB por mes), **borra la clave TURN**. Desde ahí no se
+pueden generar credenciales nuevas; las credenciales ya entregadas siguen valiendo hasta que vencen (como mucho 1 h; probado el 07/12/2026), y el margen hasta los 1.000 GB lo cubre de sobra. Además te avisa al celular por [ntfy.sh](https://ntfy.sh). Es la última red: sigue
 andando aunque el sitio tenga un bug o esté caído.
 
 El diseño completo está en `docs/superpowers/specs/2026-12-07-tope-turn-design.md`.

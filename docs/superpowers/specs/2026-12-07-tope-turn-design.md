@@ -14,7 +14,7 @@ tenga un bug, se caiga o alguien abuse de las credenciales.
 1. **Vigilante (Worker de Cloudflare, plan gratis)**, en `relay/vigilante-turn/`. Corre cada 5 minutos con un cron.
    Suma los `egressBytes` de TURN del mes en curso, de **toda la cuenta de Cloudflare**, con la consulta GraphQL
    `callsTurnUsageAdaptiveGroups`. Si la suma llega al tope (`TOPE_GB`, 300 por defecto), **borra la clave de TURN**
-   con `DELETE /accounts/{cuenta}/calls/turn_keys/{clave}`. Eso corta la facturación y las sesiones al instante.
+   con `DELETE /accounts/{cuenta}/calls/turn_keys/{clave}`. Desde ahí no se generan credenciales nuevas. Las credenciales ya entregadas siguen valiendo hasta que vencen (como mucho 1 h; probado el 07/12/2026): el margen hasta los 1.000 GB lo cubre.
    Después avisa por ntfy.sh (`NTFY_TEMA`, secreto). Tiene su propio token, con permiso solo para leer analytics y
    editar Calls/Realtime.
 2. **Segunda red en el sitio.** Cada PC informa por su conexión de control, una vez por minuto, los bytes que mandó

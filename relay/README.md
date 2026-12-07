@@ -107,8 +107,8 @@ Cloudflare regala 1.000 GB de TURN por mes y cobra lo que pase, y su límite de 
 cobre** hay tres capas que no dependen unas de otras:
 
 1. **El vigilante** ([`vigilante-turn/`](vigilante-turn/README.md)): un Worker de Cloudflare (plan gratis) que cada 5
-   minutos lee los GB de TURN del mes de toda la cuenta y, a los 300, **borra la clave de TURN** (corta las sesiones y la
-   facturación al instante) y avisa por ntfy. Anda aunque el sitio esté caído o tenga un bug. Su README tiene el
+   minutos lee los GB de TURN del mes de toda la cuenta y, a los 300, **borra la clave de TURN** (no se generan más credenciales;
+   las ya dadas valen hasta vencer, como mucho 1 h) y avisa por ntfy. Anda aunque el sitio esté caído o tenga un bug. Su README tiene el
    despliegue, el token con permisos mínimos, la suscripción en la app ntfy y cómo rehabilitar TURN con una clave nueva.
 2. **El contador del sitio**: cada PC informa por minuto los bytes que mandó por TURN y el sitio los suma por mes en la
    base; a `CF_TURN_TOPE_GB` (200) deja de dar credenciales TURN. Se ve en `/api/estado` (`turn: {usado, tope}`).
