@@ -280,6 +280,20 @@ def test_crear_de_una_carpeta_la_guarda_y_cuenta_lo_que_hizo(tmp_path, monkeypat
         {"nombre": "Rock", "fuente": {"carpeta": str(carpeta)}, "dj": {"idioma": "en", "voz": "puck"}}]
 
 
+def test_crear_con_peticiones_activadas_no_escribe_el_campo(tmp_path, monkeypatch):
+    rutas, cfg = _entorno_crear(tmp_path, monkeypatch)
+    emisora_nueva.crear(rutas, cfg, "Rock", str(_carpeta_con_musica(tmp_path, "Rock")))
+    assert "peticiones" not in json.loads(rutas.emisoras.read_text())[0]
+
+
+def test_crear_sin_peticiones_escribe_false(tmp_path, monkeypatch):
+    from cassette_fm.emisoras import leer_emisoras
+    rutas, cfg = _entorno_crear(tmp_path, monkeypatch)
+    emisora_nueva.crear(rutas, cfg, "Rock", str(_carpeta_con_musica(tmp_path, "Rock")), peticiones=False)
+    assert json.loads(rutas.emisoras.read_text())[0]["peticiones"] is False
+    assert [e.peticiones for e in leer_emisoras(rutas.emisoras, cfg.dj)] == [False]
+
+
 def test_crear_avisa_la_carpeta_que_ya_usa_otra_emisora_y_la_crea_igual(tmp_path, monkeypatch):
     rutas, cfg = _entorno_crear(tmp_path, monkeypatch)
     carpeta = _carpeta_con_musica(tmp_path, "Rock")

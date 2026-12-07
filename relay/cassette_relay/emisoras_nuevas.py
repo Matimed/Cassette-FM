@@ -26,7 +26,7 @@ _PLAYLIST = re.compile(r"(?:https?://open\.spotify\.com/(?:intl-[a-z-]+/)?playli
                        r"([A-Za-z0-9]{22})(?:[?#].*)?", re.ASCII)
 _ID_PLAYLIST = re.compile(r"[A-Za-z0-9]{22}", re.ASCII)
 _ID_CARPETA = re.compile(r"[0-9a-f]{16}", re.ASCII)
-_CAMPOS = frozenset({"nombre", "spotify", "carpeta", "voz", "idioma"})
+_CAMPOS = frozenset({"nombre", "spotify", "carpeta", "voz", "idioma", "peticiones"})
 
 NOMBRE = (f"el nombre tiene que tener de 1 a {NOMBRE_MAX} letras, números, espacios y . , ' - _ ( ) ! ? + :, "
           f"sin empezar con punto ni guion")
@@ -35,6 +35,7 @@ PLAYLIST = "el link de la playlist de Spotify no es válido"
 CARPETA = "esa carpeta no es válida"
 VOZ = "esa voz no es válida"
 IDIOMA = "el idioma tiene que ser es o en"
+PETICIONES = "las peticiones del público tienen que ser sí o no"
 CAMPOS = "el pedido tiene campos que no corresponden"
 TOPE = "demasiadas emisoras nuevas en la última hora: probá más tarde"
 
@@ -114,6 +115,10 @@ def pedido_de_creacion(cuerpo: dict) -> tuple[dict | None, str | None]:
             if type(cuerpo[clave]) is not str or not valido(cuerpo[clave]):
                 return None, error
             campos[clave] = cuerpo[clave]
+    if "peticiones" in cuerpo:
+        if type(cuerpo["peticiones"]) is not bool:
+            return None, PETICIONES
+        campos["peticiones"] = cuerpo["peticiones"]
     return campos, None
 
 

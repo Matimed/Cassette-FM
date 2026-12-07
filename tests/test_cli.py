@@ -591,6 +591,43 @@ def test_nueva_de_una_carpeta_con_icono_y_voz(tmp_path, monkeypatch, capsys, ser
     assert guardada["dj"] == {"idioma": "en", "voz": "puck"} and guardada["icono"] == "iconos/logo.png"
 
 
+def test_nueva_sin_peticiones_las_desactiva(tmp_path, monkeypatch, capsys, servidor_http):
+    import json as _json
+    r, _ = _nueva(monkeypatch, tmp_path, servidor_http)
+    assert main(["nueva", "Rock", str(_carpeta_de_musica(tmp_path)), "--sin-peticiones"]) == 0
+    assert _json.loads(r.emisoras.read_text())[-1]["peticiones"] is False
+
+
+def test_nueva_por_defecto_acepta_peticiones(tmp_path, monkeypatch, capsys, servidor_http):
+    import json as _json
+    r, _ = _nueva(monkeypatch, tmp_path, servidor_http)
+    assert main(["nueva", "Rock", str(_carpeta_de_musica(tmp_path))]) == 0
+    assert "peticiones" not in _json.loads(r.emisoras.read_text())[-1]
+
+
+def test_peticiones_cambia_el_json_y_pide_el_rescan(tmp_path, monkeypatch, capsys, servidor_http):
+    import json as _json
+    r, rutas = _nueva(monkeypatch, tmp_path, servidor_http)
+    assert main(["peticiones", "happy EIGHTIES", "no"]) == 0
+    assert _json.loads(r.emisoras.read_text())[0]["peticiones"] is False
+    assert rutas == [("/rescan", None)]
+    assert '"Happy Eighties": peticiones del público desactivadas' in capsys.readouterr().out
+    assert main(["peticiones", "Happy Eighties", "si"]) == 0
+    assert _json.loads(r.emisoras.read_text())[0]["peticiones"] is True
+    assert '"Happy Eighties": peticiones del público activadas' in capsys.readouterr().out
+    assert _json.loads(r.emisoras.read_text())[0]["dj"] == {"idioma": "en", "voz": "puck"}      # lo demás no se toca
+
+
+def test_peticiones_con_una_emisora_que_no_existe_o_un_valor_raro(tmp_path, monkeypatch, capsys, servidor_http):
+    r, _ = _nueva(monkeypatch, tmp_path, servidor_http)
+    antes = r.emisoras.read_text()
+    assert main(["peticiones", "Nada", "no"]) == 1
+    assert "no hay ninguna emisora" in capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        main(["peticiones", "Happy Eighties", "quizás"])
+    assert r.emisoras.read_text() == antes
+
+
 def test_nueva_de_una_carpeta_con_tilde_la_guarda_absoluta(tmp_path, monkeypatch, capsys, servidor_http):
     import json as _json
     r, _ = _nueva(monkeypatch, tmp_path, servidor_http)

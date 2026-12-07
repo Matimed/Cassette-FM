@@ -84,6 +84,12 @@ def test_argumentos_nueva_completos_con_opciones_antes_de_los_posicionales():
                     "--", "Rock", "/m/Rock"]
 
 
+def test_argumentos_nueva_sin_peticiones():
+    argv = n.argumentos_nueva("/bin/cassette", "Rock", "/m/Rock", n.Seleccion("", None), None, peticiones=False)
+    assert argv == ["/bin/cassette", "nueva", "--sin-peticiones", "--", "Rock", "/m/Rock"]
+    assert "--sin-peticiones" not in n.argumentos_nueva("/bin/cassette", "Rock", "/m/Rock", n.Seleccion("", None), None)
+
+
 def test_argumentos_nueva_con_texto_que_parece_opcion_va_despues_de_los_dos_guiones():
     """Un nombre, un origen o un logo que empiezan con «-» no se pueden tomar por opciones: son datos, sin shell."""
     argv = n.argumentos_nueva("/bin/cassette", "--si", "-x; rm -rf ~", n.Seleccion("", None), "-logo.png")

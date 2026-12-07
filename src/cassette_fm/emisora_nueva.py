@@ -277,11 +277,12 @@ def guardar(archivo: Path, emisoras: list[dict], nueva: dict) -> None:
 
 
 def crear(rutas, cfg, nombre: str, origen: str, voz: str | None = None, idioma: str | None = None,
-          icono: str | None = None) -> Creada:
+          icono: str | None = None, peticiones: bool = True) -> Creada:
     """Valida todo antes de escribir: nombre libre, origen (link de playlist o carpeta con música), voz y, si es una
     playlist, que Spotify deje leerla (queda en la caché: el rescan de la radio no la vuelve a bajar). Si todo está bien
     agrega la emisora a `estaciones.json`; si no, `ErrorConfig` o `ErrorSpotify` y no escribe nada. No toca la radio:
-    quien llama pide el rescan. La usan `cassette nueva` y las órdenes del sitio (`crear_emisora`)."""
+    quien llama pide el rescan. La usan `cassette nueva` y las órdenes del sitio (`crear_emisora`). `peticiones` es la
+    opción «Acepta peticiones del público»: con `True` (lo normal) no se escribe, es lo que vale si falta."""
     from cassette_fm import emisoras, servicio
     from cassette_fm.dj.config import cargar_config_dj, rutas_dj
     with bloqueado(rutas.emisoras):       # leer, chequear y escribir sin que otro `cassette` se cuele en el medio
@@ -311,5 +312,6 @@ def crear(rutas, cfg, nombre: str, origen: str, voz: str | None = None, idioma: 
         ruta_icono = copiar_icono(Path(icono), rutas.emisoras.parent) if icono else None
         guardar(rutas.emisoras, definidas, {
             "nombre": nombre, "fuente": fuente,
-            **({"dj": dj} if dj else {}), **({"icono": ruta_icono} if ruta_icono else {})})
+            **({"dj": dj} if dj else {}), **({"icono": ruta_icono} if ruta_icono else {}),
+            **({} if peticiones else {"peticiones": False})})
         return Creada(nombre, tipo, temas, eleccion, compartida)

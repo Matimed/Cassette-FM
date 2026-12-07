@@ -53,6 +53,7 @@ class Estacion:
     pedidos: tuple[Pedido, ...] = ()   # pedidos en curso, en orden (ver agenda.secuencia)
     publicar: bool = True     # False: una emisora de carpeta que no entra en la cadena (`"publicar": false`)
     orden_fijo: bool = False  # `pistas` ya está en el orden base (el del dueño): la agenda no lo reordena por `clave`
+    peticiones: bool = True   # False: lo que encola un oyente en esta emisora suena solo para él (`"peticiones": false`)
 
 
 def _tag(tags, clave: str) -> str | None:

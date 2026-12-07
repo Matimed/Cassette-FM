@@ -32,6 +32,10 @@ def test_la_ventana_se_arma_y_arma_el_comando_de_crear():
     assert datos["argv"] == ["/bin/cassette", "nueva", "--voz", "dora", "--idioma", "es", "--icono=/logos/rock.png",
                              "--", "Rock -x", "/música/Rock"]
     assert datos["idioma"] == "es"
+    assert datos["peticiones_por_defecto"] is True              # la casilla viene marcada
+    assert datos["argv_sin_peticiones"] == ["/bin/cassette", "nueva", "--voz", "dora", "--idioma", "es",
+                                            "--icono=/logos/rock.png", "--sin-peticiones", "--", "Rock -x",
+                                            "/música/Rock"]
     assert datos["voces"] == ["Al azar", "dora"]               # con el idioma en Español solo queda dora
 
 

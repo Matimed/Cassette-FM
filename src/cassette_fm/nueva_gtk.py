@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """La ventana de emisora nueva fuera de Cinnamon, en GTK3: el mismo formulario del modal del applet (`DialogoEmisora` de
-applet.js). Nombre, origen (un link de playlist de Spotify o una carpeta, con «Carpeta…»), idioma, voz y logo; «Crear»
+applet.js). Nombre, origen (un link de playlist de Spotify o una carpeta, con «Carpeta…»), idioma, voz, logo y si acepta peticiones del público; «Crear»
 corre `cassette nueva` y, si sale bien, se cierra. Lo lanza `cassette nueva --ventana` con el **Python del sistema**
 (PyGObject no va en el .venv):
 
@@ -132,6 +132,14 @@ class Ventana:
         etiqueta("Logo", 4)
         grilla.attach(logo, 1, 4, 2, 1)
 
+        self.peticiones = Gtk.CheckButton(label="Acepta peticiones del público")
+        self.peticiones.set_active(True)
+        ayuda = Gtk.Label(label="Si está marcada, lo que encola un oyente suena para todos", xalign=0, wrap=True,
+                          max_width_chars=48)
+        ayuda.get_style_context().add_class("dim-label")
+        grilla.attach(self.peticiones, 1, 5, 2, 1)
+        grilla.attach(ayuda, 1, 6, 2, 1)
+
         self.error = Gtk.Label(xalign=0, wrap=True, selectable=True, max_width_chars=48, no_show_all=True)
         self.error.set_markup("")
         caja.pack_start(self.error, False, False, 0)
@@ -235,7 +243,8 @@ class Ventana:
         falta = N.faltante(nombre, origen)
         if falta:
             return None, falta
-        return N.argumentos_nueva(self.cassette, nombre, origen, self.seleccion, self.icono), None
+        return N.argumentos_nueva(self.cassette, nombre, origen, self.seleccion, self.icono,
+                                  self.peticiones.get_active()), None
 
     def _poner_ocupada(self, si: bool) -> None:
         """Mientras corre `cassette nueva` no se puede tocar nada: lo que se ve es lo que se está creando."""
@@ -325,7 +334,10 @@ def verificar(cassette: str) -> int:
     ventana.combo_voz.set_active(1)                     # dora: el idioma pasa a Español
     ventana.icono = "/logos/rock.png"
     ventana._refrescar()
-    print(json.dumps({"sin_nombre": sin_nombre, "argv": ventana.armar()[0], "idioma": ventana.seleccion.idioma,
+    por_defecto, argv = ventana.peticiones.get_active(), ventana.armar()[0]
+    ventana.peticiones.set_active(False)
+    print(json.dumps({"sin_nombre": sin_nombre, "argv": argv, "idioma": ventana.seleccion.idioma,
+                      "peticiones_por_defecto": por_defecto, "argv_sin_peticiones": ventana.armar()[0],
                       "voces": [N.etiqueta_de_voz(v) for v in ventana._visibles]}))
     ventana.ventana.destroy()
     return 0

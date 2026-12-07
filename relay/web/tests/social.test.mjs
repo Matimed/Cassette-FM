@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
   cadenaDeRuta, filasAhora, rotuloCadena, emisorasDelDial, esLaQueSuena, puedeSintonizar, puedeSaltar,
   textoOyentes, disponible, SOLO_PREMIUM, textoTrafico, textoPiezas, textoPista, avisoNuevo, conPc, crearVigia,
@@ -282,6 +283,24 @@ test("test_cuerpo_de_una_playlist_manda_solo_el_id", () => {
 test("test_cuerpo_de_una_carpeta_con_voz_e_idioma", () => {
   const r = cuerpoNuevaEmisora({ nombre: "Rock", origen: "carpeta", carpeta: "0123456789abcdef", voz: "dora", idioma: "es" });
   assert.deepEqual(r, { ok: true, cuerpo: { nombre: "Rock", carpeta: "0123456789abcdef", idioma: "es", voz: "dora" } });
+});
+
+test("test_cuerpo_manda_peticiones_si_el_formulario_lo_dice", () => {
+  const base = { nombre: "Rock", origen: "spotify", link: ID, voz: "", idioma: "" };
+  assert.equal(cuerpoNuevaEmisora({ ...base, peticiones: false }).cuerpo.peticiones, false);
+  assert.equal(cuerpoNuevaEmisora({ ...base, peticiones: true }).cuerpo.peticiones, true);
+  assert.equal("peticiones" in cuerpoNuevaEmisora(base).cuerpo, false);
+});
+
+test("test_checkbox_marcado_por_defecto", () => {
+  const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+  const casilla = html.match(/<input[^>]*id="nueva-peticiones"[^>]*>/);
+  assert.ok(casilla, "falta la casilla de peticiones en el formulario");
+  assert.match(casilla[0], /type="checkbox"/);
+  assert.match(casilla[0], /\bchecked\b/);
+  assert.match(html, /Acepta peticiones del público/);
+  assert.match(html, /Si está marcada, lo que encola un oyente suena para todos/);
+  assert.match(html, /\$\("nueva-peticiones"\)\.checked = true/);          // al abrir el formulario vuelve a estar marcada
 });
 
 test("test_cuerpo_con_errores_no_se_arma", () => {

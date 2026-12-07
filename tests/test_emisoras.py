@@ -103,6 +103,20 @@ def test_publicar_que_no_es_booleano_es_error_de_config(tmp_path, valor):
         leer_emisoras(a, ConfigDJ())
 
 
+def test_peticiones_por_defecto_es_true_y_se_lee(tmp_path):
+    a = escribir(tmp_path, [{"nombre": "A", "fuente": {"carpeta": "/m/a"}, "peticiones": False},
+                            {"nombre": "B", "fuente": {"carpeta": "/m/b"}, "peticiones": True},
+                            {"nombre": "C", "fuente": {"carpeta": "/m/c"}}])
+    assert [e.peticiones for e in leer_emisoras(a, ConfigDJ())] == [False, True, True]
+
+
+@pytest.mark.parametrize("valor", ["si", "no", 0, 1, None, []])
+def test_peticiones_que_no_es_booleano_es_error_de_config(tmp_path, valor):
+    a = escribir(tmp_path, [{"nombre": "A", "fuente": {"carpeta": "/m"}, "peticiones": valor}])
+    with pytest.raises(ErrorConfig, match=r'"A".*peticiones'):
+        leer_emisoras(a, ConfigDJ())
+
+
 def test_el_mensaje_del_dj_dice_que_emisora(tmp_path):
     a = escribir(tmp_path, [{"nombre": "Lentos", "fuente": {"carpeta": "/m"}, "dj": {"idioma": "fr"}}])
     with pytest.raises(ErrorConfig, match=r'estaciones\.json.*"Lentos".*idioma'):
@@ -202,6 +216,13 @@ def test_el_catalogo_pasa_publicar_a_la_estacion(tmp_path, crear_mp3):
     rutas.emisoras.write_text(json.dumps([{"nombre": "Priv", "fuente": {"carpeta": str(musica / "A")}, "publicar": False},
                                           {"nombre": "Pub", "fuente": {"carpeta": str(musica / "B")}}]))
     assert {e.nombre: e.publicar for e in cat.escanear()} == {"Priv": False, "Pub": True}
+
+
+def test_el_catalogo_pasa_peticiones_a_la_estacion(tmp_path, crear_mp3):
+    cat, rutas, musica = montar(tmp_path, crear_mp3)
+    rutas.emisoras.write_text(json.dumps([{"nombre": "Cerrada", "fuente": {"carpeta": str(musica / "A")}, "peticiones": False},
+                                          {"nombre": "Abierta", "fuente": {"carpeta": str(musica / "B")}}]))
+    assert {e.nombre: e.peticiones for e in cat.escanear()} == {"Cerrada": False, "Abierta": True}
 
 
 def test_rutas_emisoras_esta_al_lado_del_config(tmp_path):

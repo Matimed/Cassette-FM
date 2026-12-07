@@ -15,7 +15,7 @@ from cassette_fm.config import Config, ConfigDJ, ErrorConfig, Rutas, campos_dj
 
 _log = logging.getLogger("cassette_fm")
 
-_CAMPOS = {"nombre", "fuente", "dj", "icono", "publicar"}
+_CAMPOS = {"nombre", "fuente", "dj", "icono", "publicar", "peticiones"}
 _PLAYLIST = re.compile(r"^(?:https?://open\.spotify\.com/(?:intl-[a-z-]+/)?playlist/|spotify:playlist:)"
                        r"([A-Za-z0-9]{22})(?:[?#].*)?$")
 
@@ -34,6 +34,7 @@ class DefEmisora:
     dj_crudo: dict = field(default_factory=dict)   # la tabla "dj" tal como está en el archivo
     icono: Path | None = None                       # el logo (ruta absoluta; puede no existir)
     publicar: bool = True                           # False: una emisora de carpeta que no entra en la cadena
+    peticiones: bool = True                         # False: lo que encola un oyente suena solo para él
 
 
 def playlist_de(texto: str) -> str | None:
@@ -116,7 +117,11 @@ def leer_emisoras(archivo: Path, general: ConfigDJ) -> list[DefEmisora]:
         publicar = item.get("publicar", True)
         if not isinstance(publicar, bool):
             raise ErrorConfig(f'{archivo}: "{nombre}": "publicar" tiene que ser true o false')
-        emisoras.append(DefEmisora(nombre, fuente, dj, crudo, _icono(archivo, nombre, item.get("icono")), publicar))
+        peticiones = item.get("peticiones", True)
+        if not isinstance(peticiones, bool):
+            raise ErrorConfig(f'{archivo}: "{nombre}": "peticiones" tiene que ser true o false')
+        emisoras.append(DefEmisora(nombre, fuente, dj, crudo, _icono(archivo, nombre, item.get("icono")), publicar,
+                                   peticiones))
     return emisoras
 
 
@@ -186,7 +191,9 @@ class Catalogo:
             _log.warning("[dj.estaciones] del config.toml se ignora: los ajustes de cada emisora están en %s",
                          archivo)
         sin_publicar = {e.nombre for e in emisoras if not e.publicar}
-        locales = {e.nombre: replace(e, publicar=e.nombre not in sin_publicar) for e in biblioteca.escanear_carpetas(
+        sin_peticiones = {e.nombre for e in emisoras if not e.peticiones}
+        locales = {e.nombre: replace(e, publicar=e.nombre not in sin_publicar, peticiones=e.nombre not in sin_peticiones)
+                   for e in biblioteca.escanear_carpetas(
             [(e.nombre, Path(e.fuente.valor)) for e in emisoras if e.fuente.tipo == "carpeta"], self._rutas.cache)}
         estaciones = []
         automaticos: dict[str, Path] = {}
@@ -264,7 +271,7 @@ class Catalogo:
         if not pistas:
             _log.warning("la playlist de %r no tiene temas que se puedan escuchar", e.nombre)
             return None
-        return Estacion(e.nombre, tuple(pistas), fuente="spotify")
+        return Estacion(e.nombre, tuple(pistas), fuente="spotify", peticiones=e.peticiones)
 
     def configuracion_dj(self, nombre: str) -> ConfigDJ:
         with self._lock:

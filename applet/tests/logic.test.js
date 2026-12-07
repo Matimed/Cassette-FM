@@ -172,6 +172,15 @@ test("argumentosNueva: cada dato es un argumento, sin shell; las opciones antes 
   assert.deepEqual(L.argumentosNueva("-h", link, { idioma: "", voz: null }), ["nueva", "--", "-h", link]);
 });
 
+test("argumentosNueva: sin peticiones del público suma --sin-peticiones antes de --", () => {
+  const link = "https://open.spotify.com/playlist/4iH?si=b5";
+  assert.deepEqual(L.argumentosNueva("S", link, { idioma: "", voz: null }, null, false),
+                   ["nueva", "--sin-peticiones", "--", "S", link]);
+  assert.deepEqual(L.argumentosNueva("S", link, { idioma: "", voz: null }, null, true), ["nueva", "--", "S", link]);
+  assert.deepEqual(L.argumentosNueva("S", link, { idioma: "es", voz: VOCES[2] }, "/l.png", false),
+                   ["nueva", "--voz", "dora", "--idioma", "es", "--icono=/l.png", "--sin-peticiones", "--", "S", link]);
+});
+
 test("mensajeDeError", () => {
   assert.equal(L.mensajeDeError(1, "", "la playlist está vacía\n"), "la playlist está vacía");
   assert.equal(L.mensajeDeError(1, "✓ Sing (3 temas)\nLa emisora quedó guardada…\n\n", ""), "La emisora quedó guardada…");

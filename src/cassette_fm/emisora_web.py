@@ -38,7 +38,7 @@ AVISO_CADA_S = 60.0           # el mismo aviso de rechazo en el log, a lo sumo u
 _PUNTUACION = frozenset(".,'’-_()!?+:¡¿")
 _HEX = frozenset("0123456789abcdef")
 _BASE62 = frozenset("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
-_CAMPOS = frozenset({"tipo", "id", "nombre", "spotify", "carpeta", "voz", "idioma"})
+_CAMPOS = frozenset({"tipo", "id", "nombre", "spotify", "carpeta", "voz", "idioma", "peticiones"})
 _IDIOMAS = ("es", "en")
 _ID_MAX = 100
 
@@ -53,6 +53,7 @@ E_CARPETA = "esa carpeta ya no está disponible"
 E_VOZ = "esa voz no existe"
 E_IDIOMA = "el idioma tiene que ser es o en"
 E_VOZ_IDIOMA = "esa voz no habla ese idioma"
+E_PETICIONES = "las peticiones tienen que ser true o false"
 E_TOPE = "demasiados pedidos de emisoras desde la web: probá más tarde"
 E_NO_PUBLICA = "esta PC no publica las emisoras de la cuenta"
 E_SIN_CREADOR = "esta PC no puede crear emisoras desde la web"
@@ -71,6 +72,7 @@ class Pedido:
     origen: str               # `spotify:playlist:<id>` o la ruta absoluta (resuelta) de una carpeta
     voz: str | None           # un alias de los que lista esta PC
     idioma: str | None        # `es` o `en`
+    peticiones: bool = True   # «Acepta peticiones del público»
 
 
 # --- el nombre ---
@@ -141,11 +143,14 @@ def validar_pedido(mensaje: object, emisoras: list[dict], alias: Mapping[str, st
         raise PedidoInvalido(E_ORIGEN)
     origen = _origen(mensaje, carpetas, raiz)
     voz, idioma = _voz_e_idioma(mensaje, emisoras, alias)
+    peticiones = mensaje.get("peticiones", True)
+    if type(peticiones) is not bool:
+        raise PedidoInvalido(E_PETICIONES)
     try:
         emisora_nueva.chequear_nombre(emisoras, nombre)
     except ErrorConfig:
         raise PedidoInvalido(E_REPETIDA) from None
-    return Pedido(nombre, origen, voz, idioma)
+    return Pedido(nombre, origen, voz, idioma, peticiones)
 
 
 def _origen(mensaje: dict, carpetas: Sequence[Carpeta], raiz: Path) -> str:
@@ -313,7 +318,8 @@ class CreadorWeb:
     def _correr(self, pedido: Pedido) -> None:
         from cassette_fm.spotify.api import ErrorSpotify
         try:
-            self._crear(self._rutas, self._cfg, pedido.nombre, pedido.origen, pedido.voz, pedido.idioma, None)
+            self._crear(self._rutas, self._cfg, pedido.nombre, pedido.origen, pedido.voz, pedido.idioma, None,
+                        peticiones=pedido.peticiones)
         except ErrorSpotify as e:
             _log.warning("no se pudo crear «%s» (pedida por el sitio): %s", pedido.nombre, e)
             return self._avisar(pedido.nombre, False, "Spotify no dejó leer la playlist")

@@ -701,6 +701,18 @@ class DialogoEmisora {
         });
         caja.add_child(fila("Logo", this._miniatura, this._botonExaminar, this._botonQuitarLogo));
 
+        // «Acepta peticiones del público»: marcada por defecto; sin marcar, `cassette nueva --sin-peticiones`.
+        this._peticiones = true;
+        this._botonPeticiones = new St.Button({ style_class: "dialog-button", can_focus: true, x_expand: true,
+                                                x_align: St.Align.START });
+        this._botonPeticiones.connect("clicked", () => {
+            this._peticiones = !this._peticiones;
+            this._refrescar();
+        });
+        caja.add_child(fila("", this._botonPeticiones));
+        caja.add_child(new St.Label({ text: "Si está marcada, lo que encola un oyente suena para todos",
+                                      style: "margin-left: 4.5em; font-size: 0.9em; color: #999;" }));
+
         this._error = new St.Label({ style: "color: #e66;" });
         this._error.clutter_text.line_wrap = true;
         this._error.hide();
@@ -776,6 +788,7 @@ class DialogoEmisora {
         }
         this._miniatura.gicon = Gio.FileIcon.new(Gio.File.new_for_path(this._icono || this._applet.generico));
         this._botonQuitarLogo.reactive = this._icono !== null;
+        this._botonPeticiones.label = (this._peticiones ? "☑ " : "☐ ") + "Acepta peticiones del público";
         const muestra = AppletDir.logic.botonMuestra(this._seleccion.voz, this._fase);
         this._botonMuestra.label = muestra.texto;
         this._botonMuestra.reactive = muestra.activo;
@@ -873,7 +886,7 @@ class DialogoEmisora {
             campo.clutter_text.editable = !si;
         }
         for (const boton of [this._botonVoz, this._botonMuestra, this._botonExaminar, this._botonQuitarLogo,
-                             this._botonCarpeta, ...this._botonesIdioma, ...this._opciones.get_children()])
+                             this._botonPeticiones, this._botonCarpeta, ...this._botonesIdioma, ...this._opciones.get_children()])
             boton.reactive = !si;
         if (!si) this._refrescar();     // el ▶ vuelve a depender de la voz elegida
     }
@@ -893,7 +906,8 @@ class DialogoEmisora {
         }
         this._error.hide();
         this._ocupado(true);
-        const argumentos = AppletDir.logic.argumentosNueva(nombre, origen, this._seleccion, this._icono);
+        const argumentos = AppletDir.logic.argumentosNueva(nombre, origen, this._seleccion, this._icono,
+                                                                  this._peticiones);
         this._applet._correr("cassette", argumentos, LIMITE_NUEVA_SEGUNDOS, (r) => {
             if (!r.error && r.codigo === 0) {
                 this._cerrar();

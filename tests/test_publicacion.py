@@ -185,6 +185,19 @@ def test_cadena_no_publica_las_que_dicen_publicar_false():
     assert list(publicacion.agendas(estaciones, SECRETO)) == ["Rock"]
 
 
+def test_la_cadena_publica_peticiones_y_el_sitio_la_acepta():
+    c = publicacion.cadena([spotify("Rock", tema(1)), spotify("Jazz", tema(2), peticiones=False)], dj_de)
+    assert [e["peticiones"] for e in c["emisoras"]] == [True, False]
+    emisoras = validar_cadena(c)
+    assert [e["catalogo"]["peticiones"] for e in emisoras] == [True, False]
+
+
+def test_peticiones_cambia_la_version_de_la_cadena():
+    abierta = publicacion.cadena([spotify("Rock", tema(1))], dj_de)
+    cerrada = publicacion.cadena([spotify("Rock", tema(1), peticiones=False)], dj_de)
+    assert abierta["version"] != cerrada["version"]
+
+
 def test_cadena_mp3_con_tema_largo_lo_incluye():
     c = publicacion.cadena([carpeta("Rock", mp3("corto"), mp3("largo", 5000.0))], dj_de, SECRETO)
     assert 5000.0 in [t["duracion"] for t in c["emisoras"][0]["temas"]]            # nunca se saca del catálogo
@@ -242,7 +255,7 @@ def test_la_publicacion_de_spotify_solo_suma_el_tipo():
     estaciones = [spotify("Rock", tema(2), tema(1)), spotify("Jazz", tema(3))]
     c = publicacion.cadena(estaciones, dj_de, SECRETO)
     assert [e["tipo"] for e in c["emisoras"]] == ["spotify", "spotify"]
-    sin = [{k: v for k, v in e.items() if k != "tipo"} for e in c["emisoras"]]
+    sin = [{k: v for k, v in e.items() if k not in ("tipo", "peticiones")} for e in c["emisoras"]]
     assert sin == [{"nombre": "Rock", "temas": c["emisoras"][0]["temas"], "dj": {"voz": "ef_dora", "idioma": "es"}},
                    {"nombre": "Jazz", "temas": c["emisoras"][1]["temas"], "dj": {"voz": "af_heart", "idioma": "en"}}]
     assert validar_cadena(c) is not None                                           # el sitio de hoy ignora `tipo`

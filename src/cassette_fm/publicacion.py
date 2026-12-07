@@ -136,7 +136,7 @@ def _temas_de(e: Estacion, secreto: bytes | None) -> list[dict | None]:
 
 
 def cadena(estaciones: list[Estacion], dj_de: Callable[[str], ConfigDJ], secreto: bytes | None = None) -> dict:
-    """`{"version", "emisoras": [{"nombre", "tipo", "dj": {"voz", "idioma"}, "temas"}]}` con las emisoras de Spotify y,
+    """`{"version", "emisoras": [{"nombre", "tipo", "peticiones", "dj": {"voz", "idioma"}, "temas"}]}` con las emisoras de Spotify y,
     con `secreto`, las de carpetas; cada una con sus temas (los de carpetas, por id y en el orden de su `clave`)."""
     emisoras = []
     for e in _publicables(estaciones, secreto):
@@ -150,7 +150,7 @@ def cadena(estaciones: list[Estacion], dj_de: Callable[[str], ConfigDJ], secreto
                     "primeros", e.nombre, len(validos), MAX_TEMAS)
             validos = validos[:MAX_TEMAS]
         dj = dj_de(e.nombre)
-        emisoras.append({"nombre": e.nombre, "tipo": _tipo(e), "temas": validos,
+        emisoras.append({"nombre": e.nombre, "tipo": _tipo(e), "peticiones": e.peticiones, "temas": validos,
                          "dj": {"voz": _recortar(dj.voz, _MAX_DJ, e.nombre),
                                 "idioma": _recortar(dj.idioma, _MAX_DJ, e.nombre)}})
     return {"version": version(emisoras), "emisoras": emisoras}

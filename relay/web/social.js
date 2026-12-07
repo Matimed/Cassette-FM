@@ -176,8 +176,8 @@ export const vocesDeIdioma = (voces, idioma) =>
   (voces || []).filter((v) => !idioma || baseDe(v.idioma) === idioma);
 
 /** El cuerpo del `POST /api/emisoras` a partir de lo que tiene el formulario, o el error para mostrar. Con `voz` o `idioma`
- * vacíos no se mandan (la PC elige al azar). */
-export function cuerpoNuevaEmisora({ nombre, origen, link, carpeta, voz, idioma }) {
+ * vacíos no se mandan (la PC elige al azar); `peticiones` va si el formulario lo trae. */
+export function cuerpoNuevaEmisora({ nombre, origen, link, carpeta, voz, idioma, peticiones }) {
   const limpio = nombreValido(nombre);
   if (limpio === null) return { ok: false, error: "El nombre va de 1 a 60 letras, números y espacios (y . , ' - _ ( ) ! ? + :), sin empezar con punto ni guion" };
   const cuerpo = { nombre: limpio };
@@ -191,6 +191,7 @@ export function cuerpoNuevaEmisora({ nombre, origen, link, carpeta, voz, idioma 
   } else return { ok: false, error: "Elegí de dónde sale la música" };
   if (idioma) cuerpo.idioma = idioma;
   if (voz) cuerpo.voz = voz;
+  if (typeof peticiones === "boolean") cuerpo.peticiones = peticiones;     // «Acepta peticiones del público»
   return { ok: true, cuerpo };
 }
 

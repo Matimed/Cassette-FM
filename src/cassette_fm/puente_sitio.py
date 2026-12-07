@@ -16,7 +16,7 @@ clase B y un link de la cuota por hora de más. Es un campo opcional que un siti
 Crear emisoras desde la web (todo lo que manda el sitio es dato no confiable: ver emisora_web.py y origenes_web.py). La PC que
 publica manda `origenes {carpetas: [{id, nombre}], voces: [{alias, idioma}]}` al conectarse y cuando cambian sus emisoras
 (nunca rutas: el id es el `sha256` de la ruta resuelta y la PC lo vuelve a buscar al recibir el pedido). El sitio manda a esa
-misma PC la orden `crear_emisora {id, nombre, spotify: <id de playlist>}` o `{id, nombre, carpeta: <id>, voz?, idioma?}`; la PC
+misma PC la orden `crear_emisora {id, nombre, spotify: <id de playlist>, peticiones?}` o `{id, nombre, carpeta: <id>, voz?, idioma?, peticiones?}`; la PC
 la valida con textos fijos de error, contesta enseguida `resultado {ok}` («aceptada») y lo lento corre aparte: el resultado
 llega por el `aviso` del estado y una notificación de escritorio. Son mensajes nuevos que un sitio o una PC viejos ignoran:
 sigue siendo el protocolo 4.

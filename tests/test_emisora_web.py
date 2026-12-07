@@ -233,6 +233,34 @@ def test_la_lista_se_recalcula_en_cada_pedido(mundo):
     assert creador.aceptar(_pedido(nombre="Otra", carpeta=mundo.id_rock)) == {"ok": False, "error": emisora_web.E_CARPETA}
 
 
+# --- peticiones ---
+
+def test_peticiones_por_defecto_activadas_y_se_puede_desactivar(mundo):
+    assert _validar(mundo, _pedido(spotify=PLAYLIST)).peticiones is True
+    assert _validar(mundo, _pedido(spotify=PLAYLIST, peticiones=False)).peticiones is False
+    assert _validar(mundo, _pedido(spotify=PLAYLIST, peticiones=True)).peticiones is True
+
+
+@pytest.mark.parametrize("valor", ["no", "false", 0, 1, None, [False]])
+def test_peticiones_que_no_es_booleano_es_error(mundo, valor):
+    with pytest.raises(PedidoInvalido) as e:
+        _validar(mundo, _pedido(spotify=PLAYLIST, peticiones=valor))
+    assert e.value.args[0] == emisora_web.E_PETICIONES
+
+
+def test_el_creador_le_pasa_peticiones_a_crear(mundo):
+    llamadas = []
+    creador = CreadorWeb(mundo.cfg, mundo.rutas, radio=_RadioEspia([]),
+                         crear=lambda *a, **k: llamadas.append((a, k)))
+    creador.iniciar()
+    try:
+        assert creador.aceptar(_pedido(spotify=PLAYLIST, peticiones=False)) == {"ok": True}
+        assert creador.esperar()
+    finally:
+        creador.cerrar()
+    assert llamadas[0][1] == {"peticiones": False}
+
+
 # --- campos ---
 
 @pytest.mark.parametrize("extra", [{"icono": "/etc/passwd"}, {"ruta": "/etc"}, {"temas": 3}, {"fuente": {"carpeta": "/"}},
@@ -446,7 +474,7 @@ class _RadioEspia:
 def test_aceptada_crea_en_un_hilo_rescanea_y_avisa_por_los_dos_lados(mundo):
     llamadas, notificaciones = [], []
 
-    def crear(rutas, cfg, nombre, origen, voz=None, idioma=None, icono=None):
+    def crear(rutas, cfg, nombre, origen, voz=None, idioma=None, icono=None, peticiones=True):
         llamadas.append(("crear", nombre, origen, voz, idioma, icono))
     radio = _RadioEspia(llamadas)
     creador = CreadorWeb(mundo.cfg, mundo.rutas, radio, lambda t, x: notificaciones.append((t, x)), crear=crear)
@@ -464,7 +492,7 @@ def test_aceptada_crea_en_un_hilo_rescanea_y_avisa_por_los_dos_lados(mundo):
 def test_de_a_una_por_vez_y_en_orden(mundo):
     orden, dentro = [], []
 
-    def crear(rutas, cfg, nombre, origen, voz=None, idioma=None, icono=None):
+    def crear(rutas, cfg, nombre, origen, voz=None, idioma=None, icono=None, peticiones=True):
         dentro.append(1)
         assert len(dentro) == 1
         orden.append(nombre)

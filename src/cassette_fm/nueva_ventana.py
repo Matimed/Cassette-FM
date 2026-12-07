@@ -70,7 +70,8 @@ def faltante(nombre: str, origen: str) -> str | None:
     return None
 
 
-def argumentos_nueva(cassette: str, nombre: str, origen: str, seleccion: Seleccion, icono: str | None) -> list[str]:
+def argumentos_nueva(cassette: str, nombre: str, origen: str, seleccion: Seleccion, icono: str | None,
+                     peticiones: bool = True) -> list[str]:
     """El comando `cassette nueva`, un argumento por elemento (se lanza sin shell). Las opciones van antes de «--» para
     que un nombre o un origen que empiecen con «-» no se tomen por opciones, y cada valor pegado a la suya
     (`--icono=…`). El texto va tal cual: lo valida `cassette nueva`."""
@@ -81,6 +82,8 @@ def argumentos_nueva(cassette: str, nombre: str, origen: str, seleccion: Selecci
         argv += ["--idioma", seleccion.idioma]
     if icono:
         argv.append(f"--icono={icono}")
+    if not peticiones:
+        argv.append("--sin-peticiones")
     return argv + ["--", nombre, origen]
 
 

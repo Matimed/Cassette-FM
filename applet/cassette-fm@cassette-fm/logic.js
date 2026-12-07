@@ -148,11 +148,12 @@ function faltante(nombre, origen) {
 // Los argumentos de `cassette nueva`, uno por elemento: el proceso se lanza sin shell. Las opciones van antes de
 // "--" para que un nombre que empieza con "-" no se tome como opción. El origen es el link de una playlist de
 // Spotify o la ruta de una carpeta con música: `cassette nueva` distingue cuál es.
-function argumentosNueva(nombre, origen, seleccion, icono) {
+function argumentosNueva(nombre, origen, seleccion, icono, peticiones = true) {
     const args = ["nueva"];
     if (seleccion.voz) args.push("--voz", seleccion.voz.alias);
     if (seleccion.idioma !== "") args.push("--idioma", seleccion.idioma);
     if (icono) args.push("--icono=" + icono);
+    if (!peticiones) args.push("--sin-peticiones");
     return args.concat(["--", nombre, origen]);
 }
 

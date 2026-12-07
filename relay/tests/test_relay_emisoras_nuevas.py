@@ -50,6 +50,20 @@ def test_el_pedido_sale_armado_con_lo_validado_y_no_con_el_texto_recibido():
     assert (campos, error) == ({"nombre": "Rock", "carpeta": CARPETA, "voz": "dora", "idioma": "es"}, None)
 
 
+def test_peticiones_se_acepta_si_es_booleano_y_se_copia():
+    campos, error = pedido_de_creacion({"nombre": "Rock", "spotify": ID, "peticiones": False})
+    assert (campos, error) == ({"nombre": "Rock", "spotify": ID, "peticiones": False}, None)
+    campos, _ = pedido_de_creacion({"nombre": "Rock", "spotify": ID, "peticiones": True})
+    assert campos["peticiones"] is True
+    campos, _ = pedido_de_creacion({"nombre": "Rock", "spotify": ID})
+    assert "peticiones" not in campos
+
+
+@pytest.mark.parametrize("valor", ["si", "false", 0, 1, None, [True]])
+def test_peticiones_que_no_es_booleano_se_rechaza(valor):
+    assert pedido_de_creacion({"nombre": "Rock", "spotify": ID, "peticiones": valor}) == (None, en.PETICIONES)
+
+
 @pytest.mark.parametrize("cuerpo,error", [
     ({"nombre": "R", "spotify": ID, "carpeta": CARPETA}, en.ORIGEN), ({"nombre": "R"}, en.ORIGEN),
     ({"nombre": "R", "spotify": ID, "icono": "/etc/passwd"}, en.CAMPOS), ({"nombre": "R", "spotify": ID, "ruta": "/"}, en.CAMPOS),

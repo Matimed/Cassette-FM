@@ -109,6 +109,15 @@ def test_el_modal_elige_el_logo_con_zenity_y_lo_bloquea_al_crear():
     assert "this._botonExaminar" in cuerpo and "this._botonQuitarLogo" in cuerpo
 
 
+def test_el_modal_tiene_la_casilla_de_peticiones_marcada_y_la_bloquea_al_crear():
+    js = _js()
+    assert "Acepta peticiones del público" in js
+    assert "Si está marcada, lo que encola un oyente suena para todos" in js
+    assert "this._peticiones = true" in js                      # marcada por defecto
+    assert re.search(r"this\._icono,\s+this\._peticiones\)", js)      # va a `argumentosNueva`
+    assert "this._botonPeticiones" in _cuerpo(js, "_ocupado(si)")
+
+
 def test_el_modal_elige_la_carpeta_con_zenity_igual_que_el_logo():
     js = _js()
     assert "argumentosCarpeta" in js

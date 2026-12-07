@@ -185,6 +185,8 @@ def _armar_parser() -> argparse.ArgumentParser:
     nueva.add_argument("--voz", help="un alias de [voces] de cassette-dj (por defecto, uno libre al azar)")
     nueva.add_argument("--idioma", choices=["es", "en"], help="el idioma del DJ (por defecto, el de la voz)")
     nueva.add_argument("--icono", help="una imagen PNG, JPG o SVG para el logo (se copia a la carpeta de la config)")
+    nueva.add_argument("--sin-peticiones", action="store_true",
+                       help="que la emisora no acepte peticiones del público (lo que encola un oyente suena solo para él)")
     nueva.add_argument("--ventana", action="store_true",
                        help="abre la ventana para crearla (para un atajo o el clic del medio de Waybar; hace falta "
                             "GTK3 en el Python del sistema); el nombre y el origen se piden ahí")
@@ -199,6 +201,11 @@ def _armar_parser() -> argparse.ArgumentParser:
     icono.add_argument("ruta", nargs="?", help="una imagen PNG, JPG o SVG (se copia a la carpeta de la config)")
     icono.add_argument("--quitar", action="store_true", help="sacarle el logo puesto a mano (el archivo no se borra; "
                        "una de Spotify vuelve a usar la imagen de su playlist)")
+    peticiones = sub.add_parser("peticiones", parents=[comun],
+                                help="activa o desactiva las peticiones del público en una emisora")
+    peticiones.add_argument("nombre", help="el nombre de la emisora (sin importar mayúsculas)")
+    peticiones.add_argument("valor", choices=["si", "no"], help="si: lo que encola un oyente suena para todos; "
+                                                                "no: suena solo para él")
     voces = sub.add_parser("voces", help="las voces con alias que puede usar una emisora nueva")
     voces.add_argument("--json", action="store_true", help="en JSON (para el applet)")
     lan = sub.add_parser("lan", help="la radio por la red: dirección y clave para otra PC (o `regenerar` la clave)")
@@ -913,7 +920,8 @@ def _nueva(args, cfg, rutas, puerto: int) -> int:
     from cassette_fm import emisora_nueva
     from cassette_fm.spotify.api import ErrorSpotify
     try:
-        creada = emisora_nueva.crear(rutas, cfg, args.nombre, args.origen, args.voz, args.idioma, args.icono)
+        creada = emisora_nueva.crear(rutas, cfg, args.nombre, args.origen, args.voz, args.idioma, args.icono,
+                                     not getattr(args, "sin_peticiones", False))
     except (config.ErrorConfig, ErrorSpotify) as e:
         print(e, file=sys.stderr)
         return 1
@@ -1013,6 +1021,31 @@ def _icono(args, rutas, puerto: int) -> int:
         print("La radio no está corriendo: el cambio se ve al prenderla.")
     except _ErrorCli as e:
         print(f"El logo quedó guardado, pero la radio no pudo releer las emisoras: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def _peticiones(args, rutas, puerto: int) -> int:
+    """Activa o desactiva las peticiones del público de una emisora (`"peticiones"` en `estaciones.json`); la radio lo
+    toma con el rescan como cualquier otro cambio del archivo."""
+    from cassette_fm import emisora_nueva
+    activadas = args.valor == "si"
+    try:
+        with emisora_nueva.bloqueado(rutas.emisoras):
+            emisoras = emisora_nueva.leer_crudo(rutas.emisoras)
+            i = emisora_nueva.buscar(emisoras, args.nombre)
+            emisoras[i] = dict(emisoras[i], peticiones=activadas)
+            emisora_nueva.escribir(rutas.emisoras, emisoras)
+    except config.ErrorConfig as e:
+        print(e, file=sys.stderr)
+        return 1
+    print(f'"{emisoras[i]["nombre"].strip()}": peticiones del público {"activadas" if activadas else "desactivadas"}')
+    try:
+        _llamar(puerto, "POST", "/rescan", timeout=120)
+    except _ServicioCaido:
+        print("La radio no está corriendo: el cambio se ve al prenderla.")
+    except _ErrorCli as e:
+        print(f"El cambio quedó guardado, pero la radio no pudo releer las emisoras: {e}", file=sys.stderr)
         return 1
     return 0
 
@@ -1152,6 +1185,8 @@ def main(argv: list[str] | None = None) -> int:
         return _borrar(args, rutas, getattr(args, "puerto", cfg.puerto))
     if args.comando == "icono":
         return _icono(args, rutas, getattr(args, "puerto", cfg.puerto))
+    if args.comando == "peticiones":
+        return _peticiones(args, rutas, getattr(args, "puerto", cfg.puerto))
     if args.comando == "renombrar":
         return _renombrar(args, rutas, getattr(args, "puerto", cfg.puerto))
     puerto = getattr(args, "puerto", cfg.puerto)

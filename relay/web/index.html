@@ -141,6 +141,9 @@
   #nueva label { display: flex; flex-direction: column; gap: calc(4 * var(--u)); font-size: .8rem; color: var(--tenue); }
   #nueva input, #nueva select { font: inherit; font-size: .9rem; width: 100%; padding: calc(10 * var(--u)) calc(12 * var(--u)); border-radius: calc(10 * var(--u)); border: 1px solid #ffffff26; background: #ffffff10; color: #fff; }
   #nueva option { color: #000; }
+  #nueva label.casilla { flex-direction: row; align-items: center; gap: calc(8 * var(--u)); }
+  #nueva label.casilla input { width: auto; padding: 0; }
+  #nueva p.ayuda { margin-top: calc(-8 * var(--u)); font-size: .8rem; }
   #nueva-error { margin: 0; color: #ffb4a8; font-size: .85rem; min-height: 1.2em; overflow-wrap: anywhere; }
   #nueva .botones button:disabled { opacity: .45; }
   #sumar p, #nueva p { margin: 0; color: var(--tenue); font-size: .9rem; line-height: 1.45; }
@@ -262,6 +265,8 @@
       <select id="nueva-idioma"><option value="">Cualquiera</option><option value="es">Español</option><option value="en">Inglés</option></select>
     </label>
     <label>Voz <select id="nueva-voz"></select></label>
+    <label class="casilla"><input id="nueva-peticiones" type="checkbox" checked> Acepta peticiones del público</label>
+    <p class="ayuda">Si está marcada, lo que encola un oyente suena para todos</p>
     <p id="nueva-error" role="alert"></p>
     <div class="botones"><button id="nueva-cancelar">Cancelar</button><button id="nueva-crear" class="principal">Crear</button></div>
   </div>
@@ -926,6 +931,7 @@ function errorNueva(texto) { $("nueva-error").textContent = texto || ""; }
 async function abrirNueva() {
   $("menu").hidden = true; $("menu-btn").setAttribute("aria-expanded", "false");
   $("nueva-nombre").value = ""; $("nueva-link").value = ""; $("nueva-origen").value = "spotify"; $("nueva-idioma").value = "";
+  $("nueva-peticiones").checked = true;
   origenes = { carpetas: [], voces: [] }; pintarOrigen(); pintarVoces(); errorNueva(""); $("nueva-origen").options[1].disabled = false;
   $("nueva-aviso").hidden = true; $("nueva-crear").disabled = true; creando = false;
   $("nueva").hidden = false; $("nueva-nombre").focus();
@@ -948,7 +954,7 @@ function cerrarNueva() { $("nueva").hidden = true; errorNueva(""); }
 async function crearNueva() {
   if (creando) return;
   const armado = cuerpoNuevaEmisora({ nombre: $("nueva-nombre").value, origen: $("nueva-origen").value, link: $("nueva-link").value,
-    carpeta: $("nueva-carpeta").value, voz: $("nueva-voz").value, idioma: $("nueva-idioma").value });
+    carpeta: $("nueva-carpeta").value, voz: $("nueva-voz").value, idioma: $("nueva-idioma").value, peticiones: $("nueva-peticiones").checked });
   if (!armado.ok) { errorNueva(armado.error); return; }
   creando = true; $("nueva-crear").disabled = true; errorNueva("");
   try {
