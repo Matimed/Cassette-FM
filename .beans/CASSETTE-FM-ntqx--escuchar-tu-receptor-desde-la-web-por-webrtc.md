@@ -1,10 +1,11 @@
 ---
 # CASSETTE-FM-ntqx
 title: Escuchar tu receptor desde la web por WebRTC
-status: todo
+status: in-progress
 type: feature
+priority: normal
 created_at: 2026-12-01T14:55:17Z
-updated_at: 2026-12-01T14:55:17Z
+updated_at: 2026-12-07T00:09:48Z
 parent: CASSETTE-FM-k960
 ---
 
