@@ -54,3 +54,20 @@ def test_la_pagina_arma_el_audio_directo_y_cae_al_stream():
     # el service worker no cachea ni intercepta nada: la señalización y el audio no pasan por él
     sw = (WEB / "sw.js").read_text(encoding="utf-8")
     assert "caches" not in sw and "respondWith" not in sw
+
+
+def test_el_modo_invitado_solo_va_por_webrtc_y_por_relevo_y_corta_con_el_401():
+    """Un invitado nunca abre el stream del sitio (le da 403), arma la conexión solo por relevo, reintenta con un único
+    temporizador y deja de hacerlo cuando el sitio dice que la invitación terminó. Nada de la invitación va a localStorage."""
+    html = (WEB / "index.html").read_text(encoding="utf-8")
+    assert 'iceTransportPolicy: "relay"' in html
+    abrir = html[html.index("function abrirStream()"):html.index("function cerrarStream()")]
+    assert "if (invitado) return;" in abrir
+    assert "if (invitado) { reconectarInvitado(); return; }" in html[html.index("function caerAlStream()"):html.index("async function abrirDirecto()")]
+    assert "esperaReintento(intentoInv++)" in html and html.count("timerReintentoInv = setTimeout") == 1
+    assert "clearTimeout(timerReintentoInv)" in html[html.index("function cerrarDirecto()"):html.index("// Lo directo no se pudo")]
+    assert 'error === "la invitación terminó"' in html and "invitacionTermino" in html
+    # lo del invitado se pinta con textContent y no se guarda: ni la invitación ni su link pasan por localStorage
+    assert "innerHTML" not in html[html.index("function pintarInvitado()"):html.index("function iniciarSocial()")]
+    assert not [l for l in html.splitlines() if "guardar(" in l and ("invitado" in l or "invitacion" in l.lower() or "link" in l.lower())]
+    assert "invitado" in (WEB / "social.js").read_text(encoding="utf-8").split("RESERVADOS = new Set(")[1].split(")")[0]

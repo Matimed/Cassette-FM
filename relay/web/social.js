@@ -1,7 +1,7 @@
 // La lógica del dial social, sin DOM: qué se muestra y cuándo. `index.html` la importa como módulo y los
 // tests de `web/tests/` la prueban con `node --test`.
 
-const RESERVADOS = new Set(["api", "casa", "admin", "web", "entrar", "asociar", "salud"]);
+const RESERVADOS = new Set(["api", "casa", "admin", "web", "entrar", "asociar", "salud", "invitado"]);
 const USUARIO = /^[a-z0-9](?:[a-z0-9-]{1,30}[a-z0-9])$/;
 const GB = 1_000_000_000;
 const AVISO_VIEJO = 30;     // segundos: la primera consulta de la página no muestra lo que pasó antes de abrirla
@@ -33,6 +33,11 @@ const cadenaDe = (cadenas, usuario) => ((cadenas && cadenas.cadenas) || []).find
 export function emisorasDelDial(estado, cadenas, propio) {
   const radio = (estado && estado.receptor && estado.receptor.radio) || null;
   const usuario = (radio && radio.usuario) || propio;
+  if (estado && estado.invitado && !estado.invitado.control) {
+    // un invitado sin control no ve el dial: solo la emisora que suena, con su logo (la ruta no necesita la versión)
+    return { usuario, emisoras: radio && radio.estacion
+      ? [{ nombre: radio.estacion, icono: "/api/icono/" + encodeURIComponent(usuario) + "/" + encodeURIComponent(radio.estacion), tipo: "mp3" }] : [] };
+  }
   if (usuario !== propio) {
     const c = cadenaDe(cadenas, usuario);
     return { usuario, emisoras: c ? c.emisoras.map((e) => ({ nombre: e.nombre, icono: e.icono || null, tipo: e.tipo || "mp3" })) : [] };
@@ -60,12 +65,14 @@ export const esLaQueSuena = (radio, usuario, emisora, propio) =>
 export function puedeSintonizar(estado) {
   return estado && estado.receptor && estado.receptor.en_linea
     ? { ok: true, motivo: null }
-    : { ok: false, motivo: "tu PC no está conectada" };
+    : { ok: false, motivo: estado && estado.invitado ? "la radio no está conectada" : "tu PC no está conectada" };
 }
 
-// El botón de saltar el tema: solo si se está escuchando y la radio de esa PC está encendida y conectada.
+// El botón de saltar el tema: solo si se está escuchando y la radio de esa PC está encendida y conectada. Un invitado sin
+// control no salta.
 export const puedeSaltar = (estado, escuchando) =>
-  !!escuchando && !!(estado && estado.receptor && estado.receptor.en_linea && estado.receptor.radio && estado.receptor.radio.encendida);
+  !!escuchando && !!(estado && estado.receptor && estado.receptor.en_linea && estado.receptor.radio && estado.receptor.radio.encendida)
+  && !(estado.invitado && !estado.invitado.control);
 
 export const textoOyentes = (oyentes) => (oyentes && oyentes.length ? "🎧 " + oyentes.map((o) => o.nombre).join(", ") : "—");
 
@@ -215,10 +222,27 @@ export function esIos(navegador) {
 }
 
 /** Si esta web intenta el audio directo: la PC lo anuncia (`radio.webrtc`), el navegador tiene `RTCPeerConnection` (en
- * `navegador`, junto a lo de `esIos`) y no es iOS salvo `enIos`. Sin eso, el stream del sitio. */
-export function usarWebrtc(radio, navegador, enIos = WEBRTC_EN_IOS) {
+ * `navegador`, junto a lo de `esIos`) y no es iOS salvo `enIos` o `invitado` (los invitados no tienen stream: en iPhone se
+ * prueba igual, con un aviso). Sin eso, el stream del sitio. */
+export function usarWebrtc(radio, navegador, enIos = WEBRTC_EN_IOS, invitado = false) {
   if (!radio || radio.webrtc !== true || !navegador || !navegador.RTCPeerConnection) return false;
-  return enIos || !esIos(navegador);
+  return enIos || invitado || !esIos(navegador);
+}
+
+/* ---------- invitados ---------- */
+
+export const AVISO_IOS_INVITADO = "En iPhone, con la pantalla bloqueada, puede cortarse.";
+
+/** Lo que espera la web del invitado antes de volver a intentar la conexión (ms): 2 s, 5 s, 15 s y después cada 30 s. */
+export const ESPERAS_REINTENTO = [2000, 5000, 15000, 30000];
+export const esperaReintento = (intento) => ESPERAS_REINTENTO[Math.min(Math.max(Math.floor(intento) || 0, 0), ESPERAS_REINTENTO.length - 1)];
+
+/** Cuánto le queda a una invitación (`vence_en`, segundos o null): "sin límite", "vence en N min" (menos de una hora) o
+ * "vence en N h" (redondeando hacia arriba). */
+export function textoVence(segundos) {
+  if (segundos === null || segundos === undefined) return "sin límite";
+  if (segundos < 3600) return "vence en " + Math.max(1, Math.ceil(segundos / 60)) + " min";
+  return "vence en " + Math.ceil(segundos / 3600) + " h";
 }
 
 /** El SDP con Opus estéreo: sin `stereo=1` en el `fmtp` el navegador decodifica en mono lo que la PC manda en estéreo.

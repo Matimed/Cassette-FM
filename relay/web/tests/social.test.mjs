@@ -6,6 +6,7 @@ import {
   textoOyentes, disponible, SOLO_PREMIUM, textoTrafico, textoPiezas, textoPista, avisoNuevo, conPc, crearVigia,
   nombreValido, idDePlaylist, vocesDeIdioma, cuerpoNuevaEmisora, hayPublicadora, textoCreando,
   WEBRTC_EN_IOS, esIos, usarWebrtc, conStereo, esperarCandidatos, textoVia,
+  ESPERAS_REINTENTO, esperaReintento, textoVence, AVISO_IOS_INVITADO,
 } from "../social.js";
 
 const CADENAS = {
@@ -465,4 +466,67 @@ test("una pausa de afuera se distingue de las de la propia página", async () =>
   assert.equal(esPausaDeAfuera({ escuchando: true, terminado: false, ahora: 2000, ultimaPropia: 1000 }), false);
   assert.equal(esPausaDeAfuera({ escuchando: false, terminado: false, ahora: 10000, ultimaPropia: 1000 }), false);
   assert.equal(esPausaDeAfuera({ escuchando: true, terminado: true, ahora: 10000, ultimaPropia: 1000 }), false);
+});
+
+/* ---------- invitados ---------- */
+
+test("test_usar_webrtc_con_invitado_no_lo_frena_ios", () => {
+  assert.equal(usarWebrtc({ webrtc: true }, IPHONE, WEBRTC_EN_IOS, true), true);        // iOS no lo impide a un invitado
+  assert.equal(usarWebrtc({ webrtc: true }, IPHONE, WEBRTC_EN_IOS, false), false);      // la cuenta sigue con el stream
+  assert.equal(usarWebrtc({ webrtc: true }, IPHONE), false);
+  assert.equal(usarWebrtc({ webrtc: false }, IPHONE, WEBRTC_EN_IOS, true), false);      // lo demás sigue valiendo
+  assert.equal(usarWebrtc({ webrtc: true }, { ...IPHONE, RTCPeerConnection: undefined }, WEBRTC_EN_IOS, true), false);
+  assert.equal(usarWebrtc({ webrtc: true }, CHROME_ANDROID, WEBRTC_EN_IOS, true), true);
+  assert.equal(WEBRTC_EN_IOS, false);
+});
+
+test("test_espera_de_reintento", () => {
+  assert.deepEqual(ESPERAS_REINTENTO, [2000, 5000, 15000, 30000]);
+  assert.deepEqual([0, 1, 2, 3, 4, 5].map(esperaReintento), [2000, 5000, 15000, 30000, 30000, 30000]);
+  assert.equal(esperaReintento(1000), 30000);
+  assert.equal(esperaReintento(-1), 2000);
+  assert.equal(esperaReintento(undefined), 2000);
+});
+
+test("test_texto_vence", () => {
+  assert.equal(textoVence(null), "sin límite");
+  assert.equal(textoVence(undefined), "sin límite");
+  assert.equal(textoVence(1800), "vence en 30 min");
+  assert.equal(textoVence(61), "vence en 2 min");
+  assert.equal(textoVence(5), "vence en 1 min");
+  assert.equal(textoVence(0), "vence en 1 min");
+  assert.equal(textoVence(3599), "vence en 60 min");
+  assert.equal(textoVence(3600), "vence en 1 h");
+  assert.equal(textoVence(10000), "vence en 3 h");
+  assert.equal(textoVence(43200), "vence en 12 h");
+});
+
+test("test_aviso_ios_del_invitado", () => {
+  assert.equal(AVISO_IOS_INVITADO, "En iPhone, con la pantalla bloqueada, puede cortarse.");
+});
+
+test("el dial de un invitado sin control es solo la emisora que suena, y con control es el de siempre", () => {
+  const sin = { invitado: { control: false, usuario: "ana" }, receptor: { radio: radioReal("juan", "Cumbia", undefined) } };
+  assert.deepEqual(emisorasDelDial(sin, null, "ana"), {
+    usuario: "juan", emisoras: [{ nombre: "Cumbia", icono: "/api/icono/juan/Cumbia", tipo: "mp3" }] });
+  const propia = { invitado: { control: false, usuario: "ana" }, receptor: { radio: radioReal(null, "Rock & Roll/1", undefined) } };
+  assert.equal(emisorasDelDial(propia, null, "ana").emisoras[0].icono, "/api/icono/ana/Rock%20%26%20Roll%2F1");
+  const nada = { invitado: { control: false, usuario: "ana" }, receptor: null };
+  assert.deepEqual(emisorasDelDial(nada, null, "ana"), { usuario: "ana", emisoras: [] });
+  const con = { invitado: { control: true, usuario: "ana" }, receptor: { radio: radioReal("ana", "Rock", ["Rock", "Jazz"]) } };
+  assert.deepEqual(emisorasDelDial(con, CADENAS, "ana").emisoras.map((e) => e.nombre), ["Rock", "Jazz"]);
+});
+
+test("un invitado sin control no salta; los motivos hablan de la radio y no de tu PC", () => {
+  const radio = { estacion: "Rock", encendida: true };
+  const est = (control) => ({ invitado: { control }, receptor: { en_linea: true, radio } });
+  assert.equal(puedeSaltar(est(true), true), true);
+  assert.equal(puedeSaltar(est(false), true), false);
+  assert.deepEqual(puedeSintonizar({ invitado: { control: true }, receptor: { en_linea: false } }), { ok: false, motivo: "la radio no está conectada" });
+  assert.deepEqual(puedeSintonizar({ invitado: { control: false }, receptor: null }), { ok: false, motivo: "la radio no está conectada" });
+  assert.deepEqual(puedeSintonizar(est(false)), { ok: true, motivo: null });
+});
+
+test("el sitio reserva /invitado: no es una cadena", () => {
+  assert.equal(cadenaDeRuta("/invitado"), null);
 });

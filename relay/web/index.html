@@ -188,6 +188,15 @@
   #tocar.apagado { opacity: .4; }
   #pcs .pc button.elegir { background: #ffffff1f; color: #fff; }
 
+  /* el modo invitado: la radio de otra persona, sin cuenta (solo escuchar, con o sin dial) */
+  #cartel-invitado { font-size: .8rem; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--acento); text-align: center; overflow-wrap: anywhere; }
+  #franja-invitado { padding: calc(8 * var(--u)) calc(16 * var(--u)); border-radius: calc(12 * var(--u)); font-size: .85rem; text-align: center; max-width: 100%; background: #d9822b33; color: #ffd9a8; overflow-wrap: anywhere; }
+  body.invitado #cal-web, body.invitado #cal-menu, body.invitado #cal-titulo, body.invitado #sumar-btn, body.invitado #sumar-menu, body.invitado #nueva-btn, body.invitado #nueva-menu,
+  body.invitado #conexiones-btn, body.invitado #conexiones-menu, body.invitado #pcs, body.invitado #salir, body.invitado #salir-menu, body.invitado #trafico-pie, body.invitado #piezas-pie { display: none; }
+  body.sin-control #anterior, body.sin-control #siguiente { display: none; }
+  body.sin-control #fila { cursor: default; }
+  body.invitado #app { justify-content: safe center; }
+
   /* celular */
   body.movil header { padding-left: calc(16 * var(--u)); padding-right: calc(8 * var(--u)); }
   body.movil #menu-btn { display: flex; }
@@ -238,7 +247,8 @@
 
   <section id="entrar" hidden>
     <div class="marca"><img class="glifo" src="/web/casete-color.png" alt=""><span>cassette<b>·</b>fm</span></div>
-    <p>Entrá con el link que te da <code>cassette web</code> en tu PC</p>
+    <p id="entrar-texto">Entrá con el link que te da <code>cassette web</code> en tu PC</p>
+    <p id="entrar-invitado" hidden>Pedile a quien te invitó un link nuevo.</p>
     <div id="error-entrar" role="alert"></div>
   </section>
 
@@ -272,6 +282,8 @@
   </div>
 
   <main id="radio" hidden>
+    <div id="cartel-invitado" role="status" hidden></div>
+    <div id="franja-invitado" role="status" hidden></div>
     <div id="franja" role="status" hidden></div>
     <div id="franja-piezas" role="status" hidden></div>
     <div id="fila" role="listbox" aria-label="Emisoras">
@@ -308,7 +320,7 @@
 <div id="aviso" role="status"></div>
 
 <script type="module">
-import { cadenaDeRuta, filasAhora, rotuloCadena, emisorasDelDial, esLaQueSuena, puedeSintonizar, textoOyentes, disponible, SOLO_PREMIUM, textoTrafico, textoPiezas, textoPista, avisoNuevo, conPc, crearVigia, usarWebrtc, conStereo, esperarCandidatos, textoVia, accionPorVolumen, volumenAlEscuchar, esPausaDeAfuera, puedeSaltar, vocesDeIdioma, cuerpoNuevaEmisora, hayPublicadora, textoCreando } from "/web/social.js";
+import { cadenaDeRuta, filasAhora, rotuloCadena, emisorasDelDial, esLaQueSuena, puedeSintonizar, textoOyentes, disponible, SOLO_PREMIUM, textoTrafico, textoPiezas, textoPista, avisoNuevo, conPc, crearVigia, WEBRTC_EN_IOS, esIos, usarWebrtc, esperaReintento, textoVence, AVISO_IOS_INVITADO, conStereo, esperarCandidatos, textoVia, accionPorVolumen, volumenAlEscuchar, esPausaDeAfuera, puedeSaltar, vocesDeIdioma, cuerpoNuevaEmisora, hayPublicadora, textoCreando } from "/web/social.js";
 
 const $ = (id) => document.getElementById(id);
 const audio = $("audio"), fila = $("fila");
@@ -329,6 +341,12 @@ const claveDe = (dueno, nombre) => dueno + "\n" + nombre;
 let pos = 0, objetivo = 0, arrastrando = null, raf = 0, ultimoT = 0, mostrada = -1;
 let confirmada = null, pendiente = null, timerEnvio = 0, hayTimer = false, enviando = false, reenviar = false;
 let movil = false, G = {};
+// Modo invitado: sin cuenta, con el link de una invitación (cookie `invitado`, que la página nunca ve). `invitado` es lo que dice
+// `/api/estado` (`{nombre, dueno, usuario, control, vence_en}`) y manda sobre todo lo de la cuenta: sin stream, sin PCs, sin
+// presencia. `intentoInv`, `reconectando` y `motivoDirecto` llevan la reconexión; `invitacionTermino` corta todo.
+let invitado = null, invitacionTermino = false, intentoInv = 0, reconectando = false, motivoDirecto = "", timerReintentoInv = 0;
+const pcDe = () => (invitado ? null : pcElegida);          // un invitado siempre va a la PC de la invitación (el sitio ignora `?pc=`)
+const puedeDial = () => !invitado || invitado.control;
 let calidad = ["32", "64", "96", "160"].includes(guardado("calidad")) ? guardado("calidad") : "96";
 let volumen = Number.isFinite(+guardado("volumen")) && guardado("volumen") !== null ? Math.min(100, Math.max(0, +guardado("volumen"))) : 100;
 const reducido = matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -340,9 +358,13 @@ addEventListener("appinstalled", () => { ofertaInstalar = null; $("bloque-instal
 
 /* ---------- el link de entrada que no sirvió: el sitio vuelve a la página con el motivo en `entrar` ---------- */
 const MENSAJES_ENTRAR = { "vencido": "Ese link ya se usó o venció: pedí otro en tu PC con cassette web", "bloqueado": "Demasiados intentos: probá de nuevo en un minuto" };
-let mensajeEntrar = "";
+const MENSAJES_INVITACION = { "vencida": "Ese link de invitación ya no vale.", "bloqueado": "Demasiados intentos: probá de nuevo en un rato." };
+const INVITACION_TERMINO = "La invitación terminó.";
+let mensajeEntrar = "", deInvitacion = false;
 try {
-  mensajeEntrar = MENSAJES_ENTRAR[new URLSearchParams(location.search).get("entrar")] || "";
+  const busqueda = new URLSearchParams(location.search);
+  mensajeEntrar = MENSAJES_ENTRAR[busqueda.get("entrar")] || "";
+  if (!mensajeEntrar) { mensajeEntrar = MENSAJES_INVITACION[busqueda.get("invitacion")] || ""; deInvitacion = mensajeEntrar !== ""; }
   if (location.search) history.replaceState(null, "", location.pathname);      // recargar no repite el aviso
 } catch {}
 
@@ -377,10 +399,11 @@ function aplicarVolumen() {
 let via = "sitio", soloStream = false;      // `soloStream`: lo directo falló o se cayó; se vuelve a intentar al pausar y tocar, o al cambiar de red
 let rtc = null, generacion = 0, timerPlazo = 0, timerCaida = 0, timerEstable = 0, reintentoDirecto = false;
 const PLAZO_DIRECTO = 8000;       // ms para que la conexión directa llegue a `connected`; si no, cae al stream
+const PLAZO_INVITADO = 15000;     // lo mismo para un invitado, que solo va por relevo (más lento) y no tiene stream de respaldo
 const TOPE_CANDIDATOS = 3000;     // ms que se espera a que el navegador junte sus candidatos antes de mandar la oferta
 const CAIDA_DIRECTO = 5000;       // ms en `disconnected` antes de darla por caída
 const entornoWebrtc = () => ({ userAgent: navigator.userAgent, platform: navigator.platform, maxTouchPoints: navigator.maxTouchPoints, RTCPeerConnection: window.RTCPeerConnection });
-const quiereDirecto = () => !soloStream && usarWebrtc(radioDe(), entornoWebrtc());
+const quiereDirecto = () => !soloStream && usarWebrtc(radioDe(), entornoWebrtc(), WEBRTC_EN_IOS, !!invitado);
 function ponerVia(nueva) {
   via = nueva;
   const t = textoVia(via), ver = escuchando && t.texto !== "";
@@ -393,6 +416,7 @@ function ponerVia(nueva) {
 let ultimaPropia = 0, cerradoPorVolumen = false;
 const marcarPropia = () => { ultimaPropia = Date.now(); };
 function abrirStream() {
+  if (invitado) return;         // los invitados nunca van por el stream del sitio (les da 403): solo WebRTC
   marcarPropia();
   cerrarDirecto();
   audio.srcObject = null;
@@ -402,33 +426,39 @@ function abrirStream() {
 }
 function cerrarStream() { marcarPropia(); audio.pause(); audio.removeAttribute("src"); audio.srcObject = null; audio.load(); }
 function abrirAudio() {
-  if (quiereDirecto()) abrirDirecto(); else abrirStream();
+  if (invitado) abrirAudioInvitado();
+  else if (quiereDirecto()) abrirDirecto(); else abrirStream();
 }
-function cerrarAudio() { cerrarDirecto(); cerrarStream(); ponerVia("sitio"); }
+function cerrarAudio() {
+  cerrarDirecto(); cerrarStream(); ponerVia("sitio");
+  intentoInv = 0; reconectando = false; motivoDirecto = ""; pintarFranjaInvitado();
+}
 function cerrarDirecto() {
   generacion++;                       // lo que quedó en vuelo (pedidos, esperas) ya no vale
-  clearTimeout(timerPlazo); clearTimeout(timerCaida); clearTimeout(timerEstable);
+  clearTimeout(timerPlazo); clearTimeout(timerCaida); clearTimeout(timerEstable); clearTimeout(timerReintentoInv);
   const pc = rtc; rtc = null;
   if (pc) { pc.ontrack = pc.onconnectionstatechange = null; try { pc.close(); } catch {} }
 }
 // Lo directo no se pudo (o se cayó): se sigue con el stream y no se insiste hasta que la persona pause, o cambie la red.
 function caerAlStream() {
   if (!escuchando) return;
+  if (invitado) { reconectarInvitado(); return; }       // un invitado no tiene stream: reintenta lo directo
   soloStream = true; reintentoDirecto = false;
   abrirStream();
 }
 async function abrirDirecto() {
   cerrarDirecto(); cerrarStream();
   const mia = generacion, vigente = () => mia === generacion && escuchando;
-  ponerVia("conectando");
-  timerPlazo = setTimeout(() => { if (vigente()) caerAlStream(); }, PLAZO_DIRECTO);
+  ponerVia("conectando"); motivoDirecto = "";
+  timerPlazo = setTimeout(() => { if (vigente()) caerAlStream(); }, invitado ? PLAZO_INVITADO : PLAZO_DIRECTO);
   let pc = null;
   try {
-    const ri = await api("GET", conPc("/api/webrtc/ice", pcElegida));
-    if (!ri.ok) throw new Error("ice");
-    const { iceServers } = await ri.json();
+    const ri = await api("GET", conPc("/api/webrtc/ice", pcDe()));
+    if (!ri.ok) throw new ErrorDirecto(invitado ? await mensajeDe(ri) : "ice");
+    const { iceServers, politica } = await ri.json();
     if (!vigente()) return;
-    pc = new RTCPeerConnection({ iceServers });
+    // un invitado arma la conexión solo por relevo (TURN): ni él ve la IP de la PC ni la PC la suya
+    pc = new RTCPeerConnection(invitado || politica === "relay" ? { iceServers, iceTransportPolicy: "relay" } : { iceServers });
     rtc = pc;
     pc.addTransceiver("audio", { direction: "recvonly" });
     pc.ontrack = (ev) => {
@@ -441,22 +471,23 @@ async function abrirDirecto() {
     await pc.setLocalDescription({ type: "offer", sdp: conStereo(oferta.sdp) });
     await esperarCandidatos(pc, TOPE_CANDIDATOS);
     if (!vigente() || rtc !== pc) return;
-    const r = await api("POST", conPc("/api/webrtc", pcElegida), { sdp: pc.localDescription.sdp });
-    if (!r.ok) throw new Error("oferta");
+    const r = await api("POST", conPc("/api/webrtc", pcDe()), { sdp: pc.localDescription.sdp });
+    if (!r.ok) throw new ErrorDirecto(invitado ? await mensajeDe(r) : "oferta");
     const { sdp } = await r.json();
     if (!vigente() || rtc !== pc) return;
     await pc.setRemoteDescription({ type: "answer", sdp });
-  } catch {
-    if (vigente() && (rtc === pc || pc === null)) caerAlStream();
+  } catch (e) {
+    if (vigente() && (rtc === pc || pc === null)) { motivoDirecto = e instanceof ErrorDirecto && invitado ? e.message : ""; caerAlStream(); }
   }
 }
+class ErrorDirecto extends Error {}
 function estadoDirecto(pc, mia) {
   if (mia !== generacion || !escuchando) return;
   const e = pc.connectionState;
   if (e === "connected") {
     clearTimeout(timerPlazo); clearTimeout(timerCaida);
-    clearTimeout(timerEstable); timerEstable = setTimeout(() => { reintentoDirecto = false; }, 60000);   // estable un rato: otra caída vuelve a intentar
-    sinAudio = false; ponerVia("directo");
+    clearTimeout(timerEstable); timerEstable = setTimeout(() => { reintentoDirecto = false; intentoInv = 0; }, 60000);   // estable un rato: otra caída vuelve a intentar
+    sinAudio = false; reconectando = false; pintarFranjaInvitado(); ponerVia("directo");
   } else if (e === "disconnected") {
     clearTimeout(timerCaida); timerCaida = setTimeout(() => { if (mia === generacion) caidaDirecto(); }, CAIDA_DIRECTO);
   } else if (e === "failed" || e === "closed") caidaDirecto();
@@ -464,16 +495,44 @@ function estadoDirecto(pc, mia) {
 // Se cayó a mitad: un intento más de lo directo y, si no, el stream.
 function caidaDirecto() {
   if (!escuchando) return;
+  if (invitado) { reconectarInvitado(); return; }
   if (reintentoDirecto || !quiereDirecto()) { caerAlStream(); return; }
   reintentoDirecto = true;
   empezarEstatica(); esperandoAudio = true;
   abrirDirecto();
 }
+// El invitado no tiene stream: si lo directo no conecta o se cae, avisa que reconecta y vuelve a probar con esperas crecientes
+// (2 s, 5 s, 15 s y cada 30 s) mientras la invitación valga. Hay un solo reintento pendiente a la vez: cada intento nuevo
+// (`cerrarDirecto`) cancela el que esperaba. Un 401 (`invitacionTerminada`) corta todo.
+function reconectarInvitado() {
+  if (!escuchando || !invitado || invitacionTermino) return;
+  cerrarDirecto();
+  ponerVia("conectando"); reconectando = true; pintarFranjaInvitado();
+  const espera = esperaReintento(intentoInv++);
+  timerReintentoInv = setTimeout(() => { if (escuchando && invitado && !invitacionTermino) abrirAudioInvitado(); }, espera);
+}
+function abrirAudioInvitado() {
+  cerrarDirecto(); cerrarStream();
+  ponerVia("conectando");
+  if (!window.RTCPeerConnection) { motivoDirecto = "este navegador no puede recibir el audio directo"; reconectando = true; pintarFranjaInvitado(); return; }
+  if (!usarWebrtc(radioDe(), entornoWebrtc(), WEBRTC_EN_IOS, true)) {      // la radio todavía no está lista (o no ofrece audio directo)
+    motivoDirecto = radioDe() && enLinea && radioDe().webrtc !== true ? "esta radio no ofrece audio directo" : ""; reconectarInvitado(); return;
+  }
+  abrirDirecto();
+}
+function pintarFranjaInvitado() {
+  const caja = $("franja-invitado");
+  let texto = "";
+  if (!invitado || invitacionTermino) texto = "";
+  else if (reconectando) texto = "Reconectando con la radio de " + invitado.dueno + "…" + (motivoDirecto ? " (" + motivoDirecto + ")" : "");
+  else if (esIos(entornoWebrtc())) texto = AVISO_IOS_INVITADO;
+  caja.textContent = texto; caja.hidden = texto === "";
+}
 // Render corta un pedido a los 100 min y los datos móviles se caen: mientras se quiera escuchar, se reabre solo.
 // Sin la PC en línea o con el tráfico del mes cortado el sitio contesta 503: no se insiste, `actualizar` retoma cuando se pueda.
 const puedeEscuchar = () => !estado || (enLinea && !(estado.trafico && estado.trafico.cortado));
 function reabrir() {
-  if (!escuchando || via === "directo" || via === "conectando") return;
+  if (!escuchando || invitado || via === "directo" || via === "conectando") return;
   if (!puedeEscuchar()) { sinAudio = true; return; }
   setTimeout(() => { if (escuchando && !$("radio").hidden && via === "sitio") abrirStream(); }, 1000);
 }
@@ -491,12 +550,13 @@ const vigia = crearVigia(8000);
 function reconectar() {
   if (!escuchando || $("radio").hidden || !puedeEscuchar()) return;
   vigia.reiniciar(Date.now());
-  soloStream = false; reintentoDirecto = false;            // otra red: lo directo vuelve a tener su oportunidad
+  soloStream = false; reintentoDirecto = false; intentoInv = 0;            // otra red: lo directo vuelve a tener su oportunidad
+  if (invitado) { abrirAudio(); return; }                  // sin estática: sin la radio lista no hay nada que tapar
   empezarEstatica(); abrirAudio(); esperandoAudio = true;
 }
 setInterval(() => {
   // lo directo se vigila por el estado de su conexión (`estadoDirecto`); el vigía es del stream
-  if (vigia.mirar(audio.currentTime, Date.now(), escuchando && via === "sitio" && !sinAudio && !$("radio").hidden && puedeEscuchar())) reconectar();
+  if (vigia.mirar(audio.currentTime, Date.now(), escuchando && !invitado && via === "sitio" && !sinAudio && !$("radio").hidden && puedeEscuchar())) reconectar();
 }, 1000);
 addEventListener("online", reconectar);
 if (navigator.connection && navigator.connection.addEventListener) {
@@ -521,7 +581,7 @@ function alternar() {
   if (!escuchando && estado) { const p = puedeSintonizar(estado); if (!p.ok) { aviso(conMayuscula(p.motivo)); return; } }     // sin receptor no hay música
   escuchando = !escuchando; cerradoPorVolumen = false;
   if (escuchando && volumen === 0) { volumen = volumenAlEscuchar(volumen); guardar("volumen", volumen); pintarVolumen(); }
-  if (escuchando) { soloStream = false; reintentoDirecto = false; aplicarVolumen(); abrirAudio(); if (volumenNativo) { const e = prepararEstatica(); if (e) e.ctx.suspend().catch(() => {}); } } else { pararEstatica(); cerrarAudio(); }
+  if (escuchando) { soloStream = false; reintentoDirecto = false; intentoInv = 0; aplicarVolumen(); abrirAudio(); if (volumenNativo) { const e = prepararEstatica(); if (e) e.ctx.suspend().catch(() => {}); } } else { pararEstatica(); cerrarAudio(); }
   pintarReproduccion();
 }
 
@@ -583,8 +643,19 @@ async function api(metodo, ruta, cuerpo, cabeceras) {
   const opciones = { method: metodo, headers: { ...cabeceras } };
   if (metodo === "POST") { opciones.headers["Content-Type"] = "application/json"; opciones.body = JSON.stringify(cuerpo || {}); }
   const r = await fetch(ruta, opciones);
-  if (r.status === 401) { sinAcceso(); throw new Error("sin acceso"); }
+  if (r.status === 401) { await sinAccesoPor(r); throw new Error("sin acceso"); }
   return r;
+}
+// Un 401 de un invitado (o de quien tenía una cookie de invitado) es que la invitación venció o la cortaron: se corta todo
+// y no se reintenta. Cualquier otro 401 es la sesión de la cuenta.
+async function sinAccesoPor(r) {
+  let termino = !!invitado;
+  if (!termino) { try { termino = (await r.clone().json()).error === "la invitación terminó"; } catch {} }
+  if (termino) invitacionTerminada(); else sinAcceso();
+}
+function invitacionTerminada() {
+  invitacionTermino = true; mensajeEntrar = INVITACION_TERMINO; deInvitacion = true;
+  sinAcceso();
 }
 async function mensajeDe(r) { try { return (await r.json()).error || "no se pudo"; } catch { return "no se pudo"; } }
 function sinAcceso() {
@@ -597,7 +668,11 @@ function mostrar(adentro) {
   const antes = $("radio").hidden;
   document.body.classList.toggle("login", !adentro);
   $("entrar").hidden = adentro; $("radio").hidden = !adentro; $("menu-btn").hidden = !adentro; $("salir").hidden = !adentro;
-  if (!adentro) { $("menu").hidden = true; $("social").hidden = true; cerrarSumar(); setAmbiente(null); $("error-entrar").textContent = mensajeEntrar; }
+  if (!adentro) {
+    $("menu").hidden = true; $("social").hidden = true; cerrarSumar(); setAmbiente(null); $("error-entrar").textContent = mensajeEntrar;
+    $("entrar-texto").hidden = deInvitacion; $("entrar-invitado").hidden = !deInvitacion;
+    $("cartel-invitado").hidden = true; $("franja-invitado").hidden = true;
+  }
   else { if (mensajeEntrar) { aviso(mensajeEntrar); mensajeEntrar = ""; } if (antes) medir(); }
 }
 async function salir() {
@@ -697,13 +772,13 @@ function alCambiarMostrada() { const i = idxMostrada(); if (i !== mostrada) { mo
 
 function pintarTextos() {
   const radio = estado && estado.receptor && estado.receptor.radio, nombre = nombres[mostrada];
-  $("nombre").textContent = nombre || (estado ? "Sin emisoras" : "…");
+  $("nombre").textContent = nombre || (invitado ? "Sin señal" : estado ? "Sin emisoras" : "…");
   const sinPremium = !!nombre && disponibles[nombre] === false;
   $("nombre").classList.toggle("no-disponible", sinPremium);
   let tema = "";
   if (sinPremium) tema = SOLO_PREMIUM;
   else if (estado && estado.trafico && estado.trafico.cortado) tema = "Se terminó el audio de este mes";
-  else if (estado && !enLinea) tema = "Tu PC está apagada o desconectada" + (radio && !nombre ? " (lo último: " + radio.estacion + ")" : "");
+  else if (estado && !enLinea) tema = (invitado ? "La radio de " + invitado.dueno + " está fuera de línea" : "Tu PC está apagada o desconectada") + (radio && !nombre ? " (lo último: " + radio.estacion + ")" : "");
   else if (radio && !radio.encendida) tema = "Radio apagada · estática";
   else if (radio && nombre && !esLaQueSuena(radio, dialUsuario, nombre, usuario)) tema = "Sintonizando…";
   else if (radio) tema = textoPista(radio);
@@ -730,6 +805,7 @@ function setAmbiente(url) {
 
 /* ---------- cambiar de emisora: la pantalla se mueve en el acto, el pedido va de a uno y solo el último destino ---------- */
 function elegir(nuevoObjetivo) {
+  if (!puedeDial()) return;          // un invitado sin control no cambia de emisora
   const p = puedeSintonizar(estado);
   if (estado && !p.ok) { aviso(conMayuscula(p.motivo)); volverAlServidor(); return; }
   objetivo = nuevoObjetivo; anim();
@@ -749,7 +825,7 @@ async function despachar() {
   if (enviando) { reenviar = true; return; }
   enviando = true; pendiente = { clave, hasta: Date.now() + 6000 };
   try {
-    const r = await api("POST", conPc("/api/sintonizar", pcElegida), { usuario: dialUsuario, estacion: nombre });
+    const r = await api("POST", conPc("/api/sintonizar", pcDe()), { usuario: dialUsuario, estacion: nombre });
     if (r.ok) {
       confirmada = clave;
       if (escuchando) reabrirAlSintonizar();
@@ -775,6 +851,7 @@ const emisoraDeCadena = (dueno, nombre) => { const c = cadenas && cadenas.cadena
 
 // Tocar una emisora de la lista (o "ir ahí" en Ahora): se sintoniza en tu receptor, sea de tu cadena o de otra.
 async function sintonizarEn(dueno, nombre) {
+  if (!puedeDial()) return;
   const p = puedeSintonizar(estado);
   if (!p.ok) { aviso(conMayuscula(p.motivo)); return; }          // sin receptor no se manda nada
   if (esLaQueSuena(radioDe(), dueno, nombre, usuario)) { aviso("Esa ya está sonando"); return; }
@@ -783,7 +860,7 @@ async function sintonizarEn(dueno, nombre) {
   if (enviando) { aviso("Esperá, se está cambiando de emisora"); return; }
   clearTimeout(timerEnvio); hayTimer = false; enviando = true; empezarEstatica();
   try {
-    const r = await api("POST", conPc("/api/sintonizar", pcElegida), { usuario: dueno, estacion: nombre });
+    const r = await api("POST", conPc("/api/sintonizar", pcDe()), { usuario: dueno, estacion: nombre });
     if (r.ok) {
       confirmada = claveDe(dueno, nombre); pendiente = { clave: confirmada, hasta: Date.now() + 6000 };
       if (escuchando) reabrirAlSintonizar();
@@ -798,7 +875,7 @@ async function saltarTema() {
   if (!puedeSaltar(estado, escuchando) || saltando) return;
   saltando = true; empezarEstatica();
   try {
-    const r = await api("POST", conPc("/api/saltar", pcElegida), {});
+    const r = await api("POST", conPc("/api/saltar", pcDe()), {});
     if (r.ok) { if (escuchando) reabrirAlSintonizar(); actualizar(); }
     else { pararEstatica(); aviso(await mensajeDe(r)); }
   } catch { pararEstatica(); }
@@ -1030,6 +1107,7 @@ document.addEventListener("click", (e) => { if (!$("menu").hidden && !e.target.c
 const consultas = { presencia: { ruta: "/api/presencia", etag: null }, cadenas: { ruta: "/api/cadenas", etag: null } };
 let socialIniciado = false;
 async function consultar(cual) {
+  if (invitado && (cual === "presencia" || !invitado.control)) return;       // un invitado no ve la presencia, y solo con control las cadenas
   const c = consultas[cual];
   try {
     const r = await api("GET", c.ruta, undefined, c.etag ? { "If-None-Match": c.etag } : undefined);
@@ -1065,7 +1143,7 @@ function pintarEmisora(dueno, e, sonando, libre) {
 // Se repinta solo si algo cambió: llegan cada 3 s y no pueden sacarle el foco a nadie.
 function pintarSocial() {
   const caja = $("social");
-  if (!estado || !usuario) { caja.hidden = true; return; }
+  if (!estado || !usuario || invitado) { caja.hidden = true; return; }       // un invitado no ve la presencia ni las cadenas
   const radio = radioDe();
   const firma = JSON.stringify([rutaCadena, usuario, presencia, cadenas, radio && claveRadio(radio), radio && radio.spotify,
                                 estado.receptor && estado.receptor.pc]);      // el `spotify` de la PC elegida decide qué emisoras se ven en gris
@@ -1146,20 +1224,26 @@ async function actualizar(primera) {
   ultimoEstado = Date.now();
   let e;
   try {
-    const [r] = await Promise.all([api("GET", conPc("/api/estado", pcElegida)), primera === true && !cadenas ? consultar("cadenas") : null]);
+    const [r] = await Promise.all([api("GET", conPc("/api/estado", pcDe())), primera === true && !cadenas ? consultar("cadenas") : null]);
     if (!r.ok) { if (pcElegida && (r.status === 404 || r.status === 400)) { olvidarPc(); return actualizar(primera); } return; }     // la PC guardada ya no es de la cuenta
     e = await r.json();
   } catch { return; }
-  if (pcElegida && !(e.receptores || []).some((pc) => String(pc.pc) === pcElegida)) { olvidarPc(); return actualizar(primera); }
+  if (invitacionTermino) return;       // el sitio ya dijo que la invitación terminó (un pedido en vuelo no la revive)
+  invitado = e.invitado || null;
+  document.body.classList.toggle("invitado", !!invitado); document.body.classList.toggle("sin-control", !!invitado && !invitado.control);
+  if (!invitado && pcElegida && !(e.receptores || []).some((pc) => String(pc.pc) === pcElegida)) { olvidarPc(); return actualizar(primera); }
   mostrar(true);
-  estado = e; usuario = e.usuario || ""; enLinea = !!(e.receptor && e.receptor.en_linea);
-  pintarPcs(e.receptores || [], e.receptor);
-  $("nueva-btn").hidden = $("nueva-menu").hidden = !hayPublicadora(e);       // crear emisoras: solo con una PC que publica
-  pintarTrafico(e.trafico);
-  pintarPiezas(e.piezas);
+  estado = e; usuario = invitado ? invitado.usuario : (e.usuario || ""); enLinea = !!(e.receptor && e.receptor.en_linea);
+  if (invitado) pintarInvitado();
+  else {
+    pintarPcs(e.receptores || [], e.receptor);
+    $("nueva-btn").hidden = $("nueva-menu").hidden = !hayPublicadora(e);       // crear emisoras: solo con una PC que publica
+    pintarTrafico(e.trafico);
+    pintarPiezas(e.piezas);
+  }
   if (sinAudio && escuchando && puedeEscuchar()) { sinAudio = false; abrirAudio(); }     // volvió la PC o el mes: retoma el audio
   const cal = (e.calidades && e.calidades.length ? e.calidades : [32, 64, 96, 160]);
-  if (JSON.stringify(cal) !== firmaCal) { firmaCal = JSON.stringify(cal); pintarCalidades(cal); }
+  if (!invitado && JSON.stringify(cal) !== firmaCal) { firmaCal = JSON.stringify(cal); pintarCalidades(cal); }
   const radio = e.receptor && e.receptor.radio;
   if (radio) {
     aplicarRadio(primera);
@@ -1176,8 +1260,14 @@ async function actualizar(primera) {
   iniciarSocial();
   mostrada = -1; alCambiarMostrada();
 }
+// El cartel de quién presta la radio y hasta cuándo vale la invitación (todo con textContent: el nombre lo puso el dueño).
+function pintarInvitado() {
+  $("cartel-invitado").textContent = "Radio de " + invitado.dueno + " · " + textoVence(invitado.vence_en);
+  $("cartel-invitado").hidden = false;
+  pintarFranjaInvitado();
+}
 function iniciarSocial() {
-  if (!socialIniciado) { socialIniciado = true; consultar("presencia"); if (!cadenas) consultar("cadenas"); }
+  if (!socialIniciado) { socialIniciado = true; consultar("presencia"); if (!cadenas) consultar("cadenas"); }      // (con un invitado, `consultar` filtra)
   pintarSocial();
 }
 
@@ -1199,7 +1289,7 @@ setInterval(() => {
   if (document.hidden && Date.now() - ultimoEstado < 15000) return;
   actualizar();
 }, 3000);
-setInterval(() => { if (aLaVista()) consultar("presencia"); }, 3000);
+setInterval(() => { if (aLaVista()) consultar("presencia"); }, 3000);       // (con un invitado, `consultar` no pide lo que no puede)
 setInterval(() => { if (aLaVista()) consultar("cadenas"); }, 15000);
 document.addEventListener("visibilitychange", () => { if (aLaVista()) { actualizar(); consultar("presencia"); consultar("cadenas"); } });
 </script>
