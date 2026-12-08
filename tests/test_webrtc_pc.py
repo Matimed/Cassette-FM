@@ -9,8 +9,8 @@ import pytest
 
 from cassette_fm import webrtc_pc
 from cassette_fm.lan_stream import CodificadorNoDisponible, FUENTE_ESTATICA, FUENTE_MONITOR
-from cassette_fm.webrtc_pc import (BYTES_CUADRO, ErrorWebRTC, ReceptorWebRTC, SIN_WEBRTC, comando_gst, validar_ice_servers,
-                                   validar_oferta)
+from cassette_fm.webrtc_pc import (BYTES_CUADRO, ErrorWebRTC, ReceptorWebRTC, SIN_WEBRTC, comando_gst, solo_relevo_pc,
+                                   validar_ice_servers, validar_oferta)
 
 OFERTA = ("v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n"
           "c=IN IP4 0.0.0.0\r\na=recvonly\r\na=rtpmap:111 opus/48000/2\r\n")
@@ -180,7 +180,7 @@ def _pc_web():
     return aiortc.RTCPeerConnection(aiortc.RTCConfiguration(iceServers=[]))     # sin STUN: nada sale de la máquina
 
 
-async def _web(receptor, ice_servers=None):
+async def _web(receptor, ice_servers=None, **kw):
     """Una «web»: un RTCPeerConnection de aiortc que ofrece recibir audio y negocia contra el receptor."""
     web = _pc_web()
     web.addTransceiver("audio", direction="recvonly")
@@ -188,7 +188,7 @@ async def _web(receptor, ice_servers=None):
     web.on("track", pistas.put_nowait)
     await web.setLocalDescription(await web.createOffer())
     loop = asyncio.get_running_loop()
-    respuesta = await loop.run_in_executor(None, lambda: receptor.responder(web.localDescription.sdp, ice_servers))
+    respuesta = await loop.run_in_executor(None, lambda: receptor.responder(web.localDescription.sdp, ice_servers, **kw))
     await web.setRemoteDescription(aiortc.RTCSessionDescription(respuesta, "answer"))
     return web, await asyncio.wait_for(pistas.get(), 5), respuesta
 
@@ -546,3 +546,270 @@ def test_cada_paquete_suma_los_encabezados_que_bytes_sent_no_cuenta(receptor):
     _con_pc(receptor, reporte=reporte)
     assert receptor.bytes_turn_desde_ultima() == 10_000 + 100 * webrtc_pc.SOBRECARGA_POR_PAQUETE
     assert webrtc_pc.SOBRECARGA_POR_PAQUETE >= 52            # IPv6 (40) + UDP (8) + ChannelData de TURN (4)
+
+
+# --- invitados: cupo aparte, cortes, vencimiento y solo relevo ---
+
+def _sdp(*lineas):
+    return "v=0\r\no=- 1 2 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\n" + "".join(l + "\r\n" for l in lineas)
+
+
+HOST = "a=candidate:1 1 UDP 2130706431 192.168.1.20 50000 typ host"
+SRFLX = "a=candidate:2 1 UDP 1694498815 203.0.113.7 50001 typ srflx raddr 192.168.1.20 rport 50000"
+RELAY = "a=candidate:3 1 UDP 16777215 198.51.100.4 60000 typ relay raddr 0.0.0.0 rport 0"
+
+
+def test_solo_relevo_pc():
+    # los mismos casos que `test_solo_relevo` del sitio (relay/tests/test_relay_invitaciones.py): son dos copias de una regla
+    entrada = _sdp("m=audio 9 UDP/TLS/RTP/SAVPF 111", "c=IN IP4 0.0.0.0", "a=sendonly", HOST, SRFLX, RELAY,
+                   "a=end-of-candidates")
+    esperada = _sdp("m=audio 9 UDP/TLS/RTP/SAVPF 111", "c=IN IP4 0.0.0.0", "a=sendonly", RELAY, "a=end-of-candidates")
+    assert solo_relevo_pc(entrada) == esperada
+    assert solo_relevo_pc(_sdp("m=audio 9 UDP/TLS/RTP/SAVPF 111", HOST, SRFLX)) is None
+    assert solo_relevo_pc(_sdp("m=audio 9 UDP/TLS/RTP/SAVPF 111", "a=sendonly")) is None
+
+
+def test_solo_relevo_pc_no_se_deja_enganar_por_el_texto():
+    engano = "a=candidate:1 1 UDP 2130706431 192.168.1.20 50000 typ host raddr typ relay"
+    roto = "a=candidate:1 1 UDP 2130706431"
+    otro = "a=candidate:1 1 UDP 1 198.51.100.4 6000 typ relayed"
+    assert solo_relevo_pc(_sdp("m=audio 9 UDP/TLS/RTP/SAVPF 111", engano, roto, otro)) is None
+    assert solo_relevo_pc(_sdp("m=audio 9 UDP/TLS/RTP/SAVPF 111", engano, RELAY)).count("a=candidate:") == 1
+    assert "192.168.1.20" not in solo_relevo_pc(_sdp("m=audio 9 UDP/TLS/RTP/SAVPF 111", engano, RELAY))
+
+
+def test_solo_relevo_pc_borra_las_direcciones_de_la_pc():
+    relay = "a=candidate:3 1 UDP 16777215 198.51.100.4 60000 typ relay raddr 192.168.1.20 rport 50000"
+    salida = solo_relevo_pc(_sdp("m=audio 9 UDP/TLS/RTP/SAVPF 111", "c=IN IP4 192.168.1.20",
+                                 "a=rtcp:9 IN IP4 192.168.1.20", relay))
+    assert "192.168.1.20" not in salida and "50000" not in salida
+    assert "c=IN IP4 0.0.0.0" in salida and "typ relay raddr 0.0.0.0 rport 0" in salida
+    assert "198.51.100.4 60000 typ relay" in salida
+
+
+def test_solo_relevo_pc_una_sola_marca_de_fin_por_seccion():
+    entrada = _sdp("m=audio 9 UDP/TLS/RTP/SAVPF 111", RELAY, "a=end-of-candidates", "a=end-of-candidates")
+    assert solo_relevo_pc(entrada).count("a=end-of-candidates") == 1
+
+
+@pytest.fixture
+def con_relevo(monkeypatch):
+    """Sin un TURN de verdad la PC no consigue candidatos de relevo: para probar cupos y cortes con aiortc real se deja pasar."""
+    monkeypatch.setattr(webrtc_pc, "solo_relevo_pc", lambda sdp: sdp)
+
+
+def _en_hilo(funcion):
+    return asyncio.get_running_loop().run_in_executor(None, funcion)
+
+
+def test_el_maximo_de_invitados_por_defecto_es_tres(banco):
+    assert banco.receptor()._max_invitados == 3 == webrtc_pc.MAX_INVITADOS
+
+
+def test_cupo_de_invitados_rechaza_sin_sacar(banco, con_relevo):
+    receptor = banco.receptor(max_invitados=2)
+
+    async def prueba():
+        webs = []
+        try:
+            webs.append((await _web(receptor, invitacion=7))[0])
+            webs.append((await _web(receptor, invitacion=9))[0])
+            with pytest.raises(ErrorWebRTC) as e:
+                await _web(receptor, invitacion=9)
+            assert str(e.value) == "la radio no tiene lugar para más invitados"
+            assert receptor.invitados() == {7: 1, 9: 1} and receptor.cantidad_oyentes() == 2
+            assert all(w.connectionState != "closed" for w in webs)
+        finally:
+            for web in webs:
+                await web.close()
+    try:
+        correr(prueba())
+    finally:
+        receptor.cerrar()
+
+
+def test_el_cupo_de_invitados_se_mira_antes_de_despertar_a_la_radio(banco, con_relevo):
+    receptor = banco.receptor(max_invitados=0)
+    try:
+        with pytest.raises(ErrorWebRTC, match="no tiene lugar para más invitados"):
+            receptor.responder(OFERTA, [], invitacion=7)
+        assert banco.avisos == 0 and banco.procesos == []
+    finally:
+        receptor.cerrar()
+
+
+def test_la_cuenta_no_saca_invitados_ni_al_reves(banco, con_relevo):
+    receptor = banco.receptor(max_conexiones=2, max_invitados=2)
+
+    async def prueba():
+        webs = []
+        try:
+            cuenta1 = (await _web(receptor))[0]
+            webs.append(cuenta1)
+            webs.append((await _web(receptor, invitacion=7))[0])
+            webs.append((await _web(receptor, invitacion=9))[0])
+            cuenta2 = (await _web(receptor))[0]
+            webs.append(cuenta2)
+            assert receptor.cantidad_oyentes() == 4
+            cuenta3 = (await _web(receptor))[0]          # la tercera de la cuenta saca a la más vieja DE LA CUENTA
+            webs.append(cuenta3)
+            assert receptor.cantidad_oyentes() == 4 and receptor.invitados() == {7: 1, 9: 1}
+            assert await _en_hilo(lambda: esperar(lambda: cuenta1.connectionState in ("closed", "failed")
+                                                  or cuenta1.iceConnectionState == "closed", 15))
+            assert webs[1].connectionState != "closed" and webs[2].connectionState != "closed"
+        finally:
+            for web in webs:
+                await web.close()
+    try:
+        correr(prueba())
+    finally:
+        receptor.cerrar()
+
+
+def test_cortar_invitacion_cierra_solo_las_suyas(banco, con_relevo):
+    receptor = banco.receptor()
+
+    async def prueba():
+        webs = []
+        try:
+            web7a = (await _web(receptor, invitacion=7))[0]
+            web7b = (await _web(receptor, invitacion=7))[0]
+            web9 = (await _web(receptor, invitacion=9))[0]
+            cuenta = (await _web(receptor))[0]
+            webs += [web7a, web7b, web9, cuenta]
+            assert receptor.invitados() == {7: 2, 9: 1}
+            await _en_hilo(lambda: receptor.cortar_invitacion(7))        # desde otro hilo, como el puente
+            assert await _en_hilo(lambda: esperar(lambda: receptor.invitados() == {9: 1}, 15))
+            assert receptor.cantidad_oyentes() == 2
+            assert await _en_hilo(lambda: esperar(lambda: web7a.connectionState in ("closed", "failed")
+                                                  or web7a.iceConnectionState == "closed", 15))
+        finally:
+            for web in webs:
+                await web.close()
+    try:
+        correr(prueba())
+    finally:
+        receptor.cerrar()
+
+
+def test_conservar_invitaciones_cierra_las_demas(banco, con_relevo):
+    receptor = banco.receptor(max_invitados=5)
+
+    async def prueba():
+        webs = []
+        try:
+            for inv in (7, 7, 9, 11):
+                webs.append((await _web(receptor, invitacion=inv))[0])
+            webs.append((await _web(receptor))[0])
+            await _en_hilo(lambda: receptor.conservar_invitaciones({9}))
+            assert await _en_hilo(lambda: esperar(lambda: receptor.invitados() == {9: 1}, 15))
+            assert receptor.cantidad_oyentes() == 2           # la de la cuenta sigue
+            await _en_hilo(lambda: receptor.conservar_invitaciones(set()))
+            assert await _en_hilo(lambda: esperar(lambda: receptor.invitados() == {}, 15))
+            assert receptor.cantidad_oyentes() == 1
+        finally:
+            for web in webs:
+                await web.close()
+    try:
+        correr(prueba())
+    finally:
+        receptor.cerrar()
+
+
+def test_cortar_sin_conexiones_ni_loop_no_hace_nada(receptor):
+    receptor.cortar_invitacion(7)
+    receptor.conservar_invitaciones({1})
+    assert receptor._loop is None
+
+
+def test_una_oferta_de_una_invitacion_ya_cortada_se_rechaza(banco, con_relevo):
+    """Un corte que llega mientras la oferta se negocia (o un poco antes) no puede dejar la conexión abierta."""
+    receptor = banco.receptor()
+
+    async def prueba():
+        receptor.cortar_invitacion(7)
+        with pytest.raises(ErrorWebRTC, match="la invitación terminó"):
+            await _web(receptor, invitacion=7)
+        assert receptor.cantidad_oyentes() == 0
+    try:
+        correr(prueba())
+    finally:
+        receptor.cerrar()
+
+
+def test_vence_en_cierra_sola(banco, con_relevo):
+    receptor = banco.receptor()
+
+    async def prueba():
+        web = (await _web(receptor, invitacion=7, vence_en=0.2))[0]
+        otra = (await _web(receptor, invitacion=9))[0]            # sin vencimiento
+        try:
+            assert await _en_hilo(lambda: esperar(lambda: receptor.invitados() == {9: 1}, 5))
+        finally:
+            await web.close()
+            await otra.close()
+    try:
+        correr(prueba())
+    finally:
+        receptor.cerrar()
+
+
+def test_invitados_por_id(banco, con_relevo):
+    receptor = banco.receptor()
+
+    async def prueba():
+        webs = []
+        try:
+            for inv in (7, 7, 9):
+                webs.append((await _web(receptor, invitacion=inv))[0])
+            webs.append((await _web(receptor))[0])
+            assert receptor.invitados() == {7: 2, 9: 1}
+            assert receptor.cantidad_oyentes() == 4              # la presencia muestra al dueño: cuentan todas
+        finally:
+            for web in webs:
+                await web.close()
+    try:
+        correr(prueba())
+    finally:
+        receptor.cerrar()
+
+
+def test_invitado_sin_relevo_falla(banco):
+    """Sin TURN la respuesta no tiene ningún candidato de relevo: la oferta falla con un texto fijo y no queda nada abierto."""
+    receptor = banco.receptor()
+    try:
+        async def prueba():
+            with pytest.raises(ErrorWebRTC) as e:
+                await _web(receptor, [], invitacion=7)
+            assert str(e.value) == "no se pudo armar la conexión por TURN"
+        correr(prueba())
+        assert receptor.cantidad_oyentes() == 0 and receptor.invitados() == {}
+    finally:
+        receptor.cerrar()
+
+
+@pytest.mark.parametrize("invitacion", [0, -3, "7", 7.0, True, [7]])
+def test_una_invitacion_que_no_es_un_entero_positivo_se_rechaza(banco, invitacion):
+    receptor = banco.receptor()
+    try:
+        with pytest.raises(ErrorWebRTC, match="invitación"):
+            receptor.responder(OFERTA, [], invitacion=invitacion)
+        assert banco.avisos == 0
+    finally:
+        receptor.cerrar()
+
+
+@pytest.mark.parametrize("vence_en", [0, -1, "5", True, float("inf"), float("nan")])
+def test_un_vencimiento_que_no_es_un_numero_positivo_se_rechaza(banco, vence_en):
+    receptor = banco.receptor()
+    try:
+        with pytest.raises(ErrorWebRTC, match="vencimiento"):
+            receptor.responder(OFERTA, [], invitacion=7, vence_en=vence_en)
+    finally:
+        receptor.cerrar()
+
+
+def test_las_conexiones_de_invitados_suman_a_los_bytes_de_turn(receptor):
+    conexion = _con_pc(receptor, enviados=40_000, local="relay", remoto="relay")
+    conexion.invitacion = 7
+    assert receptor.bytes_turn_desde_ultima() == 80_000

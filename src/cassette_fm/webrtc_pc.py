@@ -11,11 +11,19 @@ Todo lo que llega del sitio es dato no confiable: la oferta se valida (texto, �
 `sendonly` y no se aceptan canales de datos. Las credenciales de TURN no se escriben en ningún log.
 
 El sitio cuenta contra un tope los bytes que pasan por el TURN de Cloudflare (se factura): `bytes_turn_desde_ultima` suma lo
-que esta PC mandó por pares de conexión que pasan por TURN desde la última lectura y el puente lo informa cada minuto."""
+que esta PC mandó por pares de conexión que pasan por TURN desde la última lectura y el puente lo informa cada minuto (las
+conexiones de invitados cuentan igual que las de la cuenta).
+
+Invitados (gente sin cuenta con un link del dueño): cada conexión lleva la marca de su invitación. Tienen su cupo aparte
+(`max_invitados`: uno de más se rechaza sin sacar a nadie) y nunca le quitan el lugar a la cuenta ni al revés. Se cierran
+con `cortar_invitacion` (el aviso del sitio), con `conservar_invitaciones` (la lista de vigentes al reconectarse el puente) o
+solos a los `vence_en` segundos, por si el aviso no llega. Su respuesta SDP sale solo con candidatos de relevo
+(`solo_relevo_pc`), así ni el invitado ve la IP de esta PC ni al revés; sin candidato de relevo la oferta falla."""
 import asyncio
 import functools
 import importlib.util
 import logging
+import math
 import re
 import subprocess
 import threading
@@ -31,6 +39,9 @@ logging.getLogger("aioice").setLevel(logging.WARNING)
 
 MAX_SDP_BYTES = 16 * 1024
 MAX_CONEXIONES = 4
+MAX_INVITADOS = 3
+SIN_LUGAR_PARA_INVITADOS = "la radio no tiene lugar para más invitados"
+_SEGUNDOS_DE_CORTE_RECORDADO = 600.0   # cuánto se acuerda una invitación cortada, para las ofertas que negociaban en ese momento
 MAX_ICE_SERVERS = 4
 _MAX_URLS_POR_SERVIDOR = 8          # como el sitio: Cloudflare da 6 URLs de TURN en un servidor
 _MAX_URL = 256
@@ -107,6 +118,72 @@ def validar_ice_servers(valor) -> list[dict]:
             servidor[campo] = dato
         servidores.append(servidor)
     return servidores
+
+
+# --- solo candidatos de relevo (copia de `cassette_relay.invitaciones.solo_relevo`: el relay y la PC no se importan) ---
+
+_LINEA_CON_DIRECCION = re.compile(r"(.*?\bIN) (IP4|IP6) \S+")
+
+
+def _sin_direccion(texto: str) -> str:
+    """Una línea `… IN IP4 <dirección>` (`c=`, `o=`, `a=rtcp:`) con la dirección en cero: es la propia de quien armó el SDP."""
+    partes = _LINEA_CON_DIRECCION.fullmatch(texto)
+    if partes is None:
+        return texto
+    return f"{partes[1]} {partes[2]} {'0.0.0.0' if partes[2] == 'IP4' else '::'}"
+
+
+def _candidato_de_relevo(texto: str) -> str | None:
+    """El candidato si su tipo declarado (el campo que sigue a `typ`, en su lugar fijo) es `relay`, con su dirección
+    relacionada en cero; None si es de otro tipo o está mal formado."""
+    campos = texto.split(" ")
+    if len(campos) < 8 or campos[6] != "typ" or campos[7] != "relay":
+        return None
+    for i in range(8, len(campos) - 1, 2):
+        if campos[i] == "raddr":
+            campos[i + 1] = "0.0.0.0"
+        elif campos[i] == "rport":
+            campos[i + 1] = "0"
+    return " ".join(campos)
+
+
+def solo_relevo_pc(sdp: str) -> str | None:
+    """El SDP solo con candidatos de relevo (`typ relay`): sin los `host` ni `srflx`, que traen la IP de esta PC, y sin las
+    direcciones propias que quedan en el `c=`, el `o=`, el `a=rtcp:` y el `raddr` de los de relevo. Una sola
+    `a=end-of-candidates` por sección. None si no queda ningún candidato de relevo (con eso no hay conexión posible).
+    Lo demás no cambia. Es la misma regla que aplica el sitio (`invitaciones.solo_relevo`): son dos capas."""
+    salida: list[str] = []
+    hay = fin_visto = False
+    for linea in sdp.splitlines(keepends=True):
+        texto = linea.rstrip("\r\n")
+        final = linea[len(texto):]
+        if texto.startswith("m="):
+            fin_visto = False
+        if texto.startswith("a=candidate:"):
+            candidato = _candidato_de_relevo(texto)
+            if candidato is None:
+                continue
+            hay = True
+            texto = candidato
+        elif texto == "a=end-of-candidates":
+            if fin_visto:
+                continue
+            fin_visto = True
+        elif texto.startswith(("c=", "o=", "a=rtcp:")):
+            texto = _sin_direccion(texto)
+        salida.append(texto + final)
+    return "".join(salida) if hay else None
+
+
+def _validar_invitacion(invitacion, vence_en) -> None:
+    if invitacion is None:
+        if vence_en is not None:
+            raise ErrorWebRTC("el vencimiento no es válido")
+        return
+    if not (type(invitacion) is int and invitacion >= 1):
+        raise ErrorWebRTC("la invitación no es válida")
+    if vence_en is not None and not (type(vence_en) in (int, float) and math.isfinite(vence_en) and vence_en > 0):
+        raise ErrorWebRTC("el vencimiento no es válido")
 
 
 # --- la fuente de PCM ---
@@ -194,9 +271,10 @@ def _bytes_enviados(reporte) -> int:
 
 
 class _Conexion:
-    def __init__(self, pc, pista):
+    def __init__(self, pc, pista, invitacion: int | None = None):
         self.pc = pc
         self.pista = pista
+        self.invitacion = invitacion              # el id de la invitación de un invitado, o None si es de la cuenta
         self.enviados = 0                         # bytes del transporte que ya se contaron (solo en el loop)
         self.tareas: list[asyncio.Task] = []      # esperas de «no se conectó» y «sigue desconectada»: solo en el loop
 
@@ -210,12 +288,13 @@ class ReceptorWebRTC:
                  lanzar: Callable[[list[str]], subprocess.Popen] = lanzar_gst, max_conexiones: int = MAX_CONEXIONES,
                  estabilidad_segundos: float = 2.0, reloj: Callable[[], float] = time.monotonic,
                  arranque_segundos: float = 1.0, segundos_desconectada: float = 30.0,
-                 segundos_para_conectar: float = 20.0):
+                 segundos_para_conectar: float = 20.0, max_invitados: int = MAX_INVITADOS):
         self._fuente_actual = fuente_actual
         self._dispositivo = dispositivo
         self._al_conectarse = al_conectarse
         self._lanzar = lanzar
-        self._max = max_conexiones
+        self._max = max_conexiones                    # las de la cuenta; las de invitados tienen su cupo aparte
+        self._max_invitados = max_invitados
         self._estabilidad = estabilidad_segundos
         self._reloj = reloj
         self._arranque = arranque_segundos
@@ -223,6 +302,7 @@ class ReceptorWebRTC:
         self._segundos_para_conectar = segundos_para_conectar
         self._lock = threading.RLock()
         self._conexiones: list[_Conexion] = []        # de la más vieja a la más nueva (las toca el loop; las lee cualquiera)
+        self._cortadas: dict[int, float] = {}         # invitaciones cortadas hace poco (reloj de `_reloj`): ya no se aceptan
         self._turn_pendiente = 0                      # bytes por TURN ya medidos que `bytes_turn_desde_ultima` todavía no entregó
         self._reservas = 0                            # ofertas en negociación: la fuente no se apaga mientras haya una
         self._proceso = None
@@ -240,17 +320,37 @@ class ReceptorWebRTC:
         return aiortc_instalado()
 
     def cantidad_oyentes(self) -> int:
-        return len(self._conexiones)             # sin el lock: la radio lo consulta bajo el suyo y no debe esperar a la fuente
+        # todas, también las de invitados (la presencia muestra al dueño escuchando); sin el lock: la radio lo consulta bajo el
+        # suyo y no debe esperar a la fuente
+        return len(self._conexiones)
+
+    def invitados(self) -> dict[int, int]:
+        """Cuántas conexiones abiertas tiene cada invitación. Sin el lock, como `cantidad_oyentes`: se lee una copia."""
+        cuenta: dict[int, int] = {}
+        for conexion in list(self._conexiones):
+            if conexion.invitacion is not None:
+                cuenta[conexion.invitacion] = cuenta.get(conexion.invitacion, 0) + 1
+        return cuenta
+
+    def _hay_lugar_para_invitados(self) -> bool:
+        return sum(1 for c in list(self._conexiones) if c.invitacion is not None) < self._max_invitados
 
     # --- la orden ---
 
-    def responder(self, sdp, ice_servers=None, timeout: float = 10.0) -> str:
+    def responder(self, sdp, ice_servers=None, timeout: float = 10.0, invitacion: int | None = None,
+                  vence_en: float | None = None) -> str:
         """Atiende una oferta y devuelve la respuesta SDP (ya con los candidatos). Bloquea hasta `timeout`. `ErrorWebRTC` con un
-        texto fijo si no se puede."""
+        texto fijo si no se puede. Con `invitacion` la conexión es de un invitado (ver el docstring del módulo); `vence_en`
+        son los segundos que le quedan a esa invitación, contados desde que llegó la oferta."""
+        inicio = time.monotonic()
         if not self.disponible:
             raise SinWebRTC()
         sdp = validar_oferta(sdp)
         servidores = validar_ice_servers(ice_servers)
+        _validar_invitacion(invitacion, vence_en)
+        if invitacion is not None and not self._hay_lugar_para_invitados():
+            raise ErrorWebRTC(SIN_LUGAR_PARA_INVITADOS)         # antes de despertar la radio; `_registrar` lo vuelve a mirar
+        vence = None if vence_en is None else inicio + vence_en
         modulos = _cargar()
         with self._lock:
             if self._cerrado:
@@ -260,7 +360,7 @@ class ReceptorWebRTC:
             self._avisar_conexion()          # despierta a la radio (antes de elegir la fuente: monitor o estática)
             self._asegurar_fuente()
             loop = self._asegurar_loop()
-            futuro = asyncio.run_coroutine_threadsafe(self._negociar(modulos, sdp, servidores), loop)
+            futuro = asyncio.run_coroutine_threadsafe(self._negociar(modulos, sdp, servidores, invitacion, vence), loop)
             try:
                 return futuro.result(timeout)
             except TimeoutError:
@@ -284,11 +384,12 @@ class ReceptorWebRTC:
         except Exception:
             _log.exception("error al avisar una conexión WebRTC a la radio")
 
-    async def _negociar(self, modulos, sdp: str, servidores: list[dict]) -> str:
+    async def _negociar(self, modulos, sdp: str, servidores: list[dict], invitacion: int | None = None,
+                        vence: float | None = None) -> str:
         configuracion = modulos.RTCConfiguration(iceServers=[modulos.RTCIceServer(**s) for s in servidores])
         pc = modulos.RTCPeerConnection(configuracion)
         pista = modulos.PistaPCM(asyncio.get_running_loop())
-        conexion = _Conexion(pc, pista)
+        conexion = _Conexion(pc, pista, invitacion)
         registrada = False
         try:
             @pc.on("datachannel")
@@ -306,26 +407,78 @@ class ReceptorWebRTC:
             pc.addTrack(pista)                    # reusa la transceiver de la oferta
             audio[0].direction = "sendonly"
             await pc.setLocalDescription(await pc.createAnswer())
-            await self._registrar(conexion)
+            respuesta = pc.localDescription.sdp
+            if invitacion is not None:
+                respuesta = solo_relevo_pc(respuesta)
+                if respuesta is None:
+                    raise ErrorWebRTC("no se pudo armar la conexión por TURN")
+            await self._registrar(conexion, vence)
             registrada = True
-            return pc.localDescription.sdp
+            return respuesta
         finally:
             if not registrada:
                 await pc.close()
                 pista.stop()
 
-    async def _registrar(self, conexion: _Conexion) -> None:
+    async def _registrar(self, conexion: _Conexion, vence: float | None = None) -> None:
+        """Anota la conexión aplicando el cupo que le toca: un invitado de más se rechaza sin sacar a nadie; la de la cuenta
+        número `max+1` saca a la más vieja de la cuenta, nunca a un invitado."""
         loop = asyncio.get_running_loop()
         while True:
             with self._lock:
-                if len(self._conexiones) < self._max:
+                if conexion.invitacion is not None:
+                    if conexion.invitacion in self._cortadas:
+                        raise ErrorWebRTC("la invitación terminó")
+                    if sum(1 for c in self._conexiones if c.invitacion is not None) >= self._max_invitados:
+                        raise ErrorWebRTC(SIN_LUGAR_PARA_INVITADOS)
                     self._conexiones.append(conexion)
                     break
-                masvieja = self._conexiones[0]
-            _log.info("WebRTC: ya hay %d conexiones; se cierra la más vieja", self._max)
+                de_la_cuenta = [c for c in self._conexiones if c.invitacion is None]
+                if len(de_la_cuenta) < self._max:
+                    self._conexiones.append(conexion)
+                    break
+                masvieja = de_la_cuenta[0]
+            _log.info("WebRTC: ya hay %d conexiones de la cuenta; se cierra la más vieja", self._max)
             await self._cerrar(masvieja)
         conexion.tareas.append(loop.create_task(self._cerrar_tras(conexion, self._segundos_para_conectar, "connected")))
+        if vence is not None:
+            conexion.tareas.append(loop.create_task(self._cerrar_al_vencer(conexion, vence)))
         _log.info("WebRTC: una conexión nueva (%d en total)", self.cantidad_oyentes())
+
+    async def _cerrar_al_vencer(self, conexion: _Conexion, vence: float) -> None:
+        await asyncio.sleep(max(0.0, vence - time.monotonic()))
+        _log.info("WebRTC: venció la invitación de una conexión; se cierra")
+        await self._cerrar(conexion)
+
+    # --- los cortes de invitaciones (los pide el puente, desde su hilo) ---
+
+    def cortar_invitacion(self, invitacion_id: int) -> None:
+        """Cierra todas las conexiones de esa invitación y no acepta más con su marca (una oferta que negociaba en este
+        momento no puede quedar abierta). Seguro desde cualquier hilo: el cierre corre en el loop de aiortc, sin esperarlo."""
+        with self._lock:
+            ahora = self._reloj()
+            self._cortadas = {i: t for i, t in self._cortadas.items() if ahora - t < _SEGUNDOS_DE_CORTE_RECORDADO}
+            self._cortadas[invitacion_id] = ahora
+            conexiones = [c for c in self._conexiones if c.invitacion == invitacion_id]
+        self._cerrar_desde_otro_hilo(conexiones)
+
+    def conservar_invitaciones(self, ids: set[int]) -> None:
+        """Cierra las conexiones de invitados cuya invitación no está en `ids` (las vigentes que informa el sitio al
+        reconectarse el puente). Las de la cuenta no se tocan. Seguro desde cualquier hilo."""
+        with self._lock:
+            conexiones = [c for c in self._conexiones if c.invitacion is not None and c.invitacion not in ids]
+        self._cerrar_desde_otro_hilo(conexiones)
+
+    def _cerrar_desde_otro_hilo(self, conexiones: list[_Conexion]) -> None:
+        with self._lock:
+            loop = None if self._cerrado else self._loop
+        if loop is None or not conexiones:
+            return
+        for conexion in conexiones:
+            try:
+                asyncio.run_coroutine_threadsafe(self._cerrar(conexion), loop)
+            except RuntimeError:                  # el loop ya se cerró
+                pass
 
     async def _cambio_de_estado(self, conexion: _Conexion) -> None:
         estado = conexion.pc.connectionState
