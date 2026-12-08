@@ -695,8 +695,8 @@ class Api:
 
     async def webrtc_ice(self, request: web.Request) -> web.Response:
         """Los `iceServers` para armar la conexión. A una cuenta: STUN y, si el sitio tiene la clave de Cloudflare, TURN con
-        credenciales de 1 h (`politica: all`). A un invitado: solo TURN, propio y de vida corta, y la web arma la conexión
-        solo por relevo (`politica: relay`); sin TURN, 503. Nunca se guardan en el navegador."""
+        credenciales de 1 h (`politica: all`). A un invitado: solo TURN, propio y de vida corta (se reusa 10 min por
+        invitación), y la web arma la conexión solo por relevo (`politica: relay`); sin TURN, 503. Nunca se guardan en el navegador."""
         invitacion = request.get(INVITACION)
         if invitacion is not None:
             if self._receptor(request) is None:         # con la PC fuera de línea no se gastan pedidos a Cloudflare
@@ -704,6 +704,8 @@ class Api:
             servidores = await request.app[TURN].ice_servers_invitado(invitacion.id)
             if servidores is None:
                 return _error(503, _SIN_TURN_PARA_INVITADOS)
+            if self._invitaciones(request).vigente(invitacion.id) is None:     # la cortaron o venció mientras tanto
+                return _error(401, "la invitación terminó")
             return web.json_response({"iceServers": servidores, "politica": "relay"}, headers={"Cache-Control": "no-store"})
         return web.json_response({"iceServers": await request.app[TURN].ice_servers(request[CUENTA].id), "politica": "all"},
                                  headers={"Cache-Control": "no-store"})
@@ -712,8 +714,8 @@ class Api:
         """Le pasa la oferta de la web al receptor elegido (o al de `?pc=`) como la orden `webrtc` y devuelve su respuesta
         `{ok, sdp}`. El sitio solo señaliza: el audio va directo de la PC al navegador. El SDP (de texto, hasta 16 KB) se
         valida acá y otra vez en la PC, y no se loguea (trae direcciones IP). 10 ofertas por minuto y por cuenta (o por
-        invitación). Las de un invitado van marcadas con su invitación, con credenciales de TURN nuevas y propias, y la
-        respuesta de la PC sale solo con candidatos de relevo."""
+        invitación). Las de un invitado van marcadas con su invitación, con credenciales de TURN propias (las mismas que
+        el `ice`, 10 min), y la respuesta de la PC sale solo con candidatos de relevo."""
         cuerpo, error = await _json(request, _MAX_CUERPO_WEBRTC)
         if error is not None:
             return error

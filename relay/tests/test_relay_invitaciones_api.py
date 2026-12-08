@@ -413,7 +413,19 @@ def test_ice_de_invitado_solo_turn(relay):
     assert status == 200 and json.loads(cuerpo) == {"iceServers": TURN_INVITADO, "politica": "relay"}
     assert headers["Cache-Control"] == "no-store" and pedidas == [fila["id"]]
     relay.pedir("GET", "/api/webrtc/ice", headers=invitado)
-    assert pedidas == [fila["id"]] * 2                       # siempre credenciales nuevas
+    assert pedidas == [fila["id"]] * 2                       # cada pedido va a `Turn`, que reusa las suyas 10 min
+
+
+def test_ice_de_invitado_cortado_durante_el_pedido_de_turn_da_401(relay):
+    _, sesion, _ = _dueno(relay)
+    fila, invitado = _invitado(relay, sesion)
+
+    async def cortando(invitacion_id):
+        await relay.app[INVITACIONES].cortar(relay.app[CUENTAS].por_usuario("ana").id, invitacion_id)
+        return TURN_INVITADO
+    relay.app[TURN].ice_servers_invitado = cortando
+    status, _, cuerpo = relay.pedir("GET", "/api/webrtc/ice", headers=invitado)
+    assert (status, json.loads(cuerpo)) == (401, {"error": "la invitación terminó"})
 
 
 def test_ice_de_invitado_sin_turn_da_503(relay):

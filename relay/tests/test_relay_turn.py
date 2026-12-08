@@ -7,7 +7,7 @@ import pytest
 
 from aiohttp import web
 
-from cassette_relay.turn import STUN, TTL_INVITADO, Turn
+from cassette_relay.turn import CACHE_INVITADO, STUN, TTL_INVITADO, Turn
 
 CLAVE_ID = "0123456789abcdef0123456789abcdef"
 TOKEN = "token-secretisimo-de-cloudflare"
@@ -304,18 +304,19 @@ def test_invitado_recibe_credenciales_propias_sin_stun():
 
     async def escenario(turn):
         primeras = await turn.ice_servers_invitado(7)
+        falso.reloj[0] += CACHE_INVITADO                        # vencida la caché, la siguiente es nueva
         segundas = await turn.ice_servers_invitado(7)
         assert primeras == [{"urls": ["turn:turn.cloudflare.com:3478?transport=udp",
                                       "turns:turn.cloudflare.com:5349?transport=tcp"],
                              "username": "usuario-1", "credential": "credencial-temporal"}]
-        assert segundas[0]["username"] == "usuario-2"            # sin caché: cada pedido es una credencial nueva
+        assert segundas[0]["username"] == "usuario-2"
         assert not any(u.startswith("stun:") for u in _urls(primeras + segundas))
     _con_servidor(falso, escenario)
     assert len(falso.pedidos) == 2
     for ruta, auth, cuerpo in falso.pedidos:
         assert ruta == f"/v1/turn/keys/{CLAVE_ID}/credentials/generate-ice-servers"
         assert auth == f"Bearer {TOKEN}" and cuerpo == {"ttl": 900, "customIdentifier": "inv-7"}
-    assert TTL_INVITADO == 900
+    assert TTL_INVITADO == 900 and CACHE_INVITADO == 600
 
 
 def test_invitado_quita_solo_las_urls_stun_de_un_servidor_mixto():
@@ -378,6 +379,7 @@ def test_tope_por_invitacion():
     async def escenario(turn):
         for _ in range(20):
             assert await turn.ice_servers_invitado(7) is not None
+            turn._cache_invitados.clear()                           # (sin caché, cada uno sería un pedido nuevo)
         assert await turn.ice_servers_invitado(7) is None          # el pedido 21 de la hora: sin llamar
         assert len(falso.pedidos) == 20
         assert await turn.ice_servers_invitado(8) is not None      # otra invitación sigue pudiendo
@@ -393,6 +395,7 @@ def test_el_tope_de_los_invitados_no_toca_el_de_las_cuentas():
     async def escenario(turn):
         for _ in range(20):
             await turn.ice_servers_invitado(7)
+            turn._cache_invitados.clear()
         assert await turn.ice_servers_invitado(7) is None
         assert (await turn.ice_servers(7))[1]["username"].startswith("usuario-")      # la cuenta 7 es otra cosa
     _con_servidor(falso, escenario)
@@ -404,6 +407,7 @@ def test_revocar_invitacion_revoca_lo_dado():
 
     async def escenario(turn):
         await turn.ice_servers_invitado(7)
+        falso.reloj[0] += CACHE_INVITADO
         await turn.ice_servers_invitado(7)
         await turn.ice_servers_invitado(9)                      # de otra invitación: no se toca
         await turn.revocar_invitacion(7)
@@ -481,3 +485,115 @@ def test_las_cuentas_no_cambian():
     _con_servidor(falso, escenario)
     assert falso.pedidos[0][2] == {"ttl": 3600, "customIdentifier": "7"}
     assert falso.pedidos[1][2] == {"ttl": 900, "customIdentifier": "inv-7"}
+
+
+# --- caché por invitación (600 s: las credenciales viven 900 s) ---
+
+def test_invitado_reusa_sus_credenciales_hasta_los_600_s():
+    falso = CloudflareConRevocacion()
+
+    async def escenario(turn):
+        primeras = await turn.ice_servers_invitado(7)
+        for _ in range(50):                                     # el ice, la oferta y los reintentos de la web
+            assert await turn.ice_servers_invitado(7) == primeras
+        assert len(falso.pedidos) == 1
+        falso.reloj[0] += CACHE_INVITADO - 1
+        assert await turn.ice_servers_invitado(7) == primeras   # a los 599 s siguen
+        falso.reloj[0] += 1
+        nuevas = await turn.ice_servers_invitado(7)             # a los 600 s se piden otras
+        assert nuevas[0]["username"] == "usuario-2" and len(falso.pedidos) == 2
+        assert (await turn.ice_servers_invitado(8))[0]["username"] == "usuario-3"      # la caché es por invitación
+        assert (await turn.ice_servers_invitado(7)) == nuevas
+        assert CACHE_INVITADO < TTL_INVITADO                    # siempre quedan minutos de vida al reusarlas
+    _con_servidor(falso, escenario)
+
+
+def test_reusar_no_gasta_el_tope_por_hora():
+    falso = CloudflareConRevocacion()
+
+    async def escenario(turn):
+        for _ in range(100):
+            assert await turn.ice_servers_invitado(7) is not None
+        assert len(falso.pedidos) == 1
+        # una hora de reintentos cada 30 s: unos 7 pedidos a Cloudflare, no 120
+        for _ in range(120):
+            falso.reloj[0] += 30
+            assert await turn.ice_servers_invitado(7) is not None
+        assert len(falso.pedidos) <= 8      # 20 por hora es el tope: sobra
+    _con_servidor(falso, escenario)
+
+
+def test_pedidos_a_la_vez_de_una_invitacion_hacen_una_sola_llamada():
+    falso = CloudflareConRevocacion()
+
+    async def escenario(turn):
+        resultados = await asyncio.gather(*(turn.ice_servers_invitado(7) for _ in range(5)))
+        assert all(r == resultados[0] and r is not None for r in resultados)
+        assert len(falso.pedidos) == 1
+    _con_servidor(falso, escenario)
+
+
+def test_cortar_la_invitacion_borra_la_cache_y_revoca_lo_dado():
+    falso = CloudflareConRevocacion()
+
+    async def escenario(turn):
+        await turn.ice_servers_invitado(7)
+        await turn.ice_servers_invitado(9)
+        await turn.revocar_invitacion(7)
+        assert [r[0].split("/")[-2] for r in falso.revocaciones] == ["usuario-1"]
+        assert (await turn.ice_servers_invitado(7))[0]["username"] == "usuario-3"      # nada se reusa tras el corte
+        assert (await turn.ice_servers_invitado(9))[0]["username"] == "usuario-2"      # y la otra sigue con su caché
+    _con_servidor(falso, escenario)
+
+
+def test_un_fallo_no_se_guarda_en_la_cache():
+    falso = CloudflareConRevocacion(status=500)
+
+    async def escenario(turn):
+        assert await turn.ice_servers_invitado(7) is None
+        falso.status = 200
+        assert await turn.ice_servers_invitado(7) is not None   # el siguiente pedido vuelve a intentar
+        assert len(falso.pedidos) == 2
+    _con_servidor(falso, escenario)
+
+
+def test_corte_con_pedido_en_el_aire_no_deja_nada_en_la_cache():
+    falso = CloudflareConRevocacion()
+
+    async def escenario(turn):
+        falso.soltar = asyncio.Event()
+        pedido = asyncio.create_task(turn.ice_servers_invitado(7))
+        await falso.pedido_llegado.wait()
+        await turn.revocar_invitacion(7)
+        falso.soltar.set()
+        assert await pedido is None
+        assert (await turn.ice_servers_invitado(7))[0]["username"] == "usuario-2"     # no reusa lo cortado
+    _con_servidor(falso, escenario)
+
+
+def test_con_el_tope_del_mes_alcanzado_no_se_reusa_la_cache():
+    falso = CloudflareConRevocacion()
+    contador = ContadorFalso(False)
+
+    async def escenario(turn):
+        assert await turn.ice_servers_invitado(7) is not None
+        contador._agotado = True
+        assert await turn.ice_servers_invitado(7) is None
+    _con_servidor(falso, escenario, contador)
+
+
+def test_corte_con_otro_pedido_esperando_el_candado_no_pide_nada_nuevo():
+    falso = CloudflareConRevocacion()
+
+    async def escenario(turn):
+        falso.soltar = asyncio.Event()
+        primero = asyncio.create_task(turn.ice_servers_invitado(7))
+        await falso.pedido_llegado.wait()
+        segundo = asyncio.create_task(turn.ice_servers_invitado(7))      # espera al primero
+        await asyncio.sleep(0.05)
+        await turn.revocar_invitacion(7)
+        falso.soltar.set()
+        assert await primero is None and await segundo is None
+        assert len(falso.pedidos) == 1                                     # el segundo no le pidió nada a Cloudflare
+        assert [r[0].split("/")[-2] for r in falso.revocaciones] == ["usuario-1"]
+    _con_servidor(falso, escenario)

@@ -6,8 +6,10 @@ El secreto de la clave TURN (el que Cloudflare muestra una sola vez al crearla) 
 podría traerlo). Si Cloudflare no contesta, se cae a solo STUN con un warning y se vuelve a probar a los 60 s.
 
 Los invitados (gente sin cuenta con un link de invitación) no comparten ese juego: `ice_servers_invitado` les pide a
-Cloudflare credenciales propias de 15 min en cada pedido (sin caché, `customIdentifier` `inv-<id>`), solo con URLs
-`turn:`/`turns:`, y anota sus usuarios; `revocar_invitacion` los revoca cuando la invitación se corta o vence."""
+Cloudflare credenciales propias de 15 min (`customIdentifier` `inv-<id>`), solo con URLs `turn:`/`turns:`, y anota sus
+usuarios. Se reusan 10 min por invitación (caché propia): así el `GET /api/webrtc/ice`, el `POST /api/webrtc` y los
+reintentos de la web no agotan el tope de pedidos por hora, y al reusarlas siempre les quedan minutos de vida.
+`revocar_invitacion` borra esa caché y las revoca cuando la invitación se corta o vence."""
 import asyncio
 import logging
 import time
@@ -33,6 +35,7 @@ PEDIDOS_POR_HORA = 20        # pedidos nuevos a Cloudflare por hora y por cuenta
 # audio de un invitado se cortaría a los ~15 min. La web del invitado reintenta sola con credenciales nuevas (pide un
 # `GET /api/webrtc/ice` por intento), pero hay que comprobar que ese reintento realmente retoma la escucha.
 TTL_INVITADO = 900
+CACHE_INVITADO = 600         # s que se reusan las de una invitación (a las que les quedan 5 min de vida)
 _PLAZO = aiohttp.ClientTimeout(total=5)
 _PREFIJOS = ("stun:", "turn:", "turns:")
 _PREFIJOS_TURN = ("turn:", "turns:")
@@ -98,6 +101,8 @@ class Turn:
         self._cache: dict[int, tuple[float, list[dict]]] = {}     # cuenta -> (hasta cuándo vale, servidores)
         self._candados: dict[int, asyncio.Lock] = {}              # uno por cuenta: pedidos a la vez de una cuenta hacen una llamada
         self._pedidos = TopePorHora(PEDIDOS_POR_HORA, reloj)     # por cuenta (id) y por invitación (`inv-<id>`)
+        self._cache_invitados: dict[int, tuple[float, list[dict]]] = {}   # invitación -> (hasta cuándo se reusan, servidores)
+        self._candados_invitados: dict[int, asyncio.Lock] = {}     # uno por invitación: a la vez, una sola llamada
         self._entregadas: dict[int, set[str]] = {}     # invitación -> usuarios de TURN que se le dieron (para revocarlos)
         self._cortes: dict[int, int] = {}              # invitación -> veces que se revocó (para pedidos que quedaron en el aire)
 
@@ -135,33 +140,41 @@ class Turn:
             return servidores
 
     async def ice_servers_invitado(self, invitacion_id: int) -> list[dict] | None:
-        """Credenciales TURN propias para un invitado, o None si no se pueden dar. Siempre pide nuevas (sin caché, con vida
-        de `TTL_INVITADO`) y devuelve solo URLs `turn:`/`turns:`: nunca cae a STUN. Es None sin TURN configurado, con el
-        tope del mes alcanzado, con el tope de pedidos por hora de esa invitación alcanzado, o si Cloudflare falla."""
+        """Credenciales TURN propias para un invitado, o None si no se pueden dar. Se reusan `CACHE_INVITADO` s por
+        invitación (pasado eso se piden otras, con vida de `TTL_INVITADO`); devuelve solo URLs `turn:`/`turns:`: nunca cae
+        a STUN. Es None sin TURN configurado, con el tope del mes alcanzado, con el tope de pedidos por hora de esa
+        invitación alcanzado (lo reusado no lo gasta), o si Cloudflare falla (un fallo no se guarda)."""
         if not self._clave_id or not self._token or self._tope_alcanzado():
             return None
         clave = f"inv-{invitacion_id}"
-        if not self._pedidos.disponible(clave):
-            _log.warning("la invitación %d pidió demasiadas credenciales TURN en una hora: no recibe más", invitacion_id)
-            return None
-        self._pedidos.contar(clave)
-        cortes = self._cortes.get(invitacion_id, 0)
-        servidores = await self._pedir(TTL_INVITADO, clave, "no se le dan credenciales al invitado")
-        propios = [] if servidores is None else _solo_turn(servidores)
-        if servidores is not None and not propios:
-            _log.warning("Cloudflare TURN no dio ningún servidor TURN: no se le dan credenciales al invitado")
-        usuarios = {s["username"] for s in propios}
-        if self._cortes.get(invitacion_id, 0) != cortes:
-            # la invitación se cortó con este pedido en el aire: lo recién entregado no sirve para nada
-            await asyncio.gather(*(self._revocar(u) for u in usuarios))
-            return None
-        if not propios:
-            return None
-        self._entregadas.setdefault(invitacion_id, set()).update(usuarios)
-        return propios
+        cortes = self._cortes.get(invitacion_id, 0)        # antes de esperar el candado: un corte mientras tanto vale
+        async with self._candados_invitados.setdefault(invitacion_id, asyncio.Lock()):
+            if self._cortes.get(invitacion_id, 0) != cortes:
+                return None                                 # se cortó mientras esperaba: ya no hay a quién dárselas
+            guardado = self._cache_invitados.get(invitacion_id)
+            if guardado is not None and self._reloj() < guardado[0]:
+                return [dict(s) for s in guardado[1]]
+            if not self._pedidos.disponible(clave):
+                _log.warning("la invitación %d pidió demasiadas credenciales TURN en una hora: no recibe más", invitacion_id)
+                return None
+            self._pedidos.contar(clave)
+            servidores = await self._pedir(TTL_INVITADO, clave, "no se le dan credenciales al invitado")
+            propios = [] if servidores is None else _solo_turn(servidores)
+            if servidores is not None and not propios:
+                _log.warning("Cloudflare TURN no dio ningún servidor TURN: no se le dan credenciales al invitado")
+            usuarios = {s["username"] for s in propios}
+            if self._cortes.get(invitacion_id, 0) != cortes:
+                # la invitación se cortó con este pedido en el aire: lo recién entregado no sirve para nada
+                await asyncio.gather(*(self._revocar(u) for u in usuarios))
+                return None
+            if not propios:
+                return None
+            self._entregadas.setdefault(invitacion_id, set()).update(usuarios)
+            self._cache_invitados[invitacion_id] = (self._reloj() + CACHE_INVITADO, propios)
+            return [dict(s) for s in propios]
 
     async def revocar_invitacion(self, invitacion_id: int) -> None:
-        """Revoca las credenciales que se le dieron a la invitación y las olvida. Nunca lanza: si Cloudflare falla, se
+        """Revoca las credenciales que se le dieron a la invitación, las olvida y borra su caché. Nunca lanza: si Cloudflare falla, se
         loguea el tipo del error y queda como defensa la vida corta de las credenciales (`TTL_INVITADO`).
 
         La ruta es la de la documentación de Cloudflare Realtime TURN (`POST /v1/turn/keys/{clave}/credentials/{usuario}/
@@ -169,6 +182,7 @@ class Turn:
         instante credenciales ya dadas (comprobado el 07/12/2026), así que no es una forma de cortar; la defensa de fondo
         es la vida de 900 s."""
         self._cortes[invitacion_id] = self._cortes.get(invitacion_id, 0) + 1
+        self._cache_invitados.pop(invitacion_id, None)
         usuarios = self._entregadas.pop(invitacion_id, set())
         if usuarios:
             await asyncio.gather(*(self._revocar(u) for u in usuarios))

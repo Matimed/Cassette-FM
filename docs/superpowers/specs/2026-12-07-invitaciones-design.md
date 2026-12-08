@@ -156,9 +156,10 @@ copia en memoria como el resto de `Cuentas`.
 - El tráfico de invitados cuenta para los topes de 20wa (el del vigilante y el del relay), igual que el de las cuentas.
 - 20wa decía "credenciales solo para aparatos de la misma cuenta": pasa a ser **la cuenta o sus invitaciones vigentes**.
 - **Credenciales de TURN por invitado** *(mi decisión, revisión)*: los invitados no reciben el juego compartido que se cachea
-  para las cuentas. Cada `GET /api/webrtc/ice` de invitado pide a Cloudflare credenciales propias **de vida corta** (15 min;
-  alcanza para negociar, y una asignación ya armada sigue mientras se refresque) y el sitio anota su usuario de TURN bajo la
-  invitación. Al cortar o vencer, el sitio **revoca** en Cloudflare las de esa invitación. Así un link cortado o publicado no
+  para las cuentas. Cada invitación pide a Cloudflare credenciales propias **de vida corta** (15 min; alcanza para negociar, y una
+  asignación ya armada sigue mientras se refresque), que el sitio **reusa 10 min** en el `GET /api/webrtc/ice`, el
+  `POST /api/webrtc` y los reintentos de la web (así no agotan el tope de 20 pedidos por hora), y anota su usuario de TURN
+  bajo la invitación. Al cortar o vencer, el sitio **revoca** en Cloudflare las de esa invitación. Así un link cortado o publicado no
   deja TURN gratis para otra cosa. El constructor verifica en la documentación de Cloudflare la API de revocación y cómo
   afecta a una asignación viva; si no se puede revocar, alcanza con la vida corta.
 - **Reconexión del invitado** *(mi decisión, revisión)*: si la conexión se cae (la PC reinicia, cambia la red, vence algo), la
