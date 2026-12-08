@@ -3,7 +3,7 @@ y la agenda de cada emisora (si es la PC que publica), reporta su estado de rece
 del bus.
 
 Un WebSocket de control permanente (`/casa/control`) y, mientras el sitio pida una calidad, uno de audio por calidad
-(`/casa/audio?calidad=<kbps>`). Todo con `Authorization: Bearer <token de la PC>`; se reconecta solo. Es el protocolo 5
+(`/casa/audio?calidad=<kbps>`). Todo con `Authorization: Bearer <token de la PC>`; se reconecta solo. Es el protocolo 6
 (el lado del sitio está en relay/cassette_relay/receptores.py): `hola` → `bienvenida` (con las versiones que el sitio
 ya tiene y si tiene almacenamiento de piezas) → `cadena` y `agenda` de lo que cambió → `estado`. Las piezas de las
 emisoras MP3 viajan por consultas (`consultar`: se manda un mensaje con `id` y se espera la respuesta con ese `id`) y por
@@ -37,7 +37,14 @@ no demorar un `sintonizar`. Tampoco cambia el protocolo: un sitio viejo no manda
 Protocolo 5 (tope del TURN de Cloudflare, 20wa): cada `intervalo_turn` (60 s) la PC manda `turn_bytes {bytes}` con lo que mandó por
 pares de WebRTC que pasan por TURN desde el último informe (`ReceptorWebRTC.bytes_turn_desde_ultima`), solo si es mayor que 0 y
 como mucho 100 000 000. El sitio los suma por mes y corta las credenciales TURN al llegar al tope. Si el control se corta con
-bytes sin informar, se mandan en la próxima conexión. Un sitio con el protocolo viejo corta el `hola` de un 5, así que van juntos."""
+bytes sin informar, se mandan en la próxima conexión. Un sitio con el protocolo viejo corta el `hola` de un 5, así que van juntos.
+
+Protocolo 6 (invitaciones: gente sin cuenta que escucha con un link del dueño): la orden `webrtc` puede traer `invitacion` (el id,
+entero ≥ 1) y `vence_en` (segundos que le quedan, ausente si no vence); con otra cosa en esos campos la oferta se rechaza
+(`oferta inválida`). Un `sintonizar` de un invitado trae `invitacion` (el nombre, de 1 a 40) y deja un aviso «<nombre> puso
+<emisora>». El sitio manda además `cortar_invitacion {id}` y, justo después de la bienvenida, `invitaciones_vigentes {ids}`
+(la PC cierra las conexiones de invitados que no estén); los dos se atienden en el hilo de órdenes. El estado suma `invitados`
+(`{"<id>": conexiones}`) para el centro de conexiones. Un sitio con el protocolo viejo corta el `hola` de un 6."""
 import collections
 import json
 import logging
@@ -75,7 +82,7 @@ _log = logging.getLogger("cassette_fm")
 _log_ws = logging.getLogger("cassette_fm.puente_sitio.websocket")
 _log_ws.setLevel(logging.INFO)
 
-PROTOCOLO = 5
+PROTOCOLO = 6
 CALIDADES = (32, 64, 96, 160)
 # lo que se espera la respuesta a un `pedir_emisora` de una orden `sintonizar` del sitio: menos que los 10 s que el sitio
 # espera el resultado de la orden, así el error llega como error y no como "no respondió"
@@ -84,6 +91,7 @@ _ESPERA_WEBRTC = 10.0          # lo que la PC espera armar una conexión WebRTC 
 # una oferta que esperó más que esto detrás de otra ya no se arma: el sitio dejaría de esperarla antes de la respuesta (y la
 # web ya cayó al stream a los 8 s); armarla dejaría un oyente fantasma que hasta podría desplazar a uno de verdad
 _OFERTA_VIEJA = 5.0
+_MAX_NOMBRE_INVITACION = 40
 _MAX_LOGO = 4 * 1024 * 1024    # lo más grande que se baja de un logo ajeno
 MAX_MENSAJE = 16 * 1024 * 1024  # lo más grande que el sitio acepta por el control
 RECHAZADO = "el sitio no reconoce esta PC: registrala con `cassette registrar`"
@@ -102,10 +110,11 @@ _RESPUESTAS = ("emisora", "piezas_estado", "reserva", "pieza_verificada", "pieza
 _REFRESCO_ORIGENES = 300.0     # s: cada cuánto se revisan las carpetas aunque las emisoras no hayan cambiado
 
 
-def mensaje_estado(estado: dict, seq: int, propio: str | None = None, desfase: float | None = None) -> dict:
+def mensaje_estado(estado: dict, seq: int, propio: str | None = None, desfase: float | None = None,
+                   invitados: dict[int, int] | None = None) -> dict:
     """Lo mismo que el `/status` de la LAN (con `oyentes`: el sitio elige por eso a qué receptor hablarle), pero
     `iconos` lleva solo la versión de cada logo (el sitio pide los que no tiene). Suma la `sintonia` (de quién es la
-    emisora que suena: la de otra cadena o, si no, la `propio` de esta cuenta) y el `desfase_reloj` de esta PC."""
+    emisora que suena: la de otra cadena o, si no, la `propio` de esta cuenta), el `desfase_reloj` de esta PC y las conexiones por invitación (`invitados`)."""
     usuario = estado.get("usuario") or propio
     sintonia = {"usuario": usuario, "emisora": estado["estacion"]} if estado.get("estacion") and usuario else None
     iconos = {}
@@ -116,7 +125,8 @@ def mensaje_estado(estado: dict, seq: int, propio: str | None = None, desfase: f
     publico = estado_publico(estado)
     if "pista_publica" in estado:              # sin tags, la pista es el nombre del archivo: eso no sale de la PC
         publico["pista"] = estado["pista_publica"]
-    return {"tipo": "estado", "seq": seq, **publico, "iconos": iconos, "sintonia": sintonia, "desfase_reloj": desfase}
+    return {"tipo": "estado", "seq": seq, **publico, "iconos": iconos, "sintonia": sintonia, "desfase_reloj": desfase,
+            "invitados": {str(i): n for i, n in (invitados or {}).items()}}
 
 
 def url_icono(sitio: str, emisora: str, version: str) -> str:
@@ -136,6 +146,14 @@ def _empuje_de_piezas_valido(mensaje: dict) -> bool:
     piezas = mensaje.get("piezas")
     return (isinstance(mensaje.get("usuario"), str) and isinstance(mensaje.get("emisora"), str)
             and isinstance(piezas, list) and all(isinstance(p, dict) and isinstance(p.get("id"), str) for p in piezas))
+
+
+def _id_de_invitacion(valor) -> bool:
+    return type(valor) is int and valor >= 1
+
+
+def _segundos_validos(valor) -> bool:
+    return type(valor) in (int, float) and math.isfinite(valor) and valor > 0
 
 
 class Espera:
@@ -462,6 +480,7 @@ class PuenteSitio:
             self._mandar(ws, self._estado(seq))
             ultimo = revisado = ultimo_turn = self._reloj()
             oyentes = self._radio.oyentes()
+            invitados = self._invitados()
             while not self._parar.is_set():
                 try:
                     crudo = ws.recv(timeout=_VUELTA_LECTURA)
@@ -489,6 +508,10 @@ class PuenteSitio:
                     # oyentes a qué receptor hablarle
                     if (ahora_oyentes := self._radio.oyentes()) != oyentes:
                         oyentes = ahora_oyentes
+                        self._cambio.set()
+                    # quién está colgado de cada invitación (aunque el total no cambie) es lo que ve el centro de conexiones
+                    if (ahora_invitados := self._invitados()) != invitados:
+                        invitados = ahora_invitados
                         self._cambio.set()
                 if self._cambio.is_set() and self._reloj() - ultimo >= self._intervalo_estado:
                     self._cambio.clear()
@@ -583,7 +606,18 @@ class PuenteSitio:
     def _estado(self, seq: int) -> dict:
         with self._lock:
             propio = self._usuario
-        return mensaje_estado(self._radio.estado(), seq, propio, self.desfase_reloj)
+        return mensaje_estado(self._radio.estado(), seq, propio, self.desfase_reloj, self._invitados())
+
+    def _invitados(self) -> dict[int, int]:
+        """Las conexiones de invitados por invitación; vacío sin WebRTC (o si no se puede leer)."""
+        webrtc = self.webrtc
+        if webrtc is None or not webrtc.disponible:
+            return {}
+        try:
+            return webrtc.invitados()
+        except Exception as e:
+            _log.warning("puente al sitio: no se pudo leer los invitados conectados (%s)", type(e).__name__)
+            return {}
 
     def _esperar_bienvenida(self, ws) -> tuple[dict, float] | None:
         """La bienvenida y la hora (de pared) a la que llegó. Lo que llegue antes se atiende igual; sin bienvenida a
@@ -767,6 +801,8 @@ class PuenteSitio:
             self._ordenes.put((ws, mensaje))
         elif tipo == "webrtc":
             self._webrtc_ordenes.put((ws, mensaje, self._reloj()))
+        elif tipo in ("cortar_invitacion", "invitaciones_vigentes"):
+            self._ordenes.put((ws, mensaje, next(self._llegadas)))
         elif tipo == "pedir_icono":
             nombre = mensaje.get("estacion")
             if isinstance(nombre, str) and nombre not in self._logos_pendientes:
@@ -905,6 +941,9 @@ class PuenteSitio:
         if tipo == "operacion_hecha":
             self._operacion_hecha(mensaje)
             return
+        if tipo in ("cortar_invitacion", "invitaciones_vigentes"):
+            self._invitaciones(mensaje)
+            return
         if tipo == "agenda_propia":
             agenda = mensaje.get("agenda")
             version = agenda.get("version") if isinstance(agenda, dict) else None
@@ -919,6 +958,27 @@ class PuenteSitio:
                 and respuesta[0] == (mensaje.get("usuario"), mensaje.get("emisora")) and llegada < respuesta[1]):
             return                  # más viejo que lo que trajo la respuesta de un pedir_emisora (de esa misma emisora)
         self._llamar(str(tipo), al_mensaje, mensaje)
+
+    def _invitaciones(self, mensaje: dict) -> None:
+        """`cortar_invitacion {id}` y `invitaciones_vigentes {ids}` del sitio, hacia el receptor WebRTC. Un id que no es un
+        entero ≥ 1 se descarta; una lista de vigentes que no es una lista no se aplica (cerraría a todos por un mensaje roto)."""
+        webrtc = self.webrtc
+        if webrtc is None:
+            return
+        try:
+            if mensaje["tipo"] == "cortar_invitacion":
+                if _id_de_invitacion(mensaje.get("id")):
+                    webrtc.cortar_invitacion(mensaje["id"])
+                else:
+                    _log.warning("puente al sitio: cortar_invitacion con un id que no vale; se ignora")
+            else:
+                ids = mensaje.get("ids")
+                if isinstance(ids, list):
+                    webrtc.conservar_invitaciones({i for i in ids if _id_de_invitacion(i)})
+                else:
+                    _log.warning("puente al sitio: invitaciones_vigentes mal formado; se ignora")
+        except Exception:
+            _log.exception("puente al sitio: error al atender %s", mensaje["tipo"])
 
     def _operacion_hecha(self, mensaje: dict) -> None:
         """El sitio contestó una operación nuestra: si no la hizo, la radio se entera (con la operación y el motivo). Una
@@ -1059,9 +1119,9 @@ class PuenteSitio:
                 return
             ws, mensaje, *llegada = item
             if llegada:
-                if mensaje.get("tipo") in ("oyentes_mp3", "agenda_propia") and ws is not self._ws:
+                if mensaje.get("tipo") in ("oyentes_mp3", "agenda_propia", "invitaciones_vigentes") and ws is not self._ws:
                     continue            # de una conexión que ya se cayó: `_sin_control` dio por idos a los oyentes, y la
-                    #                     bienvenida de la nueva trae la agenda más nueva
+                    #                     bienvenida de la nueva trae la agenda y las invitaciones vigentes más nuevas
                 self._entregar(mensaje, llegada[0])
                 continue
             respuesta = self._ejecutar(mensaje)
@@ -1093,8 +1153,16 @@ class PuenteSitio:
         if webrtc is None or not webrtc.disponible:
             return {"ok": False, "error": SIN_WEBRTC}
         ice = mensaje["ice_servers"] if "ice_servers" in mensaje else mensaje.get("iceServers")
+        marca = {}
+        if "invitacion" in mensaje:          # un invitado: si la marca no vale no se arma la conexión como si fuera de la cuenta
+            if not _id_de_invitacion(mensaje["invitacion"]) or ("vence_en" in mensaje
+                                                                 and not _segundos_validos(mensaje["vence_en"])):
+                return {"ok": False, "error": "oferta inválida"}
+            marca = {"invitacion": mensaje["invitacion"]}
+            if "vence_en" in mensaje:
+                marca["vence_en"] = mensaje["vence_en"]
         try:
-            return {"ok": True, "sdp": webrtc.responder(mensaje.get("sdp"), ice, timeout=_ESPERA_WEBRTC)}
+            return {"ok": True, "sdp": webrtc.responder(mensaje.get("sdp"), ice, timeout=_ESPERA_WEBRTC, **marca)}
         except ErrorWebRTC as e:
             return {"ok": False, "error": str(e)}
         except Exception:
@@ -1115,10 +1183,12 @@ class PuenteSitio:
                 # la de otra cadena, o de la propia cuenta pero que esta PC no tiene (no publica): se pide al sitio
                 if self.ajenas is not None and isinstance(usuario, str) and (usuario != propio or nombre not in propias):
                     self.ajenas.sintonizar(usuario, nombre, oir_aca=False, timeout=_ESPERA_PEDIDO_ORDEN)
+                    self._aviso_de_invitado(mensaje, nombre)
                     return {"ok": True}
                 if nombre not in propias or (isinstance(usuario, str) and usuario != propio):   # sin `ajenas`: de otro, no
                     return {"ok": False, "error": "esa emisora no existe"}
                 self._radio.sintonizar(nombre, oir_aca=False)
+                self._aviso_de_invitado(mensaje, nombre)
             elif tipo == "resincronizar":
                 if self.ajenas is not None:
                     self.ajenas.resincronizar()
@@ -1147,6 +1217,13 @@ class PuenteSitio:
             _log.exception("puente al sitio: error al ejecutar %r", tipo)
             return {"ok": False, "error": "error interno"}
         return {"ok": True}
+
+    def _aviso_de_invitado(self, mensaje: dict, emisora: str) -> None:
+        """Un invitado con control cambió de emisora: el dueño lo ve como aviso («<invitación> puso <emisora>»). Sin nombre
+        válido (texto de 1 a 40) no hay aviso, pero la orden ya se cumplió."""
+        invitacion = mensaje.get("invitacion")
+        if isinstance(invitacion, str) and 1 <= len(invitacion) <= _MAX_NOMBRE_INVITACION:
+            self._radio.dejar_aviso(emisora, f"{invitacion} puso {emisora}")
 
     def _crear_emisora(self, mensaje: dict) -> dict:
         """`crear_emisora` del sitio: solo si esta PC publica (el sitio ya la manda solo a esa, pero acá se verifica) y con

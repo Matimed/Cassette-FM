@@ -96,6 +96,7 @@ class Config:
     ventana_mp3: int = 20                  # cuántos temas por delante sube esta PC de una emisora de carpeta que otra PC escucha
     subida_piezas_kbps: int = 4000         # tope de velocidad al subir esas piezas al sitio (kilobits por segundo)
     cache_piezas_mb: int = 1024            # tope de la caché local de piezas de emisoras MP3 de otras PCs
+    invitados_max: int = 3                 # invitados (sin cuenta, con un link tuyo) que escuchan a la vez por WebRTC
     dj: ConfigDJ = ConfigDJ()
     estaciones_dj: Mapping[str, ConfigDJ] = field(default_factory=dict)   # overrides ya fusionados
     spotify: ConfigSpotify = ConfigSpotify()
@@ -243,7 +244,7 @@ def cargar_config(archivo: Path) -> Config:
         raise ErrorConfig(f"{archivo}: la sección [nube] ya no existe: borrala de config.toml y registrá esta PC con `cassette registrar`")
     conocidas = {"raiz_musica", "puerto", "avisos", "normalizar", "bus_audio", "ajuste_volumen_db",
                  "segundos_hasta_dormir", "bus_nombre", "mpris", "ventana_mp3", "subida_piezas_kbps",
-                 "cache_piezas_mb"}
+                 "cache_piezas_mb", "invitados_max"}
     datos = {k: v for k, v in datos.items() if k in conocidas}
     if "ajuste_volumen_db" in datos:
         datos["ajuste_volumen_db"] = _numero(archivo, "ajuste_volumen_db", datos["ajuste_volumen_db"])
@@ -257,11 +258,11 @@ def cargar_config(archivo: Path) -> Config:
         tipo = {"raiz_musica": str, "puerto": int, "avisos": bool, "normalizar": bool,
                 "bus_audio": bool, "ajuste_volumen_db": float, "segundos_hasta_dormir": float,
                 "bus_nombre": str, "mpris": bool, "ventana_mp3": int, "subida_piezas_kbps": int,
-                "cache_piezas_mb": int}[clave]
+                "cache_piezas_mb": int, "invitados_max": int}[clave]
         if not isinstance(valor, tipo) or (tipo is int and isinstance(valor, bool)):
             raise ErrorConfig(f"{archivo}: '{clave}' tiene que ser {_NOMBRE_TIPO[tipo]}")
     for clave, minimo, maximo in (("ventana_mp3", 1, 100), ("subida_piezas_kbps", 100, 1_000_000),
-                                  ("cache_piezas_mb", 50, 100_000)):
+                                  ("cache_piezas_mb", 50, 100_000), ("invitados_max", 0, 10)):
         if clave in datos and not minimo <= datos[clave] <= maximo:
             raise ErrorConfig(f"{archivo}: '{clave}' tiene que estar entre {minimo} y {maximo}")
     if "bus_nombre" in datos and not _NOMBRE_BUS.fullmatch(datos["bus_nombre"]):

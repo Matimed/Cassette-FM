@@ -212,10 +212,10 @@ def estado(seq=1, estacion="A", iconos=None, oyentes=0, estaciones=("A", "B", "M
 
 
 def pc_en_linea(relay, token, **campos):
-    """Conecta el control como la PC (protocolo 5): hola, bienvenida y demanda, y un primer estado. Devuelve el
+    """Conecta el control como la PC (protocolo 6): hola, bienvenida y demanda, y un primer estado. Devuelve el
     WebSocket cuando el sitio ya tiene ese estado."""
     ws = casa(relay, token=token)
-    ws.send(json.dumps({"tipo": "hola", "protocolo": 5, "calidades": [32, 64, 96, 160]}))
+    ws.send(json.dumps({"tipo": "hola", "protocolo": 6, "calidades": [32, 64, 96, 160]}))
     recibir_tipo(ws, "bienvenida")
     recibir_tipo(ws, "demanda")
     ws.send(json.dumps(estado(**campos)))

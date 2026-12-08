@@ -6,7 +6,7 @@ BASE = {"CODIGO_GRUPO": "grupo-secreto", "ADMIN_PASSWORD": "admin-larga"}
 
 
 def test_constantes_del_protocolo():
-    assert CALIDADES == (32, 64, 96, 160) and PROTOCOLO == 5
+    assert CALIDADES == (32, 64, 96, 160) and PROTOCOLO == 6
 
 
 def test_lee_todo_del_entorno():

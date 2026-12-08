@@ -193,7 +193,7 @@ def test_al_conectar_manda_hola_y_estado(relay, armar):
     c = relay.control()
     assert c.headers["Authorization"] == f"Bearer {CLAVE}"
     hola = relay.recibir(c)
-    assert hola == {"tipo": "hola", "protocolo": PROTOCOLO, "calidades": list(CALIDADES)} and PROTOCOLO == 5
+    assert hola == {"tipo": "hola", "protocolo": PROTOCOLO, "calidades": list(CALIDADES)} and PROTOCOLO == 6
     assert CALIDADES == (32, 64, 96, 160)             # 32: ahorro de datos (mono a 22,05 kHz)
     estado = relay.recibir(c)
     assert estado["tipo"] == "estado" and estado["seq"] == 1 and estado["estacion"] == "A"
@@ -213,8 +213,8 @@ def test_estado_sin_volumen_ni_rutas(relay, armar, tmp_path):
 def test_mensaje_estado_tiene_los_campos_del_status_de_la_lan_con_oyentes():
     m = mensaje_estado(RadioFalsa().estado() | {"oyentes": 2, "oyentes_red": 1}, 7)
     assert set(m) == {"tipo", "seq", "encendida", "estacion", "pista", "estaciones", "fuente", "segundo", "oyentes",
-                      "iconos", "sintonia", "desfase_reloj", "aviso", "fuera_del_aire", "spotify", "webrtc"}
-    assert m["seq"] == 7 and m["oyentes"] == 2
+                      "iconos", "sintonia", "desfase_reloj", "aviso", "fuera_del_aire", "spotify", "webrtc", "invitados"}
+    assert m["seq"] == 7 and m["oyentes"] == 2 and m["invitados"] == {}
 
 
 def test_mensaje_estado_lleva_fuera_del_aire():
@@ -1881,6 +1881,10 @@ class ReceptorWebRTCFalso:
         self.soltar = None                  # un Event: la respuesta espera a que lo seteen
         self.turn = []                      # lo que va a devolver `bytes_turn_desde_ultima`, uno por lectura (0 si se acaba)
         self.lecturas = 0
+        self.marcas = []                    # (invitacion, vence_en) de cada oferta
+        self.cortadas = []                  # ids que le mandaron a `cortar_invitacion`
+        self.conservadas = []               # conjuntos que le mandaron a `conservar_invitaciones`
+        self.por_invitacion = {}            # lo que devuelve `invitados()`
 
     def bytes_turn_desde_ultima(self):
         self.lecturas += 1
@@ -1888,8 +1892,18 @@ class ReceptorWebRTCFalso:
             raise self.turn
         return self.turn.pop(0) if self.turn else 0
 
-    def responder(self, sdp, ice_servers=None, timeout=10.0):
+    def invitados(self):
+        return dict(self.por_invitacion)
+
+    def cortar_invitacion(self, invitacion_id):
+        self.cortadas.append(invitacion_id)
+
+    def conservar_invitaciones(self, ids):
+        self.conservadas.append(ids)
+
+    def responder(self, sdp, ice_servers=None, timeout=10.0, invitacion=None, vence_en=None):
         self.recibidos.append((sdp, ice_servers, timeout))
+        self.marcas.append((invitacion, vence_en))
         if self.soltar is not None:
             self.soltar.wait(5)
         if self.falla is not None:
@@ -1983,6 +1997,121 @@ def test_una_oferta_webrtc_que_espero_demasiado_detras_de_otra_no_se_arma(relay,
     assert relay.recibir_tipo(c, "resultado") == {"tipo": "resultado", "id": "w2", "ok": False,
                                                   "error": "la oferta WebRTC esperó demasiado"}
     assert len(receptor.recibidos) == 1
+
+
+# --- invitaciones (protocolo 6) ---
+
+def test_webrtc_de_invitado_pasa_la_marca(relay, armar):
+    receptor = ReceptorWebRTCFalso()
+    _armar_con_webrtc(armar, receptor)
+    c = relay.control()
+    relay.mandar(c, {"tipo": "webrtc", "id": "w1", "sdp": "v=0\r\noferta", "ice_servers": [], "invitacion": 7, "vence_en": 60})
+    assert relay.recibir_tipo(c, "resultado")["ok"] is True
+    assert receptor.marcas == [(7, 60)]
+    relay.mandar(c, {"tipo": "webrtc", "id": "w2", "sdp": "v=0", "invitacion": 8})            # sin límite: sin vence_en
+    assert relay.recibir_tipo(c, "resultado")["ok"] is True
+    relay.mandar(c, {"tipo": "webrtc", "id": "w3", "sdp": "v=0"})                                # la cuenta: sin marca
+    assert relay.recibir_tipo(c, "resultado")["ok"] is True
+    assert receptor.marcas == [(7, 60), (8, None), (None, None)]
+
+
+@pytest.mark.parametrize("marca", [{"invitacion": "x"}, {"invitacion": 0}, {"invitacion": -2}, {"invitacion": True},
+                                   {"invitacion": 1.5}, {"invitacion": None}, {"invitacion": [3]},
+                                   {"invitacion": 7, "vence_en": "60"}, {"invitacion": 7, "vence_en": 0},
+                                   {"invitacion": 7, "vence_en": -1}, {"invitacion": 7, "vence_en": True},
+                                   {"invitacion": 7, "vence_en": float("inf")}, {"invitacion": 7, "vence_en": None}])
+def test_webrtc_con_marca_invalida_se_rechaza_sin_armar_nada(relay, armar, marca):
+    receptor = ReceptorWebRTCFalso()
+    _armar_con_webrtc(armar, receptor)
+    c = relay.control()
+    relay.mandar(c, json.dumps({"tipo": "webrtc", "id": "w1", "sdp": "v=0", **marca}))
+    assert relay.recibir_tipo(c, "resultado") == {"tipo": "resultado", "id": "w1", "ok": False, "error": "oferta inválida"}
+    assert receptor.recibidos == []
+
+
+def test_cortar_y_vigentes_llegan_al_webrtc(relay, armar):
+    receptor = ReceptorWebRTCFalso()
+    _armar_con_webrtc(armar, receptor)
+    c = relay.control()
+    relay.mandar(c, {"tipo": "cortar_invitacion", "id": 7})
+    relay.mandar(c, {"tipo": "cortar_invitacion", "id": "x"})               # no entero: se descarta
+    relay.mandar(c, {"tipo": "cortar_invitacion", "id": True})
+    relay.mandar(c, {"tipo": "invitaciones_vigentes", "ids": [3, "x", 4, True, 0, 4.5]})
+    assert esperar(lambda: receptor.cortadas == [7] and receptor.conservadas == [{3, 4}])
+    relay.mandar(c, {"tipo": "invitaciones_vigentes", "ids": []})            # ninguna vigente: se cierran todas las de invitados
+    relay.mandar(c, {"tipo": "invitaciones_vigentes", "ids": "mal"})        # mal formado: no se toca nada
+    assert esperar(lambda: receptor.conservadas == [{3, 4}, set()])
+    time.sleep(0.2)
+    assert receptor.cortadas == [7] and receptor.conservadas == [{3, 4}, set()]
+
+
+def test_cortar_sin_receptor_webrtc_no_rompe_el_control(relay, armar):
+    armar()
+    c = relay.control()
+    relay.mandar(c, {"tipo": "cortar_invitacion", "id": 7})
+    relay.mandar(c, {"tipo": "invitaciones_vigentes", "ids": [1]})
+    relay.mandar(c, {"tipo": "sintonizar", "id": "s1", "estacion": "B"})
+    assert relay.recibir_tipo(c, "resultado") == {"tipo": "resultado", "id": "s1", "ok": True}
+
+
+def test_estado_lleva_invitados(relay, armar):
+    receptor = ReceptorWebRTCFalso()
+    receptor.por_invitacion = {7: 2}
+    _armar_con_webrtc(armar, receptor)
+    assert relay.recibir_tipo(relay.control(), "estado")["invitados"] == {"7": 2}
+
+
+def test_estado_sin_webrtc_lleva_invitados_vacio(relay, armar):
+    armar()
+    assert relay.recibir_tipo(relay.control(), "estado")["invitados"] == {}
+
+
+def test_un_cambio_de_invitados_manda_el_estado(relay, armar):
+    receptor = ReceptorWebRTCFalso()
+    puente = armar(intervalo_publicacion=0.1)
+    puente.webrtc = receptor
+    c = relay.control()
+    assert relay.recibir_tipo(c, "estado")["invitados"] == {}
+    receptor.por_invitacion = {7: 1}
+    assert relay.recibir_tipo(c, "estado", timeout=2.0)["invitados"] == {"7": 1}
+    receptor.por_invitacion = {9: 1}                # cambia quién, no cuántos
+    assert relay.recibir_tipo(c, "estado", timeout=2.0)["invitados"] == {"9": 1}
+
+
+def test_sintonizar_de_invitado_deja_aviso(relay, armar):
+    class RadioConAviso(RadioFalsa):
+        avisos = []
+
+        def dejar_aviso(self, emisora, texto):
+            self.avisos.append((emisora, texto))
+
+    radio = RadioConAviso()
+    armar(radio)
+    c = relay.control()
+    relay.mandar(c, {"tipo": "sintonizar", "id": "s1", "estacion": "B", "invitacion": "Asado del sábado"})
+    assert relay.recibir_tipo(c, "resultado") == {"tipo": "resultado", "id": "s1", "ok": True}
+    assert radio.avisos == [("B", "Asado del sábado puso B")]
+    for malo in ("", "x" * 41, 5, None):          # un nombre que no sirve no hace fallar la orden: solo no hay aviso
+        relay.mandar(c, {"tipo": "sintonizar", "id": "s2", "estacion": "A", "invitacion": malo})
+        assert relay.recibir_tipo(c, "resultado")["ok"] is True
+    relay.mandar(c, {"tipo": "sintonizar", "id": "s3", "estacion": "A"})                  # la cuenta: sin aviso
+    assert relay.recibir_tipo(c, "resultado")["ok"] is True
+    assert radio.avisos == [("B", "Asado del sábado puso B")]
+
+
+def test_sintonizar_de_invitado_que_falla_no_deja_aviso(relay, armar):
+    class RadioConAviso(RadioFalsa):
+        avisos = []
+
+        def dejar_aviso(self, emisora, texto):
+            self.avisos.append((emisora, texto))
+
+    radio = RadioConAviso()
+    armar(radio)
+    c = relay.control()
+    relay.mandar(c, {"tipo": "sintonizar", "id": "s1", "estacion": "no existe", "invitacion": "Lucía"})
+    assert relay.recibir_tipo(c, "resultado")["ok"] is False
+    assert radio.avisos == []
 
 
 # --- protocolo 4: la agenda compartida (operaciones hacia el sitio, agenda_propia, agenda entera solo si no la tiene) ---

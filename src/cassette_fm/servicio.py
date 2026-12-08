@@ -368,7 +368,8 @@ def servir(config: Config, rutas: Rutas, avisar: Callable[[str, str], None] | No
     webrtc = None
     if difusores is not None and rutas.cuenta.exists():
         webrtc = ReceptorWebRTC(lambda: FUENTE_MONITOR if radio.encendida else FUENTE_ESTATICA,
-                                dispositivo=f"{router.sink}.monitor", al_conectarse=radio.despertar_para_red)
+                                dispositivo=f"{router.sink}.monitor", al_conectarse=radio.despertar_para_red,
+                                max_invitados=config.invitados_max)
         radio.webrtc = lambda: webrtc.disponible
     if difusores is not None:
         radio.oyentes_red = lambda: difusores.total_oyentes() + (webrtc.cantidad_oyentes() if webrtc is not None else 0)

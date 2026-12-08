@@ -1069,6 +1069,7 @@ def test_el_webrtc_cuenta_como_oyentes_de_la_red_despierta_a_la_radio_y_se_revis
         def __init__(self, fuente_actual, dispositivo="", al_conectarse=None, **kw):
             self.fuente_actual, self.dispositivo, self.al_conectarse = fuente_actual, dispositivo, al_conectarse
             self.disponible, self.oyentes, self.revisiones, self.cerrado = True, 2, 0, False
+            self.opciones = kw
             ReceptorFalso.ultimo = self
 
         def cantidad_oyentes(self): return self.oyentes
@@ -1089,6 +1090,7 @@ def test_el_webrtc_cuenta_como_oyentes_de_la_red_despierta_a_la_radio_y_se_revis
         estado = esperar_servicio(puerto)
         receptor = ReceptorFalso.ultimo
         assert recibido["webrtc"] is receptor and receptor.dispositivo == "radio_virtual.monitor"
+        assert receptor.opciones == {"max_invitados": 3}          # `invitados_max` de la config
         assert estado["webrtc"] is True and estado["oyentes_red"] == 3 and estado["encendida"] is False
         assert receptor.fuente_actual() == "estatica"
         receptor.al_conectarse()                                # se abre una conexión: la radio despierta

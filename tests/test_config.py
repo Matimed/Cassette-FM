@@ -560,3 +560,16 @@ def test_piezas_rangos_de_la_config(tmp_path, clave, validos, invalidos):
         archivo.write_text(f"{clave} = {valor}\n")
         with pytest.raises(ErrorConfig, match=clave):
             cargar_config(archivo)
+
+
+def test_invitados_max(tmp_path):
+    archivo = tmp_path / "config.toml"
+    archivo.write_text("")
+    assert cargar_config(archivo).invitados_max == 3
+    for valor in (0, 10):
+        archivo.write_text(f"invitados_max = {valor}\n")
+        assert cargar_config(archivo).invitados_max == valor
+    for malo in ("11", "-1", '"3"', "true", "2.5"):
+        archivo.write_text(f"invitados_max = {malo}\n")
+        with pytest.raises(ErrorConfig, match="invitados_max"):
+            cargar_config(archivo)

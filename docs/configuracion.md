@@ -50,6 +50,7 @@ segundos_hasta_dormir = 60 # sin oyentes tanto tiempo, la radio se duerme sola
 ventana_mp3 = 20           # cuántos temas por delante sube esta PC de una emisora de carpeta que otra PC escucha
 subida_piezas_kbps = 4000  # tope de velocidad al subir esas piezas al sitio (kilobits por segundo)
 cache_piezas_mb = 1024     # tope de la caché local de las piezas de emisoras MP3 de otras cadenas
+invitados_max = 3          # cuántos invitados (con un link tuyo) escuchan a la vez esta PC por WebRTC
 ```
 
 | Clave | Por defecto | Qué es |
@@ -64,6 +65,7 @@ cache_piezas_mb = 1024     # tope de la caché local de las piezas de emisoras M
 | `ventana_mp3` | `20` | de 1 a 100. Cuántos temas por delante (el que suena y los siguientes de la agenda, ≈ 1 h 20 con 20) sube esta PC al sitio de una emisora de carpeta **mientras otra PC la escucha**. Más ventana aguanta cortes de subida más largos pero sube más temas que quizá nadie oiga (~3 MB cada uno) |
 | `subida_piezas_kbps` | `4000` | de 100 a 1 000 000. Tope de velocidad al subir una pieza, para que publicar no sature tu conexión. La recodificación va aparte, a baja prioridad de CPU |
 | `cache_piezas_mb` | `1024` | de 50 a 100 000. Tope de la caché de `~/.cache/cassette-fm/piezas/`, donde se guardan los temas que bajás de emisoras MP3 de otras cadenas. Al pasarse se borra lo más viejo (nunca lo que suena ni lo que sigue) y lo que lleva más de 7 días sin usarse se borra siempre |
+| `invitados_max` | `3` | de 0 a 10. Cuántos invitados (gente sin cuenta con un link tuyo) pueden escuchar a la vez esta PC por WebRTC. Tus aparatos tienen su lugar aparte |
 
 Los tres niveles (emisoras locales, voz del DJ con `[dj] ganancia_voz_db` y Spotify con `[spotify] ajuste_volumen_db`) se
 miden en el bus, antes del volumen del monitor, así que se pueden emparejar sin tocar el volumen de la radio. Con los
