@@ -482,7 +482,7 @@ def test_los_logos_no_se_bajan_superpuestos_y_lo_viejo_se_descarta():
 def test_al_quitar_el_applet_lo_que_vuelve_despues_no_toca_nada():
     js = _js()
     assert "this._quitado = true" in _funcion(js, "    on_applet_removed_from_panel() {")
-    for firma in ("    _aplicar(estado) {", "    _reconstruirMenu() {", "    _sondear() {", "    _pedirCadenas(callback) {",
+    for firma in ("    _aplicar(estado) {", "    _reconstruirMenu() {", "    _sondear(alTerminar) {", "    _pedirCadenas(callback) {",
                   "    _sintonizarEn(usuario, estacion, callback) {", "    _actualizarLogos(cadenas, alListo) {",
                   "    _accion(ruta, cuerpo) {"):
         assert "this._quitado" in _funcion(js, firma), firma
