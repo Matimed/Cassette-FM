@@ -200,7 +200,7 @@
   .invitacion .pregunta { flex-basis: 100%; font-size: .85rem; color: var(--tenue); }
   #inv-link { font: inherit; font-size: .85rem; width: 100%; padding: calc(11 * var(--u)) calc(12 * var(--u)); border-radius: calc(10 * var(--u)); border: 1px solid #ffffff26; background: #ffffff10; color: #fff; }
 
-  /* el modo invitado: la radio de otra persona, sin cuenta (solo escuchar, con o sin dial) */
+  /* el modo invitado: la radio de otra persona, sin cuenta (se oye la radio, con o sin dial) */
   #cartel-invitado { font-size: .8rem; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--acento); text-align: center; overflow-wrap: anywhere; }
   #franja-invitado { padding: calc(8 * var(--u)) calc(16 * var(--u)); border-radius: calc(12 * var(--u)); font-size: .85rem; text-align: center; max-width: 100%; background: #d9822b33; color: #ffd9a8; overflow-wrap: anywhere; }
   body.invitado #cal-web, body.invitado #cal-menu, body.invitado #cal-titulo, body.invitado #sumar-btn, body.invitado #sumar-menu, body.invitado #nueva-btn, body.invitado #nueva-menu,
@@ -1029,11 +1029,12 @@ $("copiar-pc").onclick = copiarPc;
 /* ---------- conexiones: invitar, ver y cortar ---------- */
 // Todo lo que viene del sitio (nombres de invitaciones y de PCs) se pinta con textContent. El link de una invitación se ve una
 // sola vez, en el campo de solo lectura, y se borra al cerrar: nunca va a localStorage, a la URL ni a un aviso.
-let invitaciones = [], vistaConexiones = "lista", aCortar = null, cortando = false, creandoInv = false, cargandoLista = false, timerConexiones = 0, firmaConexiones = "";
+let invitaciones = [], vistaConexiones = "lista", aCortar = null, cortando = false, creandoInv = false, cargandoLista = false, secuenciaLista = 0, timerConexiones = 0, firmaConexiones = "";
 const errorConexiones = (texto) => { $("conexiones-error").textContent = texto || ""; };
 function verConexiones(vista) {
   vistaConexiones = vista;
   $("conexiones-lista-vista").hidden = vista !== "lista"; $("invitar-form").hidden = vista !== "invitar"; $("invitar-link").hidden = vista !== "link";
+  if (vista !== "link") $("inv-link").value = "";          // el link solo vive en su vista
 }
 function pintarConexiones() {
   const firma = JSON.stringify([invitaciones.map((f) => [f.id, filaInvitacion(f), f.pc_nombre]), pcs.length > 1, aCortar]);      // sin los segundos: no se repinta por nada
@@ -1062,10 +1063,11 @@ function pedirCorte(id) {
 async function cargarConexiones() {
   if (cargandoLista) return;
   cargandoLista = true;
+  const mia = ++secuenciaLista;          // una respuesta vieja (de antes de crear o cortar) no pisa a una más nueva
   try {
     const r = await api("GET", "/api/invitaciones");
-    if (r.ok) { invitaciones = (await r.json()).invitaciones || []; if (vistaConexiones === "lista") errorConexiones(""); }
-    else if (vistaConexiones === "lista") errorConexiones(await mensajeDe(r));
+    if (r.ok) { const lista = (await r.json()).invitaciones || []; if (mia === secuenciaLista) { invitaciones = lista; if (vistaConexiones === "lista") errorConexiones(""); } }
+    else if (vistaConexiones === "lista" && mia === secuenciaLista) errorConexiones(await mensajeDe(r));
   } catch {}
   cargandoLista = false;
   if (aCortar !== null && !invitaciones.some((f) => f.id === aCortar)) aCortar = null;
@@ -1107,7 +1109,8 @@ async function crearInvitacion() {
     const r = await api("POST", "/api/invitaciones", cuerpo);
     if (r.ok) {
       const { link } = await r.json();
-      $("inv-link").value = link; $("inv-compartir").hidden = !navigator.share; verConexiones("link"); $("inv-copiar").focus();
+      if ($("conexiones").hidden) aviso("Se creó la invitación, pero cerraste antes de verla: cortala y creá otra");      // sin centro abierto no se muestra
+      else { $("inv-link").value = link; $("inv-compartir").hidden = !navigator.share; verConexiones("link"); $("inv-copiar").focus(); }
       cargarConexiones();
     } else errorConexiones(await mensajeDe(r));
   } catch { errorConexiones("No se pudo crear la invitación: probá de nuevo"); }
@@ -1141,7 +1144,7 @@ $("inv-cancelar").onclick = () => { errorConexiones(""); verConexiones("lista");
 $("inv-crear").onclick = crearInvitacion;
 $("inv-copiar").onclick = copiarLinkInvitacion;
 $("inv-compartir").onclick = compartirLinkInvitacion;
-$("inv-listo").onclick = () => { $("inv-link").value = ""; errorConexiones(""); verConexiones("lista"); };
+$("inv-listo").onclick = () => { errorConexiones(""); verConexiones("lista"); cargarConexiones(); };
 $("inv-nombre").addEventListener("keydown", (e) => { if (e.key === "Enter") crearInvitacion(); });
 
 /* ---------- nueva emisora: el sitio manda la orden a la PC que publica, que valida todo otra vez y la crea ---------- */

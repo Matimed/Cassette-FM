@@ -86,3 +86,18 @@ def test_el_centro_de_conexiones_pinta_con_textcontent_y_no_guarda_el_link():
     assert 'id="inv-link" type="text" readonly' in html
     assert '$("inv-link").value = ""' in centro
     assert "¿Cortar «" in centro and "Quien esté escuchando se desconecta." in centro
+
+
+def test_el_link_de_la_invitacion_no_sobrevive_al_cerrar_ni_a_cambiar_de_vista_y_la_lista_no_se_pisa():
+    """El link vive solo en la vista `link`: al pasar a otra vista se borra, y si el centro se cerró mientras se creaba la
+    invitación no se muestra (quedaría en un campo oculto). Una respuesta vieja de la lista no pisa a una más nueva, y al
+    terminar de ver el link la lista se pide de nuevo (la nueva puede no haber entrado si había un refresco en vuelo)."""
+    html = (WEB / "index.html").read_text(encoding="utf-8")
+    centro = html[html.index("/* ---------- conexiones: invitar, ver y cortar"):html.index("/* ---------- nueva emisora")]
+    ver = centro[centro.index("function verConexiones("):centro.index("function pintarConexiones(")]
+    assert 'vista !== "link"' in ver and '$("inv-link").value = ""' in ver
+    crear = centro[centro.index("async function crearInvitacion("):centro.index("async function copiarLinkInvitacion(")]
+    assert '$("conexiones").hidden' in crear[:crear.index('$("inv-link").value = link')]
+    cargar = centro[centro.index("async function cargarConexiones("):centro.index("// Se refresca cada 10 s")]
+    assert "secuenciaLista" in cargar
+    assert "cargarConexiones()" in centro[centro.index('$("inv-listo").onclick'):]
