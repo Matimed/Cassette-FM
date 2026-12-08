@@ -1,11 +1,11 @@
 ---
 # CASSETTE-FM-eyw1
 title: Normalizar el volumen al escanear (en vez de dynaudnorm en vivo)
-status: todo
+status: in-progress
 type: task
 priority: normal
 created_at: 2026-11-14T05:25:16Z
-updated_at: 2026-12-07T23:12:20Z
+updated_at: 2026-12-08T00:34:18Z
 ---
 
 dynaudnorm en vivo (por CPU, en mpv) a veces mete artefactos raros. Opción 2 de la discusión original: calcular la ganancia de cada tema al escanear la biblioteca (ReplayGain/loudnorm de pasada única o dos pasadas), guardarla en la caché de duraciones.json y aplicarla por tema con mpv (replaygain-fallback / af volume) sin filtro en vivo. Afecta biblioteca.py (caché), reproductor.py/mpv.py y la voz del DJ, que hoy se ajusta con ganancia_voz_db contra la música normalizada. Pedido del usuario el 14/11.
@@ -15,3 +15,7 @@ dynaudnorm en vivo (por CPU, en mpv) a veces mete artefactos raros. Opción 2 de
 - `normalizacion.py`: hilo de fondo (`nice -n 19`, de a un tema) mide con ffmpeg `ebur128=peak=true` (o toma tags ReplayGain) y guarda `lufs`/`pico` (o `sin_ganancia`) en la caché `duraciones.json` bajo un lock compartido con el escaneo. El reproductor pasa `af=lavfi=[volume=XdB]` como opción por archivo del `loadfile` (mpv 0.37 no tiene `volume-gain`; verificado que la opción se suelta al cambiar de archivo). `dynaudnorm` eliminado; `ganancia_voz_db` por defecto 10 → 7,5 (medido: música con dynaudnorm ≈ -11,4 LUFS contra -14 ahora; la voz con 10 dB ≈ -12,9 LUFS).
 - Se agregó `ffmpeg` a los paquetes de `instalar.sh` (en esta PC no estaba instalado: sin él nada se mide).
 - **Piezas de emisoras MP3 ajenas: suenan sin normalizar.** `relay/cassette_relay/cadenas.py:_tema` arma el tema con una lista cerrada de campos y descarta cualquier extra, así que llevar la ganancia del dueño en el catálogo requiere tocar el sitio. Pendiente aparte si se quiere (campo `ganancia_db` por tema en el catálogo y en `ajenas._pista_mp3`).
+
+
+
+Implementado el 07/12/2026 (3e56742, e0f98bd, 79d5b50; revisión en 970eb4a). Falta del usuario: instalar ffmpeg (`sudo apt install ffmpeg`, sin él no se mide nada) y escuchar: que los temas queden parejos, que la voz del DJ (7,5 dB por defecto; tu config tiene 8) no quede baja, y que el cambio de filtro por tema no meta un corte en el paso de un tema a otro (gapless no verificado con mpv real).
