@@ -18,7 +18,10 @@ Invitados (gente sin cuenta con un link del dueño): cada conexión lleva la mar
 (`max_invitados`: uno de más se rechaza sin sacar a nadie) y nunca le quitan el lugar a la cuenta ni al revés. Se cierran
 con `cortar_invitacion` (el aviso del sitio), con `conservar_invitaciones` (la lista de vigentes al reconectarse el puente) o
 solos a los `vence_en` segundos, por si el aviso no llega. Su respuesta SDP sale solo con candidatos de relevo
-(`solo_relevo_pc`), así ni el invitado ve la IP de esta PC ni al revés; sin candidato de relevo la oferta falla."""
+(`solo_relevo_pc`), así ni el invitado ve la IP de esta PC ni al revés; sin candidato de relevo la oferta falla. Además la
+conexión de un invitado se arma con `iceTransportPolicy=relay`: aiortc no reúne candidatos `host` ni `srflx` y todo lo que
+esta PC manda (también las comprobaciones ICE, sea cual sea el candidato que declare la oferta) sale desde su reserva en el
+TURN; si aiortc no tiene esa política o sus candidatos locales no son todos de relevo, la oferta falla."""
 import asyncio
 import functools
 import importlib.util
@@ -123,13 +126,16 @@ def validar_ice_servers(valor) -> list[dict]:
 # --- solo candidatos de relevo (copia de `cassette_relay.invitaciones.solo_relevo`: el relay y la PC no se importan) ---
 
 _LINEA_CON_DIRECCION = re.compile(r"(.*?\bIN) (IP4|IP6) \S+")
+_LINEA_M = re.compile(r"(m=\S+) \d+(?:/\d+)?( .*)?")
+_RTCP_SIN_DIRECCION = re.compile(r"a=rtcp:\d+")
 
 
-def _sin_direccion(texto: str) -> str:
-    """Una línea `… IN IP4 <dirección>` (`c=`, `o=`, `a=rtcp:`) con la dirección en cero: es la propia de quien armó el SDP."""
+def _sin_direccion(texto: str) -> str | None:
+    """Una línea `… IN IP4 <dirección>` (`c=`, `o=`, `a=rtcp:`) con la dirección en cero: es la propia de quien armó el SDP.
+    None si la línea debería traer una dirección pero no tiene la forma esperada: no se puede borrar con seguridad."""
     partes = _LINEA_CON_DIRECCION.fullmatch(texto)
     if partes is None:
-        return texto
+        return texto if texto.startswith("a=rtcp:") and _RTCP_SIN_DIRECCION.fullmatch(texto) else None
     return f"{partes[1]} {partes[2]} {'0.0.0.0' if partes[2] == 'IP4' else '::'}"
 
 
@@ -149,9 +155,11 @@ def _candidato_de_relevo(texto: str) -> str | None:
 
 def solo_relevo_pc(sdp: str) -> str | None:
     """El SDP solo con candidatos de relevo (`typ relay`): sin los `host` ni `srflx`, que traen la IP de esta PC, y sin las
-    direcciones propias que quedan en el `c=`, el `o=`, el `a=rtcp:` y el `raddr` de los de relevo. Una sola
-    `a=end-of-candidates` por sección. None si no queda ningún candidato de relevo (con eso no hay conexión posible).
-    Lo demás no cambia. Es la misma regla que aplica el sitio (`invitaciones.solo_relevo`): son dos capas."""
+    direcciones propias que quedan en el `c=`, el `o=`, el `a=rtcp:` y el `raddr` de los de relevo, y con el puerto del `m=` en 9
+    (aiortc pone ahí el de su primer candidato). Una sola `a=end-of-candidates` por sección. None si no queda ningún
+    candidato de relevo (con eso no hay conexión posible) o si una línea con dirección no tiene la forma esperada (no se la
+    puede borrar con seguridad). Lo demás no cambia. Es la misma regla que aplica el sitio (`invitaciones.solo_relevo`):
+    son dos capas."""
     salida: list[str] = []
     hay = fin_visto = False
     for linea in sdp.splitlines(keepends=True):
@@ -159,6 +167,10 @@ def solo_relevo_pc(sdp: str) -> str | None:
         final = linea[len(texto):]
         if texto.startswith("m="):
             fin_visto = False
+            partes = _LINEA_M.fullmatch(texto)
+            if partes is None:
+                return None
+            texto = f"{partes[1]} 9{partes[2] or ''}"     # aiortc pone acá el puerto de su primer candidato
         if texto.startswith("a=candidate:"):
             candidato = _candidato_de_relevo(texto)
             if candidato is None:
@@ -171,8 +183,34 @@ def solo_relevo_pc(sdp: str) -> str | None:
             fin_visto = True
         elif texto.startswith(("c=", "o=", "a=rtcp:")):
             texto = _sin_direccion(texto)
+            if texto is None:
+                return None
         salida.append(texto + final)
     return "".join(salida) if hay else None
+
+
+SIN_RELEVO = "no se pudo armar la conexión por TURN"
+
+
+def _verificar_solo_relevo(pc) -> None:
+    """Falla (`ErrorWebRTC`) si algún candidato local de la conexión no es de relevo, si no hay ninguno o si no se puede mirar
+    (aiortc cambió por dentro): con la política `relay` no debería haber otros, y una conexión de invitado nunca sigue con un
+    candidato `host`. Mira el gatherer de ICE de la primera (única) pista de audio."""
+    try:
+        gatherer = pc.getTransceivers()[0].receiver.transport.transport.iceGatherer
+        tipos = [c.type for c in gatherer.getLocalCandidates()]
+    except Exception:
+        _log.warning("WebRTC: no se pudieron mirar los candidatos locales de una conexión de invitado")
+        raise ErrorWebRTC(SIN_RELEVO)
+    if not tipos or any(t != "relay" for t in tipos):
+        raise ErrorWebRTC(SIN_RELEVO)
+
+
+def _politica_de_invitado(modulos):
+    """`iceTransportPolicy=relay`; sin ella en aiortc no se puede garantizar que todo salga por TURN y la conexión falla."""
+    if modulos.RTCIceTransportPolicy is None:
+        raise ErrorWebRTC(SIN_RELEVO)
+    return modulos.RTCIceTransportPolicy.RELAY
 
 
 def _validar_invitacion(invitacion, vence_en) -> None:
@@ -205,6 +243,7 @@ def _cargar():
         return _aiortc
     try:
         import av
+        import aiortc
         from aiortc import MediaStreamTrack, RTCConfiguration, RTCIceServer, RTCPeerConnection, RTCSessionDescription
         from aiortc.mediastreams import MediaStreamError
     except ImportError:
@@ -245,7 +284,8 @@ def _cargar():
 
     _aiortc = type("_Aiortc", (), dict(
         PistaPCM=PistaPCM, RTCConfiguration=RTCConfiguration, RTCIceServer=RTCIceServer,
-        RTCPeerConnection=RTCPeerConnection, RTCSessionDescription=RTCSessionDescription))
+        RTCPeerConnection=RTCPeerConnection, RTCSessionDescription=RTCSessionDescription,
+        RTCIceTransportPolicy=getattr(aiortc, "RTCIceTransportPolicy", None)))      # None: un aiortc viejo, sin la política
     return _aiortc
 
 
@@ -386,7 +426,8 @@ class ReceptorWebRTC:
 
     async def _negociar(self, modulos, sdp: str, servidores: list[dict], invitacion: int | None = None,
                         vence: float | None = None) -> str:
-        configuracion = modulos.RTCConfiguration(iceServers=[modulos.RTCIceServer(**s) for s in servidores])
+        opciones = {"iceTransportPolicy": _politica_de_invitado(modulos)} if invitacion is not None else {}
+        configuracion = modulos.RTCConfiguration(iceServers=[modulos.RTCIceServer(**s) for s in servidores], **opciones)
         pc = modulos.RTCPeerConnection(configuracion)
         pista = modulos.PistaPCM(asyncio.get_running_loop())
         conexion = _Conexion(pc, pista, invitacion)
@@ -409,9 +450,10 @@ class ReceptorWebRTC:
             await pc.setLocalDescription(await pc.createAnswer())
             respuesta = pc.localDescription.sdp
             if invitacion is not None:
+                _verificar_solo_relevo(pc)
                 respuesta = solo_relevo_pc(respuesta)
                 if respuesta is None:
-                    raise ErrorWebRTC("no se pudo armar la conexión por TURN")
+                    raise ErrorWebRTC(SIN_RELEVO)
             await self._registrar(conexion, vence)
             registrada = True
             return respuesta

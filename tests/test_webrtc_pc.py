@@ -592,10 +592,137 @@ def test_solo_relevo_pc_una_sola_marca_de_fin_por_seccion():
     assert solo_relevo_pc(entrada).count("a=end-of-candidates") == 1
 
 
+def test_solo_relevo_pc_pone_el_puerto_del_m_en_9():
+    salida = solo_relevo_pc(_sdp("m=audio 54321 UDP/TLS/RTP/SAVPF 111", "c=IN IP4 0.0.0.0", RELAY))
+    assert "m=audio 9 UDP/TLS/RTP/SAVPF 111" in salida and "54321" not in salida
+
+
+def test_solo_relevo_pc_no_deja_pasar_una_direccion_que_no_entiende():
+    for rara in ("c=IN  IP4 192.168.1.20", "c=IN IP4 192.168.1.20 ", "c=192.168.1.20", "o=- 1 2 IN IP4", "a=rtcp:9 IN IP4"):
+        assert solo_relevo_pc(_sdp("m=audio 9 UDP/TLS/RTP/SAVPF 111", rara, RELAY)) is None, rara
+    assert solo_relevo_pc(_sdp("m=audio 9 UDP/TLS/RTP/SAVPF 111", "a=rtcp:9", RELAY)) is not None
+
+
+def test_solo_relevo_pc_borra_el_raddr_donde_este():
+    relay = "a=candidate:3 1 UDP 16777215 198.51.100.4 60000 typ relay tcptype passive raddr 192.168.1.20 rport 50000 generation 0"
+    salida = solo_relevo_pc(_sdp("m=audio 9 UDP/TLS/RTP/SAVPF 111", relay))
+    assert "192.168.1.20" not in salida and "50000" not in salida and "raddr 0.0.0.0 rport 0 generation 0" in salida
+
+
+def test_solo_relevo_pc_con_un_sdp_de_aiortc_no_deja_la_ip_propia():
+    sdp = ("v=0\r\no=- 3 3 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0\r\n"
+           "m=audio 51423 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 192.168.1.20\r\na=sendonly\r\na=mid:0\r\n"
+           "a=rtcp:9 IN IP4 0.0.0.0\r\na=ice-ufrag:abcd\r\na=ice-pwd:xxxxxxxxxxxxxxxxxxxxxxxx\r\n"
+           "a=candidate:1 1 UDP 2130706431 192.168.1.20 51423 typ host\r\n"
+           "a=candidate:2 1 UDP 1694498815 203.0.113.7 51424 typ srflx raddr 192.168.1.20 rport 51423\r\n"
+           "a=candidate:3 1 UDP 16777215 198.51.100.4 60000 typ relay raddr 203.0.113.7 rport 51424\r\n"
+           "a=end-of-candidates\r\n")
+    salida = solo_relevo_pc(sdp)
+    for propio in ("192.168.1.20", "203.0.113.7", "51423", "51424"):
+        assert propio not in salida, propio
+
+
+# --- los candidatos locales de un invitado: solo los de relevo (su reserva en el TURN) ---
+
+class _Candidato:
+    def __init__(self, tipo):
+        self.type = tipo
+
+
+def _pc_con_candidatos_locales(*tipos, roto=False):
+    """La cadena de aiortc que lee `_verificar_solo_relevo`: transceiver → receiver → transport (DTLS) → transport (ICE) → gatherer."""
+    gatherer = N(getLocalCandidates=lambda: [_Candidato(t) for t in tipos])
+    cadena = N(receiver=N(transport=N(transport=N(iceGatherer=gatherer))))
+    return N(getTransceivers=lambda: [] if roto else [cadena])
+
+
+def test_verificar_solo_relevo_deja_pasar_solo_candidatos_de_relevo():
+    webrtc_pc._verificar_solo_relevo(_pc_con_candidatos_locales("relay"))
+    webrtc_pc._verificar_solo_relevo(_pc_con_candidatos_locales("relay", "relay"))
+
+
+@pytest.mark.parametrize("tipos", [(), ("host",), ("srflx",), ("relay", "host"), ("host", "relay"), ("relay", "prflx")])
+def test_verificar_solo_relevo_rechaza_cualquier_otro_candidato_o_ninguno(tipos):
+    with pytest.raises(ErrorWebRTC, match="por TURN"):
+        webrtc_pc._verificar_solo_relevo(_pc_con_candidatos_locales(*tipos))
+
+
+def test_verificar_solo_relevo_falla_si_no_puede_mirar_por_dentro_de_aiortc():
+    """Si aiortc cambió su estructura interna no se sigue a ciegas: la conexión del invitado falla."""
+    with pytest.raises(ErrorWebRTC, match="por TURN"):
+        webrtc_pc._verificar_solo_relevo(_pc_con_candidatos_locales("relay", roto=True))
+    with pytest.raises(ErrorWebRTC, match="por TURN"):
+        webrtc_pc._verificar_solo_relevo(N())
+
+
+def test_aiortc_con_politica_relay_no_reune_candidatos_host_ni_srflx():
+    """La política de verdad, con aiortc real: sin servidor TURN no hay ningún candidato local (y con la política `all`, sí)."""
+    async def reunir(politica):
+        pc = aiortc.RTCPeerConnection(aiortc.RTCConfiguration(iceServers=[], iceTransportPolicy=politica))
+        pc.addTransceiver("audio", direction="sendrecv")
+        await pc.setLocalDescription(await pc.createOffer())
+        sdp = pc.localDescription.sdp
+        await pc.close()
+        return sdp
+    assert "a=candidate:" not in asyncio.run(reunir(aiortc.RTCIceTransportPolicy.RELAY))
+    assert "typ host" in asyncio.run(reunir(aiortc.RTCIceTransportPolicy.ALL))
+
+
+def test_el_invitado_arma_su_conexion_con_la_politica_relay(banco, monkeypatch):
+    """Las conexiones de invitados se arman con `iceTransportPolicy=relay` y las de la cuenta con la de siempre."""
+    politicas = []
+    original = aiortc.RTCPeerConnection
+
+    def espia(configuracion=None):
+        politicas.append(configuracion.iceTransportPolicy)
+        return original(configuracion)
+    monkeypatch.setattr(aiortc, "RTCPeerConnection", espia)
+    monkeypatch.setattr(webrtc_pc, "_aiortc", None)                     # que `_cargar` vuelva a leer el módulo parchado
+    receptor = banco.receptor()
+
+    async def prueba():
+        web = _pc_web()
+        web.addTransceiver("audio", direction="recvonly")
+        await web.setLocalDescription(await web.createOffer())
+        loop = asyncio.get_running_loop()
+        with pytest.raises(ErrorWebRTC):                                # sin TURN no hay candidatos de relevo: falla
+            await loop.run_in_executor(None, lambda: receptor.responder(web.localDescription.sdp, [], invitacion=7))
+        respuesta = await loop.run_in_executor(None, lambda: receptor.responder(web.localDescription.sdp, []))
+        assert "typ host" in respuesta
+        await web.close()
+    try:
+        correr(prueba())
+    finally:
+        receptor.cerrar()
+        monkeypatch.setattr(webrtc_pc, "_aiortc", None)
+    # la primera es la de la «web» de la prueba; después, la del invitado y la de la cuenta
+    assert politicas == [aiortc.RTCIceTransportPolicy.ALL, aiortc.RTCIceTransportPolicy.RELAY,
+                         aiortc.RTCIceTransportPolicy.ALL]
+
+
+def test_sin_politica_de_relevo_en_aiortc_el_invitado_falla(banco, monkeypatch):
+    monkeypatch.delattr(aiortc, "RTCIceTransportPolicy")
+    monkeypatch.setattr(webrtc_pc, "_aiortc", None)
+    receptor = banco.receptor()
+    try:
+        async def prueba():
+            with pytest.raises(ErrorWebRTC, match="por TURN"):
+                await _web(receptor, [], invitacion=7)
+            assert receptor.cantidad_oyentes() == 0
+        correr(prueba())
+    finally:
+        receptor.cerrar()
+        monkeypatch.setattr(webrtc_pc, "_aiortc", None)
+
+
 @pytest.fixture
 def con_relevo(monkeypatch):
-    """Sin un TURN de verdad la PC no consigue candidatos de relevo: para probar cupos y cortes con aiortc real se deja pasar."""
+    """Sin un TURN de verdad la PC no consigue candidatos de relevo: para probar cupos y cortes con aiortc real se deja pasar
+    (el SDP, la verificación de los candidatos locales y la política `relay`, que se prueban aparte)."""
     monkeypatch.setattr(webrtc_pc, "solo_relevo_pc", lambda sdp: sdp)
+    monkeypatch.setattr(webrtc_pc, "_verificar_solo_relevo", lambda pc: None)
+    # y sin la política `relay` (con ella, sin ningún candidato local, aiortc da la conexión por fallida enseguida)
+    monkeypatch.setattr(webrtc_pc, "_politica_de_invitado", lambda modulos: modulos.RTCIceTransportPolicy.ALL)
 
 
 def _en_hilo(funcion):
