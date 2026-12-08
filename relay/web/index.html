@@ -132,25 +132,25 @@
   #pcs .pc { display: inline-flex; flex-wrap: wrap; justify-content: center; align-items: baseline; gap: calc(6 * var(--u)); }
   #pcs .pc button { padding: calc(2 * var(--u)) calc(8 * var(--u)); border-radius: calc(99 * var(--u)); background: #ffffff12; font-size: .75rem; color: var(--tenue); }
   #pcs .pc button.peligro { background: #b3403a; color: #fff; }
-  #sumar-btn, #nueva-btn { padding: calc(9 * var(--u)) calc(16 * var(--u)); border-radius: calc(99 * var(--u)); background: #ffffff12; font-size: .85rem; color: var(--tenue); }
-  #sumar-btn:hover, #nueva-btn:hover { background: #ffffff26; color: #fff; }
-  #sumar, #nueva { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 50; width: min(calc(400 * var(--u)), 92vw); display: flex; flex-direction: column; gap: calc(12 * var(--u));
+  #sumar-btn, #nueva-btn, #conexiones-btn { padding: calc(9 * var(--u)) calc(16 * var(--u)); border-radius: calc(99 * var(--u)); background: #ffffff12; font-size: .85rem; color: var(--tenue); }
+  #sumar-btn:hover, #nueva-btn:hover, #conexiones-btn:hover { background: #ffffff26; color: #fff; }
+  #sumar, #nueva, #conexiones { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 50; width: min(calc(400 * var(--u)), 92vw); display: flex; flex-direction: column; gap: calc(12 * var(--u));
     padding: calc(22 * var(--u)); border-radius: calc(20 * var(--u)); background: rgba(28, 28, 36, .96); backdrop-filter: blur(calc(14 * var(--u))); -webkit-backdrop-filter: blur(calc(14 * var(--u))); box-shadow: 0 calc(10 * var(--u)) calc(40 * var(--u)) #000a; }
-  #nueva { max-height: 92vh; overflow-y: auto; }
-  #sumar h2, #nueva h2 { margin: 0; font-size: 1.1rem; }
-  #nueva label { display: flex; flex-direction: column; gap: calc(4 * var(--u)); font-size: .8rem; color: var(--tenue); }
-  #nueva input, #nueva select { font: inherit; font-size: .9rem; width: 100%; padding: calc(10 * var(--u)) calc(12 * var(--u)); border-radius: calc(10 * var(--u)); border: 1px solid #ffffff26; background: #ffffff10; color: #fff; }
-  #nueva option { color: #000; }
-  #nueva label.casilla { flex-direction: row; align-items: center; gap: calc(8 * var(--u)); }
-  #nueva label.casilla input { width: auto; padding: 0; }
+  #nueva, #conexiones { max-height: 92vh; overflow-y: auto; }
+  #sumar h2, #nueva h2, #conexiones h2 { margin: 0; font-size: 1.1rem; }
+  #nueva label, #conexiones label { display: flex; flex-direction: column; gap: calc(4 * var(--u)); font-size: .8rem; color: var(--tenue); }
+  #nueva input, #nueva select, #conexiones input, #conexiones select { font: inherit; font-size: .9rem; width: 100%; padding: calc(10 * var(--u)) calc(12 * var(--u)); border-radius: calc(10 * var(--u)); border: 1px solid #ffffff26; background: #ffffff10; color: #fff; }
+  #nueva option, #conexiones option { color: #000; }
+  #nueva label.casilla, #conexiones label.casilla { flex-direction: row; align-items: center; gap: calc(8 * var(--u)); }
+  #nueva label.casilla input, #conexiones label.casilla input { width: auto; padding: 0; }
   #nueva p.ayuda { margin-top: calc(-8 * var(--u)); font-size: .8rem; }
-  #nueva-error { margin: 0; color: #ffb4a8; font-size: .85rem; min-height: 1.2em; overflow-wrap: anywhere; }
-  #nueva .botones button:disabled { opacity: .45; }
-  #sumar p, #nueva p { margin: 0; color: var(--tenue); font-size: .9rem; line-height: 1.45; }
+  #nueva-error, #conexiones-error { margin: 0; color: #ffb4a8; font-size: .85rem; min-height: 1.2em; overflow-wrap: anywhere; }
+  #nueva .botones button:disabled, #conexiones .botones button:disabled { opacity: .45; }
+  #sumar p, #nueva p, #conexiones p { margin: 0; color: var(--tenue); font-size: .9rem; line-height: 1.45; }
   #url-pc { font: inherit; font-size: .85rem; width: 100%; padding: calc(11 * var(--u)) calc(12 * var(--u)); border-radius: calc(10 * var(--u)); border: 1px solid #ffffff26; background: #ffffff10; color: #fff; }
-  #sumar .botones, #nueva .botones { display: flex; gap: calc(10 * var(--u)); justify-content: flex-end; }
-  #sumar .botones button, #nueva .botones button { padding: calc(10 * var(--u)) calc(18 * var(--u)); border-radius: calc(99 * var(--u)); background: #ffffff1f; }
-  #sumar .botones button.principal, #nueva .botones button.principal { background: var(--acento); color: #1a1008; font-weight: 700; }
+  #sumar .botones, #nueva .botones, #conexiones .botones { display: flex; gap: calc(10 * var(--u)); justify-content: flex-end; }
+  #sumar .botones button, #nueva .botones button, #conexiones .botones button { padding: calc(10 * var(--u)) calc(18 * var(--u)); border-radius: calc(99 * var(--u)); background: #ffffff1f; }
+  #sumar .botones button.principal, #nueva .botones button.principal, #conexiones .botones button.principal { background: var(--acento); color: #1a1008; font-weight: 700; }
 
   /* el dial social: la franja del tráfico, la cadena de lo que suena, Ahora y las cadenas */
   body:not(.login) #app { justify-content: flex-start; padding-top: calc(calc(64 * var(--u)) + env(safe-area-inset-top)); padding-bottom: calc(calc(36 * var(--u)) + env(safe-area-inset-bottom)); }
@@ -187,6 +187,18 @@
   .emisora .datos small { color: var(--tenue); font-size: .78rem; overflow-wrap: anywhere; }
   #tocar.apagado { opacity: .4; }
   #pcs .pc button.elegir { background: #ffffff1f; color: #fff; }
+
+  /* el centro de conexiones: las invitaciones vigentes, con sus oyentes y el botón de cortar */
+  #conexiones > section { display: flex; flex-direction: column; gap: calc(12 * var(--u)); }
+  #conexiones-lista { display: flex; flex-direction: column; gap: calc(8 * var(--u)); }
+  .invitacion { display: flex; flex-wrap: wrap; align-items: center; gap: calc(6 * var(--u)) calc(10 * var(--u)); padding: calc(10 * var(--u)); border-radius: calc(12 * var(--u)); background: #ffffff0f; }
+  .invitacion .datos { flex: 1 1 calc(150 * var(--u)); display: flex; flex-direction: column; min-width: 0; }
+  .invitacion .datos b { font-weight: 600; overflow-wrap: anywhere; }
+  .invitacion .datos small { color: var(--tenue); font-size: .78rem; overflow-wrap: anywhere; }
+  .invitacion button { padding: calc(6 * var(--u)) calc(14 * var(--u)); border-radius: calc(99 * var(--u)); background: #ffffff1f; font-size: .8rem; }
+  .invitacion button.peligro { background: #b3403a; color: #fff; }
+  .invitacion .pregunta { flex-basis: 100%; font-size: .85rem; color: var(--tenue); }
+  #inv-link { font: inherit; font-size: .85rem; width: 100%; padding: calc(11 * var(--u)) calc(12 * var(--u)); border-radius: calc(10 * var(--u)); border: 1px solid #ffffff26; background: #ffffff10; color: #fff; }
 
   /* el modo invitado: la radio de otra persona, sin cuenta (solo escuchar, con o sin dial) */
   #cartel-invitado { font-size: .8rem; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--acento); text-align: center; overflow-wrap: anywhere; }
@@ -237,6 +249,7 @@
     <div id="via-menu" role="status"></div>
     <hr>
     <div id="bloque-instalar" hidden><button id="instalar">Instalar app</button><hr></div>
+    <button id="conexiones-menu">Conexiones</button>
     <button id="sumar-menu">Sumar una PC</button>
     <button id="nueva-menu" hidden>Nueva emisora…</button>
     <hr>
@@ -281,6 +294,28 @@
     <div class="botones"><button id="nueva-cancelar">Cancelar</button><button id="nueva-crear" class="principal">Crear</button></div>
   </div>
 
+  <div id="conexiones" role="dialog" aria-label="Conexiones" hidden>
+    <h2>Conexiones</h2>
+    <section id="conexiones-lista-vista">
+      <p>Gente sin cuenta que escucha tu radio con un link tuyo. Podés cortar un link cuando quieras.</p>
+      <div id="conexiones-lista" aria-live="polite"></div>
+      <div class="botones"><button id="conexiones-cerrar">Cerrar</button><button id="invitar-abrir" class="principal">+ Invitar</button></div>
+    </section>
+    <section id="invitar-form" hidden>
+      <label>Nombre de la invitación <input id="inv-nombre" type="text" maxlength="40" autocomplete="off" placeholder="Asado del sábado"></label>
+      <label class="casilla"><input id="inv-control" type="checkbox"> Puede cambiar de emisora y saltar temas</label>
+      <label>Cuánto dura <select id="inv-duracion"></select></label>
+      <label id="inv-pc-caja" hidden>PC que presta <select id="inv-pc"></select></label>
+      <div class="botones"><button id="inv-cancelar">Cancelar</button><button id="inv-crear" class="principal">Crear invitación</button></div>
+    </section>
+    <section id="invitar-link" hidden>
+      <p>Este link se muestra una sola vez: copialo o compartilo ahora. Quien lo abra escucha tu radio mientras la invitación valga.</p>
+      <input id="inv-link" type="text" readonly autocomplete="off" spellcheck="false" aria-label="Link de la invitación">
+      <div class="botones"><button id="inv-compartir" hidden>Compartir</button><button id="inv-copiar">Copiar</button><button id="inv-listo" class="principal">Listo</button></div>
+    </section>
+    <p id="conexiones-error" role="alert"></p>
+  </div>
+
   <main id="radio" hidden>
     <div id="cartel-invitado" role="status" hidden></div>
     <div id="franja-invitado" role="status" hidden></div>
@@ -306,6 +341,7 @@
       </div>
       <div id="cal-web" role="group" aria-label="Calidad"></div>
       <span id="via" role="status"></span>
+      <button id="conexiones-btn">Conexiones</button>
       <button id="sumar-btn">Sumar una PC</button>
       <button id="nueva-btn" hidden>Nueva emisora…</button>
     </div>
@@ -320,7 +356,7 @@
 <div id="aviso" role="status"></div>
 
 <script type="module">
-import { cadenaDeRuta, filasAhora, rotuloCadena, emisorasDelDial, esLaQueSuena, puedeSintonizar, textoOyentes, disponible, SOLO_PREMIUM, textoTrafico, textoPiezas, textoPista, avisoNuevo, conPc, crearVigia, WEBRTC_EN_IOS, esIos, usarWebrtc, esperaReintento, textoVence, AVISO_IOS_INVITADO, conStereo, esperarCandidatos, textoVia, accionPorVolumen, volumenAlEscuchar, esPausaDeAfuera, puedeSaltar, vocesDeIdioma, cuerpoNuevaEmisora, hayPublicadora, textoCreando } from "/web/social.js";
+import { cadenaDeRuta, filasAhora, rotuloCadena, emisorasDelDial, esLaQueSuena, puedeSintonizar, textoOyentes, disponible, SOLO_PREMIUM, textoTrafico, textoPiezas, textoPista, avisoNuevo, conPc, crearVigia, WEBRTC_EN_IOS, esIos, usarWebrtc, esperaReintento, textoVence, AVISO_IOS_INVITADO, DURACIONES_INVITACION, filaInvitacion, cuerpoInvitacion, conStereo, esperarCandidatos, textoVia, accionPorVolumen, volumenAlEscuchar, esPausaDeAfuera, puedeSaltar, vocesDeIdioma, cuerpoNuevaEmisora, hayPublicadora, textoCreando } from "/web/social.js";
 
 const $ = (id) => document.getElementById(id);
 const audio = $("audio"), fila = $("fila");
@@ -669,7 +705,7 @@ function mostrar(adentro) {
   document.body.classList.toggle("login", !adentro);
   $("entrar").hidden = adentro; $("radio").hidden = !adentro; $("menu-btn").hidden = !adentro; $("salir").hidden = !adentro;
   if (!adentro) {
-    $("menu").hidden = true; $("social").hidden = true; cerrarSumar(); setAmbiente(null); $("error-entrar").textContent = mensajeEntrar;
+    $("menu").hidden = true; $("social").hidden = true; cerrarSumar(); cerrarConexiones(); setAmbiente(null); $("error-entrar").textContent = mensajeEntrar;
     $("entrar-texto").hidden = deInvitacion; $("entrar-invitado").hidden = !deInvitacion;
     $("cartel-invitado").hidden = true; $("franja-invitado").hidden = true;
   }
@@ -934,6 +970,7 @@ $("saltar").onclick = saltarTema;
 addEventListener("keydown", (e) => {
   if ($("radio").hidden || e.target.closest("select") || e.ctrlKey || e.metaKey || e.altKey) return;
   if (!$("sumar").hidden) { if (e.key === "Escape") cerrarSumar(); return; }
+  if (!$("conexiones").hidden) { if (e.key === "Escape") cerrarConexiones(); return; }
   const rango = e.target === $("volumen");
   if (e.key === "ArrowLeft" && !rango) mover(-1);
   else if (e.key === "ArrowRight" && !rango) mover(1);
@@ -988,6 +1025,124 @@ async function copiarPc() {
 $("sumar-btn").onclick = $("sumar-menu").onclick = abrirSumar;
 $("cerrar-sumar").onclick = cerrarSumar;
 $("copiar-pc").onclick = copiarPc;
+
+/* ---------- conexiones: invitar, ver y cortar ---------- */
+// Todo lo que viene del sitio (nombres de invitaciones y de PCs) se pinta con textContent. El link de una invitación se ve una
+// sola vez, en el campo de solo lectura, y se borra al cerrar: nunca va a localStorage, a la URL ni a un aviso.
+let invitaciones = [], vistaConexiones = "lista", aCortar = null, cortando = false, creandoInv = false, cargandoLista = false, timerConexiones = 0, firmaConexiones = "";
+const errorConexiones = (texto) => { $("conexiones-error").textContent = texto || ""; };
+function verConexiones(vista) {
+  vistaConexiones = vista;
+  $("conexiones-lista-vista").hidden = vista !== "lista"; $("invitar-form").hidden = vista !== "invitar"; $("invitar-link").hidden = vista !== "link";
+}
+function pintarConexiones() {
+  const firma = JSON.stringify([invitaciones.map((f) => [f.id, filaInvitacion(f), f.pc_nombre]), pcs.length > 1, aCortar]);      // sin los segundos: no se repinta por nada
+  if (firma === firmaConexiones) return;
+  firmaConexiones = firma;
+  const caja = $("conexiones-lista"); caja.replaceChildren();
+  if (!invitaciones.length) { caja.append(parrafo("No hay invitaciones vigentes.")); return; }
+  for (const f of invitaciones) {
+    const v = filaInvitacion(f);
+    const el = document.createElement("div"); el.className = "invitacion";
+    const datos = document.createElement("span"); datos.className = "datos";
+    const nombre = document.createElement("b"); nombre.textContent = v.nombre;
+    const detalle = document.createElement("small"); detalle.textContent = [v.control, v.vence, v.oyentes, pcs.length > 1 ? f.pc_nombre : ""].filter(Boolean).join(" · ");
+    datos.append(nombre, detalle); el.append(datos);
+    if (aCortar === f.id) {
+      const pregunta = document.createElement("span"); pregunta.className = "pregunta"; pregunta.textContent = "¿Cortar «" + v.nombre + "»? Quien esté escuchando se desconecta.";
+      el.append(pregunta, boton("Sí, cortar", () => cortarInvitacion(f), "peligro"), boton("Cancelar", () => pedirCorte(null), "cancelar"));
+    } else el.append(boton("Cortar", () => pedirCorte(f.id)));
+    caja.append(el);
+  }
+}
+function pedirCorte(id) {
+  aCortar = id; pintarConexiones();
+  if (id !== null) $("conexiones-lista").querySelector("button.cancelar").focus();      // Enter no corta sin querer
+}
+async function cargarConexiones() {
+  if (cargandoLista) return;
+  cargandoLista = true;
+  try {
+    const r = await api("GET", "/api/invitaciones");
+    if (r.ok) { invitaciones = (await r.json()).invitaciones || []; if (vistaConexiones === "lista") errorConexiones(""); }
+    else if (vistaConexiones === "lista") errorConexiones(await mensajeDe(r));
+  } catch {}
+  cargandoLista = false;
+  if (aCortar !== null && !invitaciones.some((f) => f.id === aCortar)) aCortar = null;
+  pintarConexiones();
+}
+// Se refresca cada 10 s mientras el centro está abierto, en la lista y con la página a la vista. Un solo temporizador a la vez.
+function programarConexiones() {
+  clearTimeout(timerConexiones);
+  timerConexiones = setTimeout(async () => {
+    if ($("conexiones").hidden) return;
+    if (vistaConexiones === "lista" && !document.hidden) await cargarConexiones();
+    if (!$("conexiones").hidden) programarConexiones();
+  }, 10000);
+}
+function abrirConexiones() {
+  $("menu").hidden = true; $("menu-btn").setAttribute("aria-expanded", "false");
+  errorConexiones(""); verConexiones("lista"); aCortar = null; firmaConexiones = "";
+  $("conexiones").hidden = false; $("conexiones-cerrar").focus();
+  cargarConexiones(); programarConexiones();
+}
+function cerrarConexiones() {
+  clearTimeout(timerConexiones); $("conexiones").hidden = true;
+  $("inv-link").value = ""; $("inv-nombre").value = ""; errorConexiones(""); aCortar = null; firmaConexiones = "";
+}
+function abrirInvitar() {
+  $("inv-nombre").value = ""; $("inv-control").checked = false; errorConexiones("");
+  const dur = $("inv-duracion"); dur.replaceChildren(); for (const [clave, texto] of DURACIONES_INVITACION) dur.append(opcion(clave, texto)); dur.value = "3h";
+  const sel = $("inv-pc"); sel.replaceChildren(); for (const pc of pcs) sel.append(opcion(String(pc.pc), pc.nombre + (pc.en_linea ? "" : " (desconectada)")));
+  if (receptorPcs && receptorPcs.en_linea) sel.value = String(receptorPcs.pc);
+  $("inv-pc-caja").hidden = pcs.length < 2;           // con una sola PC no hay nada que elegir
+  verConexiones("invitar"); $("inv-nombre").focus();
+}
+async function crearInvitacion() {
+  if (creandoInv) return;
+  const cuerpo = cuerpoInvitacion({ nombre: $("inv-nombre").value, control: $("inv-control").checked, duracion: $("inv-duracion").value, pc: pcs.length > 1 ? $("inv-pc").value : null });
+  if (cuerpo.error) { errorConexiones(cuerpo.error); return; }
+  creandoInv = true; $("inv-crear").disabled = true; errorConexiones("");
+  try {
+    const r = await api("POST", "/api/invitaciones", cuerpo);
+    if (r.ok) {
+      const { link } = await r.json();
+      $("inv-link").value = link; $("inv-compartir").hidden = !navigator.share; verConexiones("link"); $("inv-copiar").focus();
+      cargarConexiones();
+    } else errorConexiones(await mensajeDe(r));
+  } catch { errorConexiones("No se pudo crear la invitación: probá de nuevo"); }
+  creandoInv = false; $("inv-crear").disabled = false;
+}
+async function copiarLinkInvitacion() {
+  const campo = $("inv-link");
+  try { await navigator.clipboard.writeText(campo.value); aviso("Link copiado"); }
+  catch { campo.focus(); campo.select(); campo.setSelectionRange(0, campo.value.length); aviso("Copialo a mano: ya está elegido"); }
+}
+function compartirLinkInvitacion() {
+  const url = $("inv-link").value;
+  if (url && navigator.share) navigator.share({ title: "cassette-fm", text: "Te invito a escuchar mi radio en cassette-fm", url }).catch(() => {});
+}
+async function cortarInvitacion(f) {
+  if (cortando) return;
+  cortando = true;
+  try {
+    const r = await api("DELETE", "/api/invitaciones/" + encodeURIComponent(f.id));
+    if (r.ok) aviso("Cortaste «" + f.nombre + "»");
+    else if (r.status === 404) aviso("Esa invitación ya no valía");
+    else errorConexiones(await mensajeDe(r));
+  } catch {}
+  cortando = false; aCortar = null;
+  cargandoLista = false; await cargarConexiones();
+}
+$("conexiones-btn").onclick = $("conexiones-menu").onclick = abrirConexiones;
+$("conexiones-cerrar").onclick = cerrarConexiones;
+$("invitar-abrir").onclick = abrirInvitar;
+$("inv-cancelar").onclick = () => { errorConexiones(""); verConexiones("lista"); };
+$("inv-crear").onclick = crearInvitacion;
+$("inv-copiar").onclick = copiarLinkInvitacion;
+$("inv-compartir").onclick = compartirLinkInvitacion;
+$("inv-listo").onclick = () => { $("inv-link").value = ""; errorConexiones(""); verConexiones("lista"); };
+$("inv-nombre").addEventListener("keydown", (e) => { if (e.key === "Enter") crearInvitacion(); });
 
 /* ---------- nueva emisora: el sitio manda la orden a la PC que publica, que valida todo otra vez y la crea ---------- */
 // Lo que dice la PC (nombres de carpetas, alias de voces) se pinta con `textContent` / `option.text`, nunca como HTML:

@@ -313,3 +313,32 @@ export const volumenAlEscuchar = (v) => (v > 0 ? v : VOLUMEN_MINIMO);
 export function esPausaDeAfuera({ escuchando, terminado, ahora, ultimaPropia, margen = 1500 }) {
   return escuchando && !terminado && ahora - ultimaPropia > margen;
 }
+
+/* ---------- centro de conexiones: invitar, ver y cortar ---------- */
+
+/** Las duraciones que acepta el sitio (clave, texto del selector). */
+export const DURACIONES_INVITACION = [["30m", "30 min"], ["3h", "3 h"], ["6h", "6 h"], ["12h", "12 h"], ["sin_limite", "Sin límite"]];
+const NOMBRE_INVITACION_MAX = 40;
+
+/** Una fila de `GET /api/invitaciones` lista para pintar. Con la PC fuera de línea no se sabe cuántos oyentes hay. */
+export function filaInvitacion(fila) {
+  const n = fila.oyentes || 0;
+  return {
+    nombre: fila.nombre,
+    control: fila.control ? "control" : "solo oír",
+    vence: textoVence(fila.vence_en),
+    oyentes: !fila.en_linea ? "PC fuera de línea" : n === 1 ? "1 oyente" : n + " oyentes",
+  };
+}
+
+/** El cuerpo del `POST /api/invitaciones` a partir del formulario, o `{error}`. El nombre va recortado, de 1 a 40 letras; la
+ * PC solo si el formulario la trae (con una sola, el sitio usa esa). */
+export function cuerpoInvitacion({ nombre, control, duracion, pc }) {
+  const limpio = typeof nombre === "string" ? nombre.trim() : "";
+  const largo = [...limpio].length;
+  if (largo < 1 || largo > NOMBRE_INVITACION_MAX) return { error: "el nombre va de 1 a 40 letras" };
+  if (!DURACIONES_INVITACION.some(([clave]) => clave === duracion)) return { error: "elegí cuánto dura la invitación" };
+  const cuerpo = { nombre: limpio, control: !!control, duracion };
+  if (pc !== null && pc !== undefined && pc !== "") cuerpo.pc = Number(pc);
+  return cuerpo;
+}

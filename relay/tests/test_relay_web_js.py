@@ -71,3 +71,18 @@ def test_el_modo_invitado_solo_va_por_webrtc_y_por_relevo_y_corta_con_el_401():
     assert "innerHTML" not in html[html.index("function pintarInvitado()"):html.index("function iniciarSocial()")]
     assert not [l for l in html.splitlines() if "guardar(" in l and ("invitado" in l or "invitacion" in l.lower() or "link" in l.lower())]
     assert "invitado" in (WEB / "social.js").read_text(encoding="utf-8").split("RESERVADOS = new Set(")[1].split(")")[0]
+
+
+def test_el_centro_de_conexiones_pinta_con_textcontent_y_no_guarda_el_link():
+    """El nombre de una invitación lo escribió una persona: textContent. El link se ve una vez, en un campo de solo lectura, y
+    se borra al cerrar; no va a localStorage, a la URL ni a un aviso. El refresco usa un único temporizador."""
+    html = (WEB / "index.html").read_text(encoding="utf-8")
+    centro = html[html.index("/* ---------- conexiones: invitar, ver y cortar"):html.index("/* ---------- nueva emisora")]
+    centro = "\n".join(l for l in centro.splitlines() if not l.lstrip().startswith("//"))
+    assert "innerHTML" not in centro and "insertAdjacentHTML" not in centro
+    assert "guardar(" not in centro and "localStorage" not in centro and "history." not in centro and "location" not in centro
+    assert "aviso(" in centro and not [l for l in centro.splitlines() if "aviso(" in l and "link" in l.lower() and "copiado" not in l.lower() and "copialo" not in l.lower()]
+    assert centro.count("timerConexiones = setTimeout") == 1 and "clearTimeout(timerConexiones)" in centro
+    assert 'id="inv-link" type="text" readonly' in html
+    assert '$("inv-link").value = ""' in centro
+    assert "¿Cortar «" in centro and "Quien esté escuchando se desconecta." in centro

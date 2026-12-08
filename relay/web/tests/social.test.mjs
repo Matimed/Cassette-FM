@@ -7,6 +7,7 @@ import {
   nombreValido, idDePlaylist, vocesDeIdioma, cuerpoNuevaEmisora, hayPublicadora, textoCreando,
   WEBRTC_EN_IOS, esIos, usarWebrtc, conStereo, esperarCandidatos, textoVia,
   ESPERAS_REINTENTO, esperaReintento, textoVence, AVISO_IOS_INVITADO,
+  DURACIONES_INVITACION, filaInvitacion, cuerpoInvitacion,
 } from "../social.js";
 
 const CADENAS = {
@@ -529,4 +530,36 @@ test("un invitado sin control no salta; los motivos hablan de la radio y no de t
 
 test("el sitio reserva /invitado: no es una cadena", () => {
   assert.equal(cadenaDeRuta("/invitado"), null);
+});
+
+/* ---------- centro de conexiones ---------- */
+
+test("test_duraciones_de_invitacion", () => {
+  assert.deepEqual(DURACIONES_INVITACION, [["30m", "30 min"], ["3h", "3 h"], ["6h", "6 h"], ["12h", "12 h"], ["sin_limite", "Sin límite"]]);
+});
+
+test("test_fila_invitacion", () => {
+  const base = { id: 4, nombre: "Asado del sábado", control: true, vence_en: null, pc: 1, pc_nombre: "casa", en_linea: true, oyentes: 2 };
+  assert.deepEqual(filaInvitacion(base), { nombre: "Asado del sábado", control: "control", vence: "sin límite", oyentes: "2 oyentes" });
+  assert.deepEqual(filaInvitacion({ ...base, control: false, vence_en: 14400, oyentes: 1 }),
+    { nombre: "Asado del sábado", control: "solo oír", vence: "vence en 4 h", oyentes: "1 oyente" });
+  assert.equal(filaInvitacion({ ...base, oyentes: 0 }).oyentes, "0 oyentes");
+  assert.equal(filaInvitacion({ ...base, en_linea: false, oyentes: 0 }).oyentes, "PC fuera de línea");
+  assert.equal(filaInvitacion({ ...base, en_linea: false, oyentes: 3 }).oyentes, "PC fuera de línea");
+});
+
+test("test_cuerpo_invitacion", () => {
+  const ok = { nombre: "  Lucía  ", control: true, duracion: "3h" };
+  assert.deepEqual(cuerpoInvitacion(ok), { nombre: "Lucía", control: true, duracion: "3h" });
+  assert.deepEqual(cuerpoInvitacion({ ...ok, control: false, duracion: "sin_limite", pc: "2" }), { nombre: "Lucía", control: false, duracion: "sin_limite", pc: 2 });
+  assert.equal("pc" in cuerpoInvitacion({ ...ok, pc: null }), false);
+  assert.equal("pc" in cuerpoInvitacion({ ...ok, pc: "" }), false);
+  const largo = "a".repeat(41);
+  assert.deepEqual(cuerpoInvitacion({ ...ok, nombre: largo }), { error: "el nombre va de 1 a 40 letras" });
+  assert.deepEqual(cuerpoInvitacion({ ...ok, nombre: "   " }), { error: "el nombre va de 1 a 40 letras" });
+  assert.deepEqual(cuerpoInvitacion({ ...ok, nombre: undefined }), { error: "el nombre va de 1 a 40 letras" });
+  assert.equal(cuerpoInvitacion({ ...ok, nombre: "a".repeat(40) }).nombre.length, 40);
+  assert.equal(cuerpoInvitacion({ ...ok, nombre: "  " + largo.slice(1) + "  " }).error, undefined);     // 40 después de recortar
+  assert.deepEqual(cuerpoInvitacion({ ...ok, duracion: "1h" }), { error: "elegí cuánto dura la invitación" });
+  assert.equal(cuerpoInvitacion({ ...ok, control: undefined }).control, false);
 });
