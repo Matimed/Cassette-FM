@@ -1,5 +1,5 @@
 import json
-import subprocess
+import os
 import threading
 import time
 from pathlib import Path
@@ -44,42 +44,77 @@ def test_ganancia_esta_acotada():
     assert ganancia_db(10.0, 5.0) == normalizacion.MIN_GANANCIA_DB
 
 
-def test_medir_ffmpeg_lee_la_sonoridad_y_el_pico_del_resumen(monkeypatch, tmp_path):
+def _ffmpeg_falso(tmp_path, stderr="", codigo=0, antes=""):
+    """Un ejecutable que hace de ffmpeg: anota sus argumentos en `args.txt`, escribe `stderr` y sale con `codigo`."""
+    salida = tmp_path / "salida.txt"
+    salida.write_text(stderr)
+    script = tmp_path / "ffmpeg-falso"
+    script.write_text("#!/bin/sh\n" + f'printf "%s\\n" "$@" > "{tmp_path}/args.txt"\n{antes}\ncat "{salida}" >&2\nexit {codigo}\n')
+    script.chmod(0o755)
+    return str(script)
+
+
+def test_medir_ffmpeg_lee_la_sonoridad_y_el_pico_del_resumen(tmp_path):
+    ffmpeg = _ffmpeg_falso(tmp_path, RESUMEN)
+    ruta = tmp_path / "-raro 'a' $x;.mp3"
+    assert medir_ffmpeg(ruta, ffmpeg=ffmpeg) == (-11.4, -0.4)
+    args = (tmp_path / "args.txt").read_text().splitlines()      # sin shell: la ruta llega entera, tal cual
+    assert "ebur128=peak=true" in args and args[args.index("-i") + 1] == str(ruta)
+
+
+def test_medir_ffmpeg_corre_a_la_menor_prioridad_de_cpu_y_de_disco(monkeypatch, tmp_path):
     llamadas = []
 
-    def correr(cmd, **kw):
-        llamadas.append(cmd)
-        return subprocess.CompletedProcess(cmd, 0, "", RESUMEN)
+    class Falso:
+        def __init__(self, cmd, **kw):
+            llamadas.append(cmd)
+            self.returncode = 0
 
-    monkeypatch.setattr(normalizacion.subprocess, "run", correr)
-    monkeypatch.setattr(normalizacion.shutil, "which", lambda n: f"/usr/bin/{n}" if n == "nice" else None)
+        def communicate(self, timeout=None):
+            return "", RESUMEN
+
+        def kill(self):
+            pass
+
+    monkeypatch.setattr(normalizacion.subprocess, "Popen", Falso)
+    monkeypatch.setattr(normalizacion.shutil, "which", lambda n: f"/usr/bin/{n}")
     assert medir_ffmpeg(tmp_path / "a.mp3", ffmpeg="/usr/bin/ffmpeg") == (-11.4, -0.4)
     cmd = llamadas[0]
-    assert cmd[:4] == ["/usr/bin/nice", "-n", "19", "/usr/bin/ffmpeg"]     # a la menor prioridad
-    assert "ebur128=peak=true" in cmd and str(tmp_path / "a.mp3") in cmd
+    assert cmd[:3] == ["/usr/bin/nice", "-n", "19"]
+    assert cmd[3:7] == ["/usr/bin/ionice", "-c", "3", "/usr/bin/ffmpeg"]
 
 
-def test_medir_ffmpeg_ignora_las_lineas_de_progreso_y_toma_el_ultimo_resumen(monkeypatch, tmp_path):
+def test_medir_ffmpeg_ignora_las_lineas_de_progreso_y_toma_el_ultimo_resumen(tmp_path):
     texto = "[Parsed_ebur128_0 @ 0x1] t: 0.1  I: -70.0 LUFS  LRA: 0.0 LU\n" + RESUMEN
-    monkeypatch.setattr(normalizacion.subprocess, "run",
-                        lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "", texto))
-    assert medir_ffmpeg(tmp_path / "a.mp3", ffmpeg="ffmpeg") == (-11.4, -0.4)
+    assert medir_ffmpeg(tmp_path / "a.mp3", ffmpeg=_ffmpeg_falso(tmp_path, texto)) == (-11.4, -0.4)
 
 
 @pytest.mark.parametrize("codigo,salida", [(1, RESUMEN), (0, "sin resumen"),
                                            (0, RESUMEN.replace("-11.4 LUFS", "-inf LUFS"))])
-def test_medir_ffmpeg_devuelve_none_si_falla_o_no_se_entiende(monkeypatch, tmp_path, codigo, salida):
-    monkeypatch.setattr(normalizacion.subprocess, "run",
-                        lambda cmd, **kw: subprocess.CompletedProcess(cmd, codigo, "", salida))
-    assert medir_ffmpeg(tmp_path / "a.mp3", ffmpeg="ffmpeg") is None
+def test_medir_ffmpeg_devuelve_none_si_falla_o_no_se_entiende(tmp_path, codigo, salida):
+    assert medir_ffmpeg(tmp_path / "a.mp3", ffmpeg=_ffmpeg_falso(tmp_path, salida, codigo)) is None
 
 
 def test_medir_ffmpeg_devuelve_none_si_se_pasa_del_tiempo(monkeypatch, tmp_path):
-    def correr(cmd, **kw):
-        raise subprocess.TimeoutExpired(cmd, 1)
+    monkeypatch.setattr(normalizacion, "TIMEOUT_MEDICION", 0.3)
+    ffmpeg = _ffmpeg_falso(tmp_path, RESUMEN, antes="exec sleep 30")
+    t = time.monotonic()
+    assert medir_ffmpeg(tmp_path / "a.mp3", ffmpeg=ffmpeg) is None
+    assert time.monotonic() - t < 5
 
-    monkeypatch.setattr(normalizacion.subprocess, "run", correr)
-    assert medir_ffmpeg(tmp_path / "a.mp3", ffmpeg="ffmpeg") is None
+
+def test_medir_ffmpeg_se_corta_al_pedir_parar(tmp_path):
+    """Al apagar la radio no queda un ffmpeg huérfano midiendo: se lo mata enseguida."""
+    parar = threading.Event()
+    ffmpeg = _ffmpeg_falso(tmp_path, RESUMEN, antes=f'echo $$ > "{tmp_path}/pid.txt"; exec sleep 30')
+    threading.Timer(0.3, parar.set).start()
+    t = time.monotonic()
+    assert medir_ffmpeg(tmp_path / "a.mp3", ffmpeg=ffmpeg, parar=parar) is None
+    assert time.monotonic() - t < 5
+    pid = int((tmp_path / "pid.txt").read_text())
+    time.sleep(0.2)
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
 
 
 def test_medir_ffmpeg_sin_ffmpeg_avisa_con_filenotfound(monkeypatch, tmp_path):
@@ -264,3 +299,22 @@ def test_detener_corta_el_hilo_entre_temas(tmp_path, crear_mp3):
     soltar.set()
     n.detener()
     assert n._hilo is None
+
+
+def test_detener_mata_la_medicion_en_curso_y_no_marca_el_tema(tmp_path, crear_mp3):
+    estaciones, cache = _escanear(tmp_path, crear_mp3, 2)
+    adentro = threading.Event()
+    n = None
+
+    def medir(r):
+        adentro.set()
+        n._parar.wait(10)       # una medición larga que se corta al parar (como hace medir_ffmpeg)
+        return None             # lo que devuelve medir_ffmpeg al matarlo
+
+    n = _normalizador(cache, medir)
+    n.ver(estaciones)
+    assert adentro.wait(5)
+    n.detener()
+    assert n._hilo is None
+    assert "sin_ganancia" not in cache.read_text()      # se cortó por el apagado: el tema no está "roto"
+

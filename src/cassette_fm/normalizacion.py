@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess
 import threading
+import time
 from collections import deque
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -48,27 +49,49 @@ def _flotante(texto: str) -> float | None:
     return valor if math.isfinite(valor) else None
 
 
-def medir_ffmpeg(ruta: Path, ffmpeg: str | None = None) -> tuple[float, float] | None:
-    """`(LUFS integrados, pico real en dBTP)` del archivo, medidos con ffmpeg `ebur128` a la menor prioridad; None si
-    ffmpeg falla, tarda demasiado o el audio no tiene sonoridad medible (silencio). `FileNotFoundError` si no hay ffmpeg."""
+def _matar(proc: subprocess.Popen) -> None:
+    proc.kill()
+    try:
+        proc.communicate(timeout=5)
+    except Exception:
+        pass
+
+
+def medir_ffmpeg(ruta: Path, ffmpeg: str | None = None, parar: threading.Event | None = None
+                 ) -> tuple[float, float] | None:
+    """`(LUFS integrados, pico real en dBTP)` del archivo, medidos con ffmpeg `ebur128` a la menor prioridad de CPU y de
+    disco; None si ffmpeg falla, tarda demasiado, `parar` se activa (se lo mata en el acto) o el audio no tiene sonoridad
+    medible (silencio). `FileNotFoundError` si no hay ffmpeg."""
     ffmpeg = ffmpeg or shutil.which("ffmpeg")
     if not ffmpeg:
         raise FileNotFoundError("ffmpeg")
     cmd = [ffmpeg, "-nostdin", "-hide_banner", "-nostats", "-threads", "1", "-i", str(ruta), "-vn",
            "-af", "ebur128=peak=true", "-f", "null", "-"]
+    ionice = shutil.which("ionice")
+    if ionice:
+        cmd = [ionice, "-c", "3", *cmd]
     nice = shutil.which("nice")
     if nice:
         cmd = [nice, "-n", "19", *cmd]
-    try:
-        r = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=TIMEOUT_MEDICION,
-                           stdin=subprocess.DEVNULL)
-    except subprocess.TimeoutExpired:
-        _log.warning("ffmpeg tardó demasiado en medir %s", ruta)
-        return None
-    if r.returncode != 0:
+    proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                            text=True, errors="replace")
+    limite = time.monotonic() + TIMEOUT_MEDICION
+    while True:
+        try:
+            _, stderr = proc.communicate(timeout=0.25)
+            break
+        except subprocess.TimeoutExpired:
+            if parar is not None and parar.is_set():
+                _matar(proc)
+                return None
+            if time.monotonic() >= limite:
+                _log.warning("ffmpeg tardó demasiado en medir %s", ruta)
+                _matar(proc)
+                return None
+    if proc.returncode != 0:
         return None
     # lo que cuenta es el resumen del final: antes hay una línea de progreso por cada tanda de audio
-    texto = r.stderr.rsplit("Summary:", 1)[-1] if "Summary:" in r.stderr else ""
+    texto = stderr.rsplit("Summary:", 1)[-1] if "Summary:" in stderr else ""
     integrada, pico = _INTEGRADA.search(texto), _PICO.search(texto)
     if integrada is None or pico is None:
         return None
@@ -115,15 +138,15 @@ def leer_replaygain(ruta: Path) -> tuple[float, float] | None:
 class Normalizador:
     """Mide en segundo plano los temas locales que no tienen ganancia en la caché y la entrega al reproductor."""
 
-    def __init__(self, cache: Path, medir: Callable[[Path], tuple[float, float] | None] = medir_ffmpeg,
+    def __init__(self, cache: Path, medir: Callable[[Path], tuple[float, float] | None] | None = None,
                  leer_tags: Callable[[Path], tuple[float, float] | None] = leer_replaygain):
         self._cache = Path(cache)
-        self._medir = medir
+        self._parar = threading.Event()
+        self._medir = medir or (lambda ruta: medir_ffmpeg(ruta, parar=self._parar))
         self._leer_tags = leer_tags
         self._lock = threading.Lock()
         self._ganancias: dict[str, float] = {}     # str(ruta) -> dB
         self._pendientes: deque[Path] = deque()
-        self._parar = threading.Event()
         self._hilo: threading.Thread | None = None
         self._avisado_sin_ffmpeg = False
 
@@ -207,6 +230,8 @@ class Normalizador:
                 _log.warning("no hay ffmpeg: los temas sin tags ReplayGain suenan sin normalizar (instalá ffmpeg y se "
                              "miden solos en el próximo escaneo)")
             return False
+        if self._parar.is_set():
+            return False        # se cortó por el apagado (la medición salió None sin que el tema esté "roto")
         campos = {"lufs": medida[0], "pico": medida[1]} if medida is not None else {"sin_ganancia": True}
         if biblioteca.anotar_ganancia(self._cache, ruta, st.st_mtime_ns, st.st_size, campos) and medida is not None:
             with self._lock:
