@@ -209,13 +209,16 @@ class Invitaciones:
 
 
 _LINEA_CON_DIRECCION = re.compile(r"(.*?\bIN) (IP4|IP6) \S+")
+_LINEA_M = re.compile(r"(m=\S+) \d+(?:/\d+)?( .*)?")
+_RTCP_SIN_DIRECCION = re.compile(r"a=rtcp:\d+")
 
 
-def _sin_direccion(texto: str) -> str:
-    """Una línea `… IN IP4 <dirección>` (`c=`, `o=`, `a=rtcp:`) con la dirección en cero: es la propia de quien armó el SDP."""
+def _sin_direccion(texto: str) -> str | None:
+    """Una línea `… IN IP4 <dirección>` (`c=`, `o=`, `a=rtcp:`) con la dirección en cero: es la propia de quien armó el SDP.
+    None si la línea debería traer una dirección pero no tiene la forma esperada: no se puede borrar con seguridad."""
     partes = _LINEA_CON_DIRECCION.fullmatch(texto)
     if partes is None:
-        return texto
+        return texto if texto.startswith("a=rtcp:") and _RTCP_SIN_DIRECCION.fullmatch(texto) else None
     return f"{partes[1]} {partes[2]} {'0.0.0.0' if partes[2] == 'IP4' else '::'}"
 
 
@@ -235,8 +238,10 @@ def _candidato_de_relevo(texto: str) -> str | None:
 
 def solo_relevo(sdp: str) -> str | None:
     """El SDP solo con candidatos de relevo (`typ relay`): sin los `host` ni `srflx`, que traen la IP de la PC, y sin las
-    direcciones propias que quedan en el `c=`, el `o=`, el `a=rtcp:` y el `raddr` de los de relevo. Una sola
-    `a=end-of-candidates` por sección. None si no queda ningún candidato de relevo (con eso no hay conexión posible).
+    direcciones propias que quedan en el `c=`, el `o=`, el `a=rtcp:` y el `raddr` de los de relevo, y con el puerto del `m=` en 9
+    (aiortc pone ahí el de su primer candidato). Una sola
+    `a=end-of-candidates` por sección. None si no queda ningún candidato de relevo (con eso no hay conexión posible) o si una línea con dirección
+    no tiene la forma esperada (no se la puede borrar con seguridad).
     Lo demás no cambia. La PC aplica la misma regla a su respuesta (`webrtc_pc.solo_relevo_pc`): son dos capas."""
     salida: list[str] = []
     hay = fin_visto = False
@@ -245,6 +250,10 @@ def solo_relevo(sdp: str) -> str | None:
         final = linea[len(texto):]
         if texto.startswith("m="):
             fin_visto = False
+            partes = _LINEA_M.fullmatch(texto)
+            if partes is None:
+                return None
+            texto = f"{partes[1]} 9{partes[2] or ''}"     # aiortc pone acá el puerto de su primer candidato (puede ser el de la PC)
         if texto.startswith("a=candidate:"):
             candidato = _candidato_de_relevo(texto)
             if candidato is None:
@@ -257,6 +266,8 @@ def solo_relevo(sdp: str) -> str | None:
             fin_visto = True
         elif texto.startswith(("c=", "o=", "a=rtcp:")):
             texto = _sin_direccion(texto)
+            if texto is None:
+                return None
         salida.append(texto + final)
     return "".join(salida) if hay else None
 

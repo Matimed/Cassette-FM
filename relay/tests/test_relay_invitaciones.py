@@ -457,3 +457,36 @@ def test_solo_relevo_borra_las_direcciones_de_la_pc():
 def test_solo_relevo_una_sola_marca_de_fin_por_seccion():
     entrada = _sdp("m=audio 9 UDP/TLS/RTP/SAVPF 111", RELAY, "a=end-of-candidates", "a=end-of-candidates")
     assert solo_relevo(entrada).count("a=end-of-candidates") == 1
+
+
+def test_solo_relevo_pone_el_puerto_del_m_en_9():
+    """aiortc pone en el `m=` el puerto del primer candidato local (que puede ser de la PC): no sale."""
+    salida = solo_relevo(_sdp("m=audio 54321 UDP/TLS/RTP/SAVPF 111", "c=IN IP4 0.0.0.0", RELAY))
+    assert "m=audio 9 UDP/TLS/RTP/SAVPF 111" in salida and "54321" not in salida
+
+
+def test_solo_relevo_no_deja_pasar_una_direccion_que_no_entiende():
+    """Una línea de dirección con otra forma no se puede borrar con seguridad: el SDP entero se descarta."""
+    for rara in ("c=IN  IP4 192.168.1.20", "c=IN IP4 192.168.1.20 ", "c=192.168.1.20", "o=- 1 2 IN IP4", "a=rtcp:9 IN IP4"):
+        assert solo_relevo(_sdp("m=audio 9 UDP/TLS/RTP/SAVPF 111", rara, RELAY)) is None, rara
+    assert solo_relevo(_sdp("m=audio 9 UDP/TLS/RTP/SAVPF 111", "a=rtcp:9", RELAY)) is not None      # sin dirección: bien
+
+
+def test_solo_relevo_borra_el_raddr_donde_este():
+    relay = "a=candidate:3 1 UDP 16777215 198.51.100.4 60000 typ relay tcptype passive raddr 192.168.1.20 rport 50000 generation 0"
+    salida = solo_relevo(_sdp("m=audio 9 UDP/TLS/RTP/SAVPF 111", relay))
+    assert "192.168.1.20" not in salida and "50000" not in salida and "raddr 0.0.0.0 rport 0 generation 0" in salida
+
+
+def test_solo_relevo_con_una_pc_de_verdad_no_deja_su_ip():
+    """El SDP que arma aiortc con un candidato `host` primero (el `c=` y el puerto del `m=` son de ese candidato)."""
+    sdp = ("v=0\r\no=- 3 3 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0\r\n"
+           "m=audio 51423 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 192.168.1.20\r\na=sendonly\r\na=mid:0\r\n"
+           "a=rtcp:9 IN IP4 0.0.0.0\r\na=ice-ufrag:abcd\r\na=ice-pwd:xxxxxxxxxxxxxxxxxxxxxxxx\r\n"
+           "a=candidate:1 1 UDP 2130706431 192.168.1.20 51423 typ host\r\n"
+           "a=candidate:2 1 UDP 1694498815 203.0.113.7 51424 typ srflx raddr 192.168.1.20 rport 51423\r\n"
+           "a=candidate:3 1 UDP 16777215 198.51.100.4 60000 typ relay raddr 203.0.113.7 rport 51424\r\n"
+           "a=end-of-candidates\r\n")
+    salida = solo_relevo(sdp)
+    for propio in ("192.168.1.20", "203.0.113.7", "51423", "51424"):
+        assert propio not in salida, propio

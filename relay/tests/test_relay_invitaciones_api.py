@@ -235,6 +235,8 @@ def test_invitado_sin_control_solo_escucha(relay):
     assert estado["receptor"]["en_linea"] is True and estado["receptor"]["radio"]["estacion"] == "A"
     for clave in ("receptores", "trafico", "turn", "piezas", "aviso_publicadora", "calidades", "usuario"):
         assert clave not in estado, clave
+    # sin control no hay dial: los nombres de las emisoras de la PC (también las que no publica) no son suyos
+    assert "estaciones" not in estado["receptor"]["radio"] and "iconos" not in estado["receptor"]["radio"]
     prohibidas = (("POST", "/api/sintonizar", {"estacion": "B"}), ("GET", "/api/cadenas", None),
                   ("GET", "/api/escuchar", None), ("POST", "/api/invitaciones", {"nombre": "x", "control": True,
                                                                                   "duracion": "3h"}),
@@ -253,11 +255,36 @@ def test_invitado_sin_control_solo_escucha(relay):
 def test_invitado_con_control_ve_las_cadenas_pero_nada_mas(relay):
     _, sesion, _ = _dueno(relay)
     _, invitado = _invitado(relay, sesion, control=True)
+    assert _json(relay.pedir("GET", "/api/estado", headers=invitado))["receptor"]["radio"]["estaciones"]     # con dial
     assert relay.pedir("GET", "/api/cadenas", headers=invitado)[0] == 200
     for metodo, ruta in (("GET", "/api/escuchar"), ("GET", "/api/presencia"), ("GET", "/api/invitaciones"),
                          ("POST", "/api/links/pc"), ("POST", "/api/emisoras"), ("GET", "/api/origenes"),
                          ("POST", "/api/salir"), ("DELETE", "/api/pcs/1"), ("DELETE", "/api/invitaciones/1")):
         assert relay.pedir(metodo, ruta, {} if metodo == "POST" else None, invitado)[0] == 403, ruta
+
+
+def test_las_variantes_de_ruta_y_metodo_no_abren_nada_fuera_de_la_lista(relay):
+    """Mayúsculas, barra final, `//`, `..`, `%2F`, métodos raros: con la cookie de invitado (con control) nada llega a un
+    manejador que no sea de su lista."""
+    _, sesion, ws = _dueno(relay)
+    _, invitado = _invitado(relay, sesion, control=True)
+    rutas = ("/api/invitaciones", "/api/invitaciones/", "/api/INVITACIONES", "/API/invitaciones", "/api//invitaciones",
+             "/api/%69nvitaciones", "/api/./invitaciones", "/api/x/../invitaciones", "/api/invitaciones%2F1",
+             "/api/links/pc", "/api/links%2Fpc", "/api/presencia", "/api/estado/", "/api/estado/.", "/api/sintonizar/",
+             "/api/escuchar", "/api/Cadenas", "/api/cadenas/", "/api/webrtc/ice/", "/api/webrtc/", "/admin/cuentas",
+             "/admin/cuentas/", "/ADMIN/cuentas", "/casa/cuenta", "/casa/link-web", "/casa/control",
+             "/api%2Finvitaciones", "/api/icono/../invitaciones", "/api/pcs/1", "/api/emisoras", "/api/origenes")
+    for ruta in rutas:
+        for metodo in ("GET", "HEAD", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"):
+            status, _, datos = relay.pedir(metodo, ruta, {} if metodo in ("POST", "PUT", "PATCH", "DELETE") else None,
+                                           invitado)
+            assert status in (401, 403, 404, 405), (metodo, ruta, status, datos[:80])
+    for metodo, ruta in (("OPTIONS", "/api/estado"), ("PUT", "/api/estado"), ("HEAD", "/api/webrtc"),
+                         ("HEAD", "/api/sintonizar"), ("HEAD", "/api/icono/ana/Rock"), ("GET", "/api/webrtc")):
+        assert relay.pedir(metodo, ruta, None, invitado)[0] in (403, 405), (metodo, ruta)
+    assert relay.pedir("GET", "/api/%65stado", headers=invitado)[0] == 200       # el mismo `/api/estado`, decodificado
+    with pytest.raises(AssertionError):
+        recibir_tipo(ws, "sintonizar", timeout=0.3)
 
 
 def test_invitado_con_control_cambia_de_emisora(relay):
@@ -371,7 +398,12 @@ def test_invitado_cuyo_dueno_se_borra_queda_sin_invitacion(relay):
 
 # --- WebRTC de invitados ---
 
-OFERTA = "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=recvonly\r\n"
+CANDIDATOS_DEL_NAVEGADOR = ("a=candidate:1 1 UDP 2130706431 10.0.0.77 52000 typ host\r\n"
+                            "a=candidate:2 1 UDP 1694498815 198.18.0.9 52001 typ srflx raddr 10.0.0.77 rport 52000\r\n"
+                            "a=candidate:3 1 UDP 16777215 198.51.100.200 61000 typ relay raddr 198.18.0.9 rport 52001\r\n")
+OFERTA_SIN_CANDIDATOS = ("v=0\r\no=- 1 2 IN IP4 10.0.0.77\r\ns=-\r\nt=0 0\r\nm=audio 52000 UDP/TLS/RTP/SAVPF 111\r\n"
+                         "c=IN IP4 10.0.0.77\r\na=recvonly\r\n")
+OFERTA = OFERTA_SIN_CANDIDATOS + CANDIDATOS_DEL_NAVEGADOR
 CANDIDATOS = ("a=candidate:1 1 UDP 2130706431 192.168.1.20 50000 typ host\r\n"
               "a=candidate:2 1 UDP 1694498815 203.0.113.7 50001 typ srflx raddr 192.168.1.20 rport 50000\r\n"
               "a=candidate:3 1 UDP 16777215 198.51.100.4 60000 typ relay raddr 0.0.0.0 rport 0\r\n")
@@ -455,7 +487,7 @@ def test_oferta_de_invitado_llega_marcada_y_sale_filtrada(relay):
     assert status == 200
     hilo.hilo.join(3)
     m = hilo.recibido
-    assert m["invitacion"] == fila["id"] and m["sdp"] == OFERTA and m["ice_servers"] == TURN_INVITADO
+    assert m["invitacion"] == fila["id"] and m["ice_servers"] == TURN_INVITADO
     assert 10700 <= m["vence_en"] <= 10800
     sdp = json.loads(cuerpo)["sdp"]
     assert json.loads(cuerpo)["ok"] is True
@@ -463,12 +495,39 @@ def test_oferta_de_invitado_llega_marcada_y_sale_filtrada(relay):
     assert "192.168.1.20" not in sdp and "203.0.113.7" not in sdp
 
 
+def test_la_oferta_del_invitado_llega_a_la_pc_solo_con_relevo(relay):
+    """Un invitado a mano puede mandar candidatos `host`/`srflx` propios: la PC les contestaría directo y le mostraría su
+    IP. La oferta se filtra como la respuesta; lo único que queda de la dirección del invitado es su relevo."""
+    _, sesion, ws = _dueno(relay)
+    _, invitado = _invitado(relay, sesion)
+    _con_turn(relay)
+    hilo = _responder(ws)
+    assert relay.pedir("POST", "/api/webrtc", {"sdp": OFERTA}, invitado)[0] == 200
+    hilo.hilo.join(3)
+    enviada = hilo.recibido["sdp"]
+    assert "typ relay" in enviada and "typ host" not in enviada and "typ srflx" not in enviada
+    assert "10.0.0.77" not in enviada and "198.18.0.9" not in enviada and "52000" not in enviada
+    assert "198.51.100.200 61000 typ relay" in enviada
+
+
+def test_oferta_de_invitado_sin_relevo_da_400_y_no_llega_a_la_pc(relay):
+    _, sesion, ws = _dueno(relay)
+    _, invitado = _invitado(relay, sesion)
+    _con_turn(relay)
+    solo_host = OFERTA_SIN_CANDIDATOS + CANDIDATOS_DEL_NAVEGADOR.split("\r\n")[0] + "\r\n"
+    for sdp in (OFERTA_SIN_CANDIDATOS, solo_host):
+        status, _, cuerpo = relay.pedir("POST", "/api/webrtc", {"sdp": sdp}, invitado)
+        assert status == 400 and "relevo" in json.loads(cuerpo)["error"]
+    with pytest.raises(AssertionError):
+        recibir_tipo(ws, "webrtc", timeout=0.3)
+
+
 def test_la_oferta_de_la_cuenta_no_lleva_marca_ni_filtro(relay):
     _, sesion, ws = _dueno(relay)
     hilo = _responder(ws)
     status, _, cuerpo = relay.pedir("POST", "/api/webrtc", {"sdp": OFERTA}, sesion)
     hilo.hilo.join(3)
-    assert status == 200 and "typ host" in json.loads(cuerpo)["sdp"]
+    assert status == 200 and "typ host" in json.loads(cuerpo)["sdp"] and hilo.recibido["sdp"] == OFERTA
     assert "invitacion" not in hilo.recibido and "vence_en" not in hilo.recibido
 
 

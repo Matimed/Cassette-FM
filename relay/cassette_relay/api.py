@@ -567,11 +567,14 @@ class Api:
         return max(conocidos, key=lambda r: r.conectado_desde) if conocidos else None
 
     @staticmethod
-    def _radio(receptor: Receptor) -> dict | None:
+    def _radio(receptor: Receptor, con_dial: bool = True) -> dict | None:
         if receptor.estado is None:
             return None
         radio = dict(receptor.estado)
         radio.pop("invitados", None)       # el detalle por invitación es del centro de conexiones, no de la radio
+        if not con_dial:                   # un invitado sin control no ve las emisoras de la PC (algunas no se publican)
+            radio.pop("estaciones", None)
+            radio.pop("iconos", None)
         # de quién es la emisora que suena (la PC manda `sintonia`; la web lee `usuario`)
         radio["usuario"] = (radio.get("sintonia") or {}).get("usuario")
         if "aviso" in radio:
@@ -589,7 +592,7 @@ class Api:
                          "control": invitacion.control, "vence_en": None if restante is None else int(restante)},
             "receptor": None if receptor is None else {
                 "pc": receptor.pc.id, "nombre": receptor.pc.nombre, "en_linea": receptor.en_linea,
-                "visto_hace": receptor.visto_hace(), "radio": self._radio(receptor)}},
+                "visto_hace": receptor.visto_hace(), "radio": self._radio(receptor, con_dial=invitacion.control)}},
             headers={"Cache-Control": "no-store"})
 
     async def estado(self, request: web.Request) -> web.Response:
@@ -743,6 +746,11 @@ class Api:
     async def _oferta_de_invitado(self, request: web.Request, receptor: Receptor, invitacion: Invitacion,
                                   sdp: str) -> web.Response:
         invitaciones = self._invitaciones(request)
+        # la oferta también va solo con relevo: un cliente a mano podría traer candidatos `host` o `srflx` propios, y la PC
+        # les contestaría directo, mostrándole su IP al invitado
+        sdp = solo_relevo(sdp)
+        if sdp is None:
+            return _error(400, "la oferta no trae candidatos de relevo (TURN)")
         servidores = await request.app[TURN].ice_servers_invitado(invitacion.id)
         if servidores is None:
             return _error(503, _SIN_TURN_PARA_INVITADOS)
