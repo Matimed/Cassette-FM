@@ -341,6 +341,9 @@ class ReceptorWebRTC:
         self._segundos_desconectada = segundos_desconectada
         self._segundos_para_conectar = segundos_para_conectar
         self._lock = threading.RLock()
+        # los cortes tienen su lock chico: el grande lo tiene la fuente de audio mientras arranca o se relanza (segundos) y un
+        # corte que llega al hilo del puente no puede esperarlo. Se toma solo (o después del grande), nunca al revés
+        self._lock_cortes = threading.RLock()
         self._conexiones: list[_Conexion] = []        # de la más vieja a la más nueva (las toca el loop; las lee cualquiera)
         self._cortadas: dict[int, float] = {}         # invitaciones cortadas hace poco (reloj de `_reloj`): ya no se aceptan
         self._turn_pendiente = 0                      # bytes por TURN ya medidos que `bytes_turn_desde_ultima` todavía no entregó
@@ -388,8 +391,11 @@ class ReceptorWebRTC:
         sdp = validar_oferta(sdp)
         servidores = validar_ice_servers(ice_servers)
         _validar_invitacion(invitacion, vence_en)
-        if invitacion is not None and not self._hay_lugar_para_invitados():
-            raise ErrorWebRTC(SIN_LUGAR_PARA_INVITADOS)         # antes de despertar la radio; `_registrar` lo vuelve a mirar
+        if invitacion is not None:                              # antes de despertar la radio; `_registrar` lo vuelve a mirar
+            if self._esta_cortada(invitacion):
+                raise ErrorWebRTC("la invitación terminó")
+            if not self._hay_lugar_para_invitados():
+                raise ErrorWebRTC(SIN_LUGAR_PARA_INVITADOS)
         vence = None if vence_en is None else inicio + vence_en
         modulos = _cargar()
         with self._lock:
@@ -469,7 +475,7 @@ class ReceptorWebRTC:
         while True:
             with self._lock:
                 if conexion.invitacion is not None:
-                    if conexion.invitacion in self._cortadas:
+                    if self._esta_cortada(conexion.invitacion):
                         raise ErrorWebRTC("la invitación terminó")
                     if sum(1 for c in self._conexiones if c.invitacion is not None) >= self._max_invitados:
                         raise ErrorWebRTC(SIN_LUGAR_PARA_INVITADOS)
@@ -482,6 +488,10 @@ class ReceptorWebRTC:
                 masvieja = de_la_cuenta[0]
             _log.info("WebRTC: ya hay %d conexiones de la cuenta; se cierra la más vieja", self._max)
             await self._cerrar(masvieja)
+        if conexion.invitacion is not None and self._esta_cortada(conexion.invitacion):
+            # un corte que miró las conexiones sin el lock grande justo antes de que esta se anotara no la vio: se cierra acá
+            await self._cerrar(conexion)
+            raise ErrorWebRTC("la invitación terminó")
         conexion.tareas.append(loop.create_task(self._cerrar_tras(conexion, self._segundos_para_conectar, "connected")))
         if vence is not None:
             conexion.tareas.append(loop.create_task(self._cerrar_al_vencer(conexion, vence)))
@@ -497,23 +507,25 @@ class ReceptorWebRTC:
     def cortar_invitacion(self, invitacion_id: int) -> None:
         """Cierra todas las conexiones de esa invitación y no acepta más con su marca (una oferta que negociaba en este
         momento no puede quedar abierta). Seguro desde cualquier hilo: el cierre corre en el loop de aiortc, sin esperarlo."""
-        with self._lock:
+        with self._lock_cortes:
             ahora = self._reloj()
             self._cortadas = {i: t for i, t in self._cortadas.items() if ahora - t < _SEGUNDOS_DE_CORTE_RECORDADO}
             self._cortadas[invitacion_id] = ahora
-            conexiones = [c for c in self._conexiones if c.invitacion == invitacion_id]
-        self._cerrar_desde_otro_hilo(conexiones)
+        # sin el lock grande: primero se marca y después se mira (`_registrar` mira de nuevo después de anotarse)
+        self._cerrar_desde_otro_hilo([c for c in list(self._conexiones) if c.invitacion == invitacion_id])
+
+    def _esta_cortada(self, invitacion_id: int) -> bool:
+        with self._lock_cortes:
+            return invitacion_id in self._cortadas
 
     def conservar_invitaciones(self, ids: set[int]) -> None:
         """Cierra las conexiones de invitados cuya invitación no está en `ids` (las vigentes que informa el sitio al
         reconectarse el puente). Las de la cuenta no se tocan. Seguro desde cualquier hilo."""
-        with self._lock:
-            conexiones = [c for c in self._conexiones if c.invitacion is not None and c.invitacion not in ids]
-        self._cerrar_desde_otro_hilo(conexiones)
+        self._cerrar_desde_otro_hilo(
+            [c for c in list(self._conexiones) if c.invitacion is not None and c.invitacion not in ids])
 
     def _cerrar_desde_otro_hilo(self, conexiones: list[_Conexion]) -> None:
-        with self._lock:
-            loop = None if self._cerrado else self._loop
+        loop = None if self._cerrado else self._loop         # sin el lock grande (ver `_lock_cortes`)
         if loop is None or not conexiones:
             return
         for conexion in conexiones:

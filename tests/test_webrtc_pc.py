@@ -940,3 +940,60 @@ def test_las_conexiones_de_invitados_suman_a_los_bytes_de_turn(receptor):
     conexion = _con_pc(receptor, enviados=40_000, local="relay", remoto="relay")
     conexion.invitacion = 7
     assert receptor.bytes_turn_desde_ultima() == 80_000
+
+
+# --- cortes sin el lock de la fuente, y un corte que cae entre la mirada y el alta ---
+
+def test_cortar_y_conservar_no_esperan_al_lock_de_la_fuente(receptor):
+    """El lock grande lo tiene la fuente de audio mientras arranca o se relanza (segundos): un corte que llega al hilo del
+    puente no puede quedar esperándolo."""
+    tomado, soltar = threading.Event(), threading.Event()
+
+    def retener():
+        with receptor._lock:
+            tomado.set()
+            soltar.wait(10)
+    hilo = threading.Thread(target=retener, daemon=True)
+    hilo.start()
+    assert tomado.wait(5)
+    try:
+        corte = threading.Thread(target=lambda: (receptor.cortar_invitacion(7), receptor.conservar_invitaciones(set())),
+                                 daemon=True)
+        corte.start()
+        corte.join(2)
+        assert not corte.is_alive()
+    finally:
+        soltar.set()
+        hilo.join(5)
+
+
+def test_un_corte_entre_la_mirada_y_el_alta_no_deja_la_conexion_abierta(receptor):
+    """El corte marca la invitación y mira las conexiones sin el lock grande: una conexión que mira «no cortada» y se anota
+    justo después no la ve el corte, así que el alta lo vuelve a mirar al terminar."""
+    receptor._asegurar_loop()
+
+    class CorteAlMirar(dict):
+        disparado = False
+
+        def __contains__(self, clave):
+            visto = super().__contains__(clave)
+            if not self.disparado:
+                self.disparado = True
+                receptor.cortar_invitacion(7)          # justo después de mirar y antes de anotarse
+            return visto
+    receptor._cortadas = CorteAlMirar()
+    conexion = webrtc_pc._Conexion(PcFalso(), PistaFalsa(), 7)
+
+    async def alta():
+        with pytest.raises(ErrorWebRTC, match="la invitación terminó"):
+            await receptor._registrar(conexion)
+    asyncio.run_coroutine_threadsafe(alta(), receptor._loop).result(5)
+    assert receptor.cantidad_oyentes() == 0
+    assert conexion.tareas == [] or all(t.cancelled() or t.done() for t in conexion.tareas)
+
+
+def test_una_invitacion_ya_cortada_se_rechaza_antes_de_despertar_a_la_radio(banco, receptor):
+    receptor.cortar_invitacion(7)
+    with pytest.raises(ErrorWebRTC, match="la invitación terminó"):
+        receptor.responder("v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n", [], invitacion=7)
+    assert banco.avisos == 0 and not banco.procesos

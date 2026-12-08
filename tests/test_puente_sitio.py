@@ -2045,6 +2045,29 @@ def test_cortar_y_vigentes_llegan_al_webrtc(relay, armar):
     assert receptor.cortadas == [7] and receptor.conservadas == [{3, 4}, set()]
 
 
+def test_cortar_y_vigentes_no_esperan_a_una_orden_lenta(relay, armar):
+    """Un corte (o la lista de vigentes de una reconexión) no queda detrás de un `sintonizar` lento: ni se demora el corte ni
+    la lista llega después de la oferta de una invitación nueva, que la cerraría."""
+    soltar = threading.Event()
+
+    class RadioLenta(RadioFalsa):
+        def sintonizar(self, nombre, oir_aca=True):
+            soltar.wait(5)
+            super().sintonizar(nombre, oir_aca)
+    receptor = ReceptorWebRTCFalso()
+    puente = armar(RadioLenta())
+    puente.webrtc = receptor
+    c = relay.control()
+    try:
+        relay.mandar(c, {"tipo": "sintonizar", "id": "s1", "estacion": "B"})
+        time.sleep(0.2)                                     # el hilo de órdenes ya está dentro del sintonizar
+        relay.mandar(c, {"tipo": "cortar_invitacion", "id": 7})
+        relay.mandar(c, {"tipo": "invitaciones_vigentes", "ids": [3]})
+        assert esperar(lambda: receptor.cortadas == [7] and receptor.conservadas == [{3}])
+    finally:
+        soltar.set()
+
+
 def test_cortar_sin_receptor_webrtc_no_rompe_el_control(relay, armar):
     armar()
     c = relay.control()

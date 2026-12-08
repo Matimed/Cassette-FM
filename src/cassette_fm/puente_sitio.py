@@ -43,7 +43,7 @@ Protocolo 6 (invitaciones: gente sin cuenta que escucha con un link del dueño):
 entero ≥ 1) y `vence_en` (segundos que le quedan, ausente si no vence); con otra cosa en esos campos la oferta se rechaza
 (`oferta inválida`). Un `sintonizar` de un invitado trae `invitacion` (el nombre, de 1 a 40) y deja un aviso «<nombre> puso
 <emisora>». El sitio manda además `cortar_invitacion {id}` y, justo después de la bienvenida, `invitaciones_vigentes {ids}`
-(la PC cierra las conexiones de invitados que no estén); los dos se atienden en el hilo de órdenes. El estado suma `invitados`
+(la PC cierra las conexiones de invitados que no estén); los dos se atienden en el hilo que lee el control. El estado suma `invitados`
 (`{"<id>": conexiones}`) para el centro de conexiones. Un sitio con el protocolo viejo corta el `hola` de un 6."""
 import collections
 import json
@@ -802,7 +802,10 @@ class PuenteSitio:
         elif tipo == "webrtc":
             self._webrtc_ordenes.put((ws, mensaje, self._reloj()))
         elif tipo in ("cortar_invitacion", "invitaciones_vigentes"):
-            self._ordenes.put((ws, mensaje, next(self._llegadas)))
+            # acá mismo, en el hilo que lee el control (no bloquea: el receptor solo marca y avisa a su loop): en la cola de
+            # órdenes quedarían detrás de un `sintonizar` lento, y la lista de vigentes de una reconexión podría llegar después
+            # de la oferta de una invitación nueva (que viene detrás de ella en el control) y cerrarla
+            self._invitaciones(mensaje)
         elif tipo == "pedir_icono":
             nombre = mensaje.get("estacion")
             if isinstance(nombre, str) and nombre not in self._logos_pendientes:
@@ -940,9 +943,6 @@ class PuenteSitio:
             return
         if tipo == "operacion_hecha":
             self._operacion_hecha(mensaje)
-            return
-        if tipo in ("cortar_invitacion", "invitaciones_vigentes"):
-            self._invitaciones(mensaje)
             return
         if tipo == "agenda_propia":
             agenda = mensaje.get("agenda")
@@ -1119,9 +1119,9 @@ class PuenteSitio:
                 return
             ws, mensaje, *llegada = item
             if llegada:
-                if mensaje.get("tipo") in ("oyentes_mp3", "agenda_propia", "invitaciones_vigentes") and ws is not self._ws:
+                if mensaje.get("tipo") in ("oyentes_mp3", "agenda_propia") and ws is not self._ws:
                     continue            # de una conexión que ya se cayó: `_sin_control` dio por idos a los oyentes, y la
-                    #                     bienvenida de la nueva trae la agenda y las invitaciones vigentes más nuevas
+                    #                     bienvenida de la nueva trae la agenda más nueva
                 self._entregar(mensaje, llegada[0])
                 continue
             respuesta = self._ejecutar(mensaje)
