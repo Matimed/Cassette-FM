@@ -353,6 +353,30 @@ sistema de claves).
     cuenta de más), hasta 100 MB por mensaje. El sitio los suma por mes UTC en la base (`trafico`, mes `turn:AAAA-MM`) y a
     `CF_TURN_TOPE_GB` da solo STUN. Las credenciales TURN son por cuenta. Aparte, un Worker de Cloudflare borra la clave a
     los 300 GB reales (ver «El tope del TURN» en `relay/README.md`).
+  - **Invitaciones: prestar el receptor a gente sin cuenta** (protocolo 6, CASSETTE-FM-8u4q; diseño:
+    [`2026-12-07-invitaciones-design.md`](superpowers/specs/2026-12-07-invitaciones-design.md)). Decisiones:
+    - **El sitio es la autoridad.** Las invitaciones (nombre, control, vencimiento y la huella SHA-256 del secreto, que no se guarda)
+      viven en la base; el invitado entra con una cookie propia (`invitado`, firmada) que cada pedido revalida contra la
+      invitación en memoria, así cortarla lo deja afuera en el acto y el centro de conexiones anda con la PC apagada. La cookie
+      solo abre un puñado de rutas, siempre contra la PC prestada (nunca `?pc=`); el resto da 403. La PC solo marca conexiones,
+      aplica el cupo y obedece.
+    - **Dos cupos en la PC** (`webrtc_pc.py`): las conexiones de la cuenta (4, la quinta saca a la más vieja de la cuenta) y las de
+      invitados (`invitados_max`, 3; una más se rechaza con un error fijo sin sacar a nadie, así que un invitado nunca le quita
+      el lugar al dueño). El estado informa `invitados {id: cantidad}`, que el sitio muestra como oyentes de cada invitación.
+    - **TURN obligatorio y doble.** Un invitado recibe solo servidores TURN y la web arma `iceTransportPolicy: "relay"`; el sitio
+      filtra con `solo_relevo` la oferta del invitado (sin candidatos propios, con `c=`, `o=`, `rtcp`, `raddr` y el puerto del
+      `m=` anonimizados) y la respuesta de la PC antes de pasarlas, y la PC arma esas conexiones con `iceTransportPolicy=relay`
+      (nunca reúne candidatos `host` ni `srflx`) y falla si no consigue relevo. Nadie ve la IP de nadie, a costa de gastar el doble
+      de TURN (las dos puntas pasan por Cloudflare). Sin TURN o con el corte del tope activo, un invitado recibe 503.
+    - **Credenciales propias y revocables.** Cada invitación pide a Cloudflare las suyas (900 s de vida), el sitio las reusa 600 s
+      y las revoca al cortar o vencer, para que un link publicado no deje TURN gratis para otra cosa. Riesgo abierto: si Cloudflare
+      no deja refrescar la reserva con credenciales vencidas, el audio de un invitado se corta a los ~15 min y la web reintenta sola.
+    - **Cortes sin esperas.** `cortar_invitacion {id}` e `invitaciones_vigentes {ids}` (que el sitio manda justo después de la
+      bienvenida, para cerrar lo que quedó de antes) se atienden en el hilo que lee el control, sin esperar al lock de la fuente
+      ni a la cola de órdenes, y la PC cierra por su cuenta lo que llega a su `vence_en`.
+    - **Solo WebRTC.** Sin respaldo por el stream MP3 del sitio (gastaría los 5 GB del mes); la web del invitado reintenta con
+      espera creciente mientras la invitación valga. Un invitado sin control no ve la lista de emisoras, y con control un
+      cambio de emisora deja un aviso en la PC («<nombre> puso <emisora>»).
   - **El sitio es la autoridad de la agenda de lo publicado** (protocolo 4). Una PC no manda la agenda entera de una emisora
     que el sitio ya tiene (solo la primera vez, o una emisora nueva: las de carpetas con `pedidos: []`); manda
     **operaciones** `operacion {id, op, usuario, emisora, ...}` por el mismo control, tanto la PC dueña como una que escucha

@@ -318,6 +318,36 @@ tu receptor (una PC con cassette-fm), y la web lo escucha a él.
 La presencia se consulta cada 3 s y las cadenas cada 15 s, solo con la página a la vista, y un 304 no trae cuerpo: dejar
 la pestaña abierta en segundo plano no gasta tráfico del sitio (salvo el estado cada 15 s mientras se escucha).
 
+### Invitar a alguien sin cuenta
+
+Desde la web, **Conexiones** (en el menú ⋮ o debajo del dial) abre el centro de conexiones, donde le prestás tu receptor a alguien
+que no tiene cuenta ni instaló nada. Elegís:
+
+- un **nombre** para reconocer la invitación (1 a 40 caracteres, por ejemplo «Asado del sábado»);
+- **control**: con él el invitado ve el dial (también las cadenas de los demás) y puede sintonizar, pasar al siguiente, volver
+  al anterior y saltar; sin él solo escucha la emisora que suena (y no ve la lista de emisoras);
+- la **duración**: 30 min, 3 h, 6 h, 12 h o **sin límite** (la que solo se corta a mano).
+
+El sitio te da un link para compartir. Quien lo abre toca *Entrar* y escucha tu radio por WebRTC como si fueras vos, **aunque
+cierres la página**; un mismo link sirve para varias personas hasta que vence o lo cortás. Cuando un invitado con control
+cambia de emisora, tu PC deja un aviso («Asado del sábado puso Rock»). El centro de conexiones lista las invitaciones vigentes
+con cuántos oyentes tiene cada una y cuándo vencen, y **Cortar** las termina en el acto (el invitado ve «la invitación
+terminó»). Lo ves y lo cortás aunque tu PC esté apagada.
+
+Límites y cosas a tener en cuenta:
+
+- **Cupo:** `invitados_max` en `config.toml` (3 por defecto, de 0 a 10; ver [`configuracion.md`](configuracion.md)) invitados a la vez
+  por PC. Es aparte del lugar de tus propios aparatos: un invitado nunca te lo saca. Un invitado de más ve un error y no desplaza a
+  nadie. Hasta 10 invitaciones vigentes por cuenta.
+- **Solo WebRTC, sin respaldo por MP3:** los invitados no caen al stream del sitio (se gastaría el tráfico del mes). Si no conecta,
+  la web lo dice y reintenta sola mientras la invitación valga. En iPhone, con la pantalla bloqueada, el audio puede cortarse (la web
+  avisa).
+- **Nadie ve la IP de nadie:** el invitado solo recibe servidores TURN y arma la conexión solo con relevo, y tu PC también pasa por
+  el relevo en esas conexiones. El costo es el doble de TURN por invitado (~90 MB por hora a 96 kbps), que cuenta para el tope del mes.
+- Mientras haya invitados conectados tu radio no se duerme, y los invitados cuentan como oyentes: la presencia te muestra a vos escuchando
+  esa emisora aunque no estés. Si usás Spotify en otro aparato, la radio se corta también para ellos.
+- Con tu PC apagada el invitado ve la radio fuera de línea.
+
 ### Emisoras de otras cadenas
 
 Con la PC registrada, además de tu cadena ves las de las demás cuentas del sitio y podés sintonizar sus emisoras:
