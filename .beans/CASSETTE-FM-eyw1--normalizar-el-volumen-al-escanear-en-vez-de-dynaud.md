@@ -1,11 +1,11 @@
 ---
 # CASSETTE-FM-eyw1
 title: Normalizar el volumen al escanear (en vez de dynaudnorm en vivo)
-status: in-progress
+status: completed
 type: task
 priority: normal
 created_at: 2026-11-14T05:25:16Z
-updated_at: 2026-12-10T22:30:02Z
+updated_at: 2026-12-10T23:41:37Z
 ---
 
 dynaudnorm en vivo (por CPU, en mpv) a veces mete artefactos raros. Opción 2 de la discusión original: calcular la ganancia de cada tema al escanear la biblioteca (ReplayGain/loudnorm de pasada única o dos pasadas), guardarla en la caché de duraciones.json y aplicarla por tema con mpv (replaygain-fallback / af volume) sin filtro en vivo. Afecta biblioteca.py (caché), reproductor.py/mpv.py y la voz del DJ, que hoy se ajusta con ganancia_voz_db contra la música normalizada. Pedido del usuario el 14/11.
@@ -32,3 +32,11 @@ Arreglo acordado: aplicar la ganancia al recodificar la pieza en la PC dueña (u
 del tema; si todavía no está medido, medirlo en ese momento). Sin cambios de protocolo ni del lado del oyente; las piezas ya
 subidas siguen sin normalizar hasta que el sitio las descarte. Medir del lado del oyente se descartó: la pieza muchas veces
 empieza a sonar mientras se baja.
+
+
+
+## Prueba real (10/12/2026): cerrada
+
+- 99 temas medidos, ninguno fallido. El usuario escuchó la emisora parejo (en su PC y, tras el arreglo de las piezas, en la notebook).
+- Voz del DJ con la cadena de la radio (compresor + 7,5 dB + limitador): las 4 voces fabricadas miden -15 LUFS, contra -14 de los temas.
+- Arreglo de las piezas en 2d0568b (la ganancia va en la recodificación; verificado con GStreamer real: -6 dB da -7,5 → -13,5 LUFS).

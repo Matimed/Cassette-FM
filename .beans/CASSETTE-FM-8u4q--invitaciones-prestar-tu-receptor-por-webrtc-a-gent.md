@@ -5,7 +5,7 @@ status: in-progress
 type: feature
 priority: normal
 created_at: 2026-12-07T06:25:20Z
-updated_at: 2026-12-08T01:03:31Z
+updated_at: 2026-12-10T23:41:43Z
 parent: CASSETTE-FM-k960
 blocking:
     - CASSETTE-FM-dmha
@@ -26,3 +26,15 @@ Con el sitio desplegado: un celular Android y un iPhone abren un link de invitac
 ## A verificar en real: TURN a los ~15 min
 
 Las credenciales TURN de un invitado vencen a los 900 s (el sitio las reusa 600 s y las revoca al cortar). Si Cloudflare no deja refrescar la reserva TURN con credenciales vencidas, el audio del invitado se cortaría a los ~15 min; la web reintenta sola (2 s, 5 s, 15 s, luego cada 30 s) y consigue credenciales nuevas, así que sería un corte breve. Probar con un invitado escuchando más de 20 minutos seguidos y mirar si se corta y cuánto tarda en volver. Si pasa y molesta, alargar la vida de las credenciales o renovarlas antes de que venzan.
+
+
+
+## Prueba real (10/12/2026)
+
+- Invitado por TURN desde el celular (Chrome en Android): suena, sigue con la pantalla apagada (gracias al silencio en bucle,
+  aa7d760) y el corte desde «Conexiones» lo calla al instante.
+- Oyente automático (aiortc) como invitado: con credenciales de 900 s el audio se cortó a los 17 min (Cloudflare no renueva el
+  relevo con credenciales vencidas); con la vida de la invitación (b2c…, ver «Sitio: las credenciales TURN viven 48 h») escuchó
+  25 min sin cortes.
+- Queda en curso solo por dos decisiones del usuario: si los links «sin límite» están bien (ahora dan credenciales de 48 h que
+  el contador del sitio no ve fuera de la radio) y si «Cerrar sesiones» tiene que cortar también las invitaciones.

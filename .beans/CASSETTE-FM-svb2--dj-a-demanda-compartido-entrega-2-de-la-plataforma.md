@@ -5,7 +5,7 @@ status: completed
 type: feature
 priority: normal
 created_at: 2026-12-01T14:55:25Z
-updated_at: 2026-12-07T16:02:57Z
+updated_at: 2026-12-10T23:41:37Z
 parent: CASSETTE-FM-k960
 blocked_by:
     - CASSETTE-FM-iep1
@@ -25,3 +25,18 @@ Diseño: docs/superpowers/specs/2026-12-06-dj-compartido-design.md. Plan: docs/s
 - Revisión por grupo y final (Opus) con todos los hallazgos arreglados. Suites: 4334 PC, 1271 sitio (1294 con Postgres), 44 web, 98 applet.
 
 Pendiente de prueba real: dos PCs con el sitio dev (pedido del público, saltar, voces compartidas en las dos direcciones, dueño que se cae y vuelve, R2 real, tiempos de fabricación contra el vence de 180 s).
+
+
+
+## Prueba real (10/12/2026)
+
+Con la PC dueña (DJ de la rama) y la notebook escuchando «Happy Eighties MP3»:
+- La PC dueña reservó y fabricó las voces y la notebook las bajó y las tocó **a la vez** (las dos `hablando` de 20:34:09 a 20:34:18).
+- Salto del dueño: la notebook lo siguió (12,0 s contra 12,3 s), descartó las voces viejas y el corte siguiente tuvo voz nueva en las dos.
+- Salto de la notebook (ajena): solo para ella, quedó `distinta` y sin voces; al volver a sintonizar, `distinta` false.
+- Dueño caído 40 s: la notebook siguió sonando sin quedar fuera del aire y pasó bien al tema siguiente al volver.
+- Pedidos del público: no se probaron en real (solo hay en emisoras de Spotify y la notebook no tiene sesión).
+
+**Hallazgo, decisión pendiente del usuario:** una PC con `[dj] activo = false` (lo que trae una instalación nueva) no arma ni
+el locutor ni el `DJCompartido` (servicio.py), así que **no oye las voces que fabrican otros**, aunque el diseño dice «quien
+no tiene el DJ instalado igual oye las voces». En la prueba hubo que poner `activo = true` (sin `url`) en la notebook.
