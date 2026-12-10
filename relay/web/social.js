@@ -229,6 +229,23 @@ export function usarWebrtc(radio, navegador, enIos = WEBRTC_EN_IOS, invitado = f
   return enIos || invitado || !esIos(navegador);
 }
 
+/* ---------- ancla: que Chrome en Android no congele la página ---------- */
+
+/** Un WAV de silencio (PCM mono de 8 bits) de `segundos`. Mientras la radio suena por WebRTC se lo toca en bucle en un `<audio>`
+ * aparte: Chrome en Android no cuenta como reproducción a un `<audio>` con `srcObject`, no muestra el control multimedia y, con la
+ * pantalla apagada, congela la página y se cae la conexión. Un `<audio>` con `src` sí cuenta. Dura más de 5 s porque Chrome no da
+ * el control multimedia a los sonidos cortos. */
+export function wavSilencio(segundos, fs = 8000) {
+  const n = Math.round(segundos * fs), wav = new Uint8Array(44 + n), v = new DataView(wav.buffer);
+  const texto = (i, t) => { for (let k = 0; k < 4; k++) wav[i + k] = t.charCodeAt(k); };
+  texto(0, "RIFF"); v.setUint32(4, 36 + n, true); texto(8, "WAVE");
+  texto(12, "fmt "); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, fs, true); v.setUint32(28, fs, true); v.setUint16(32, 1, true); v.setUint16(34, 8, true);
+  texto(36, "data"); v.setUint32(40, n, true);
+  wav.fill(128, 44);
+  return wav;
+}
+
 /* ---------- invitados ---------- */
 
 export const AVISO_IOS_INVITADO = "En iPhone, con la pantalla bloqueada, puede cortarse.";

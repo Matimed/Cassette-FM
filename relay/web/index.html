@@ -356,7 +356,7 @@
 <div id="aviso" role="status"></div>
 
 <script type="module">
-import { cadenaDeRuta, filasAhora, rotuloCadena, emisorasDelDial, esLaQueSuena, puedeSintonizar, textoOyentes, disponible, SOLO_PREMIUM, textoTrafico, textoPiezas, textoPista, avisoNuevo, conPc, crearVigia, WEBRTC_EN_IOS, esIos, usarWebrtc, esperaReintento, textoVence, AVISO_IOS_INVITADO, DURACIONES_INVITACION, filaInvitacion, cuerpoInvitacion, conStereo, esperarCandidatos, textoVia, accionPorVolumen, volumenAlEscuchar, esPausaDeAfuera, puedeSaltar, vocesDeIdioma, cuerpoNuevaEmisora, hayPublicadora, textoCreando } from "/web/social.js";
+import { cadenaDeRuta, filasAhora, rotuloCadena, emisorasDelDial, esLaQueSuena, puedeSintonizar, textoOyentes, disponible, SOLO_PREMIUM, textoTrafico, textoPiezas, textoPista, avisoNuevo, conPc, crearVigia, WEBRTC_EN_IOS, esIos, usarWebrtc, esperaReintento, textoVence, AVISO_IOS_INVITADO, DURACIONES_INVITACION, filaInvitacion, cuerpoInvitacion, conStereo, esperarCandidatos, textoVia, accionPorVolumen, volumenAlEscuchar, esPausaDeAfuera, puedeSaltar, vocesDeIdioma, cuerpoNuevaEmisora, hayPublicadora, textoCreando, wavSilencio } from "/web/social.js";
 
 const $ = (id) => document.getElementById(id);
 const audio = $("audio"), fila = $("fila");
@@ -451,8 +451,20 @@ function ponerVia(nueva) {
 // confundirlo con una pausa de afuera.
 let ultimaPropia = 0, cerradoPorVolumen = false;
 const marcarPropia = () => { ultimaPropia = Date.now(); };
+// El ancla (ver wavSilencio): un silencio en bucle mientras se escucha por WebRTC, para que Chrome en Android muestre el control
+// multimedia y no congele la página con la pantalla apagada. Se la deja sonar también mientras se reconecta.
+let ancla = null;
+function tocarAncla() {
+  if (!ancla) {
+    ancla = new Audio(URL.createObjectURL(new Blob([wavSilencio(10)], { type: "audio/wav" })));
+    ancla.loop = true;
+  }
+  if (ancla.paused) ancla.play().catch(() => {});
+}
+function pararAncla() { if (ancla && !ancla.paused) ancla.pause(); }
 function abrirStream() {
-  if (invitado) return;         // los invitados nunca van por el stream del sitio (les da 403): solo WebRTC
+  if (invitado) return;
+  pararAncla();                 // el stream ya cuenta como reproducción         // los invitados nunca van por el stream del sitio (les da 403): solo WebRTC
   marcarPropia();
   cerrarDirecto();
   audio.srcObject = null;
@@ -466,7 +478,7 @@ function abrirAudio() {
   else if (quiereDirecto()) abrirDirecto(); else abrirStream();
 }
 function cerrarAudio() {
-  cerrarDirecto(); cerrarStream(); ponerVia("sitio");
+  pararAncla(); cerrarDirecto(); cerrarStream(); ponerVia("sitio");
   intentoInv = 0; reconectando = false; motivoDirecto = ""; pintarFranjaInvitado();
 }
 function cerrarDirecto() {
@@ -483,7 +495,7 @@ function caerAlStream() {
   abrirStream();
 }
 async function abrirDirecto() {
-  cerrarDirecto(); cerrarStream();
+  cerrarDirecto(); cerrarStream(); tocarAncla();
   const mia = generacion, vigente = () => mia === generacion && escuchando;
   ponerVia("conectando"); motivoDirecto = "";
   timerPlazo = setTimeout(() => { if (vigente()) caerAlStream(); }, invitado ? PLAZO_INVITADO : PLAZO_DIRECTO);
@@ -548,7 +560,7 @@ function reconectarInvitado() {
   timerReintentoInv = setTimeout(() => { if (escuchando && invitado && !invitacionTermino) abrirAudioInvitado(); }, espera);
 }
 function abrirAudioInvitado() {
-  cerrarDirecto(); cerrarStream();
+  cerrarDirecto(); cerrarStream(); tocarAncla();       // arranca con el toque de la persona, aunque lo directo tarde
   ponerVia("conectando");
   if (!window.RTCPeerConnection) { motivoDirecto = "este navegador no puede recibir el audio directo"; reconectando = true; pintarFranjaInvitado(); return; }
   if (!usarWebrtc(radioDe(), entornoWebrtc(), WEBRTC_EN_IOS, true)) {      // la radio todavía no está lista (o no ofrece audio directo)

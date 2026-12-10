@@ -563,3 +563,19 @@ test("test_cuerpo_invitacion", () => {
   assert.deepEqual(cuerpoInvitacion({ ...ok, duracion: "1h" }), { error: "elegí cuánto dura la invitación" });
   assert.equal(cuerpoInvitacion({ ...ok, control: undefined }).control, false);
 });
+
+test("test_wav_de_silencio_para_el_ancla", async () => {
+  const { wavSilencio } = await import("../social.js");
+  const wav = wavSilencio(10, 8000);
+  const vista = new DataView(wav.buffer);
+  const texto = (i) => String.fromCharCode(...wav.slice(i, i + 4));
+  assert.equal(texto(0), "RIFF"); assert.equal(texto(8), "WAVE"); assert.equal(texto(12), "fmt "); assert.equal(texto(36), "data");
+  assert.equal(vista.getUint32(4, true), wav.length - 8);
+  assert.equal(vista.getUint16(20, true), 1);       // PCM
+  assert.equal(vista.getUint16(22, true), 1);       // mono
+  assert.equal(vista.getUint32(24, true), 8000);
+  assert.equal(vista.getUint16(34, true), 8);       // 8 bits: el silencio es 128
+  assert.equal(vista.getUint32(40, true), 80000);
+  assert.equal(wav.length, 44 + 80000);
+  assert.ok(wav.slice(44).every((b) => b === 128));
+});
