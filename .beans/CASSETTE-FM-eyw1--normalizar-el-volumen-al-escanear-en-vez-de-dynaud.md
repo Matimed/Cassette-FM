@@ -5,7 +5,7 @@ status: in-progress
 type: task
 priority: normal
 created_at: 2026-11-14T05:25:16Z
-updated_at: 2026-12-08T00:34:18Z
+updated_at: 2026-12-10T22:30:02Z
 ---
 
 dynaudnorm en vivo (por CPU, en mpv) a veces mete artefactos raros. Opción 2 de la discusión original: calcular la ganancia de cada tema al escanear la biblioteca (ReplayGain/loudnorm de pasada única o dos pasadas), guardarla en la caché de duraciones.json y aplicarla por tema con mpv (replaygain-fallback / af volume) sin filtro en vivo. Afecta biblioteca.py (caché), reproductor.py/mpv.py y la voz del DJ, que hoy se ajusta con ganancia_voz_db contra la música normalizada. Pedido del usuario el 14/11.
@@ -19,3 +19,16 @@ dynaudnorm en vivo (por CPU, en mpv) a veces mete artefactos raros. Opción 2 de
 
 
 Implementado el 07/12/2026 (3e56742, e0f98bd, 79d5b50; revisión en 970eb4a). Falta del usuario: instalar ffmpeg (`sudo apt install ffmpeg`, sin él no se mide nada) y escuchar: que los temas queden parejos, que la voz del DJ (7,5 dB por defecto; tu config tiene 8) no quede baja, y que el cambio de filtro por tema no meta un corte en el paso de un tema a otro (gapless no verificado con mpv real).
+
+
+
+## Hallazgo en la prueba real (10/12/2026)
+
+Escuchando desde la notebook una emisora MP3 compartida, un tema sonó bastante más fuerte que los demás: la ganancia por tema
+solo se aplica a `fuente == "local"` (reproductor.py `_opciones`), y el oyente de una cadena MP3 toca **piezas** (Opus que
+recodifica la PC dueña, subida_piezas.py `comando_opus`), que no llevan ninguna. Antes lo tapaba `dynaudnorm`, que eyw1 sacó.
+
+Arreglo acordado: aplicar la ganancia al recodificar la pieza en la PC dueña (un `volume` en el pipeline de GStreamer con los dB
+del tema; si todavía no está medido, medirlo en ese momento). Sin cambios de protocolo ni del lado del oyente; las piezas ya
+subidas siguen sin normalizar hasta que el sitio las descarte. Medir del lado del oyente se descartó: la pieza muchas veces
+empieza a sonar mientras se baja.
