@@ -182,6 +182,13 @@ def crear_app(ajustes: Ajustes, almacen: Almacen, web_dir: Path | None = None, s
     if carpeta.is_dir():
         app.router.add_static("/web", carpeta)
 
+    async def revalidar_web(request: web.Request, respuesta: web.StreamResponse) -> None:
+        # Lo de /web se revalida siempre (con el ETag da 304): un social.js viejo en la caché del navegador, junto a la
+        # página nueva, la deja en blanco después de un deploy.
+        if request.path.startswith("/web/") and "Cache-Control" not in respuesta.headers:
+            respuesta.headers["Cache-Control"] = "no-cache"
+    app.on_response_prepare.append(revalidar_web)
+
     async def pagina_de_cadena(request: web.Request) -> web.FileResponse:     # `/<usuario>`: la web abre su cadena
         if not usuario_valido(request.match_info["usuario"]):
             raise web.HTTPNotFound()

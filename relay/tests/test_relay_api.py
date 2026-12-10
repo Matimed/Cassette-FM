@@ -925,6 +925,13 @@ def test_pagina_y_sus_archivos_son_publicos(relay):
     assert status == 200 and "javascript" in headers["Content-Type"] and b"respondWith" not in cuerpo
 
 
+def test_los_modulos_de_la_pagina_se_revalidan(relay):
+    """La página (no-cache) importa `/web/social.js`: si el módulo quedara en la caché del navegador sin revalidar, tras un
+    deploy la página nueva pediría funciones que el módulo viejo no tiene y quedaría en blanco."""
+    status, headers, _ = relay.pedir("GET", "/web/social.js")
+    assert status == 200 and headers.get("Cache-Control") == "no-cache"
+
+
 def test_lo_que_se_manda_a_la_pc_suma_al_trafico(relay):
     """Los mensajes del control a la PC (la bienvenida, la demanda, el directorio…) cuentan para la cuota."""
     token = registrar(relay, "ana")
