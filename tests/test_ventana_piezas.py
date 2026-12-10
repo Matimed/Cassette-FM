@@ -79,6 +79,7 @@ class Mundo:
         self.sitio = Sitio()
         self.carpeta = tmp_path / "piezas-subida"
         self.recodificadas, self.subidas, self.existian = [], [], []
+        self.ganancias = []
         self.falla = set()               # rutas que no se pueden recodificar
         self.ventana = VentanaPiezas(self.radio, self.sitio, SECRETO, self.carpeta, kw.pop("ventana", 5), 4000,
                                      recodificar=self._recodificar, subir=self._subir, reloj=lambda: self.reloj[0])
@@ -87,6 +88,7 @@ class Mundo:
         if origen in self.falla:
             raise ErrorPieza("gst-launch-1.0 falló (código 1)")
         self.recodificadas.append(origen)
+        self.ganancias.append(kw.get("ganancia_db", 0.0))
         destino.write_bytes(b"O" * 1234)
         return 1234
 
@@ -393,7 +395,7 @@ def test_recodificar_se_corta_si_cierran_y_no_se_avisa_de_un_tema_roto(tmp_path,
     m = Mundo(tmp_path, [a], ventana=2)
     vistos = []
 
-    def recodificar(origen, destino, parar=None):
+    def recodificar(origen, destino, parar=None, **kw):
         vistos.append(parar)
         m.ventana._parar.set()                          # cierran a mitad de la recodificación
         raise ErrorPieza("la ventana se está cerrando")
@@ -546,3 +548,28 @@ def test_una_pieza_que_el_sitio_tiene_reservada_se_vuelve_a_subir(tmp_path):
     m.ventana.al_oyentes(frozenset({"Rock"}))
     m.ventana.trabajar()
     assert m.sitio.reservadas() == m.ids_de(a, [0, 1])
+
+
+def test_cada_pieza_lleva_la_ganancia_de_su_tema(tmp_path):
+    """Quien escucha una cadena MP3 toca las piezas sin normalizar: la ganancia va en la recodificación."""
+    a = carpeta_de("Rock", 40)
+    m = Mundo(tmp_path, [a], ventana=2)
+    ganancias = {p.ruta: -3.0 - i for i, p in enumerate(a.pistas)}
+    pedidas = []
+    m.ventana.ganancia_de = lambda ruta: (pedidas.append(ruta), ganancias[ruta])[1]
+    m.ventana.al_oyentes(frozenset({"Rock"}))
+    m.ventana.trabajar()
+    assert m.recodificadas and pedidas == m.recodificadas
+    assert m.ganancias == [ganancias[r] for r in m.recodificadas]
+
+
+def test_si_pedir_la_ganancia_falla_la_pieza_sale_igual_sin_ganancia(tmp_path, caplog):
+    a = carpeta_de("Rock", 40)
+    m = Mundo(tmp_path, [a], ventana=1)
+
+    def rota(ruta):
+        raise RuntimeError("caché ilegible")
+    m.ventana.ganancia_de = rota
+    m.ventana.al_oyentes(frozenset({"Rock"}))
+    m.ventana.trabajar()
+    assert m.ganancias == [0.0] and len(m.subidas) == 1

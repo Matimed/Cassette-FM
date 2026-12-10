@@ -88,8 +88,9 @@ Con `normalizar = true` ningún filtro actúa en vivo sobre el audio. Cada tema 
 - **Reproducción.** Al cargar cada tema, la radio le pasa a mpv, como opción de ese archivo, `af=lavfi=[volume=XdB]` con
   `X = min(-14 - LUFS, -1 - pico)` (acotada entre -20 y +12 dB). La opción vale solo para ese archivo: no se acumula
   entre temas ni toca la estática, el pitido ni la voz del DJ (otro mpv). Un tema sin datos suena con ganancia 0.
-- **Lo que no se normaliza:** Spotify y las piezas de emisoras MP3 de otras cadenas (el catálogo que publica el sitio no
-  lleva la ganancia).
+- **Las piezas** (los temas de tus emisoras MP3 que se suben para quien escucha tu cadena) se recodifican ya con su
+  ganancia: quien las escucha las oye parejas sin hacer nada. Si un tema todavía no estaba medido, se lo mide al armar la pieza.
+- **Lo que no se normaliza:** Spotify.
 
 ### `[dj]`
 

@@ -40,7 +40,8 @@ def _motivo(e: Exception) -> str:
 class VentanaPiezas:
     """`radio`: las emisoras propias (`estaciones()`, `publicada(nombre)`, `escuchar_cambios(f)`). `consultar(mensaje,
     respuesta)`: `PuenteSitio.consultar`. `secreto`: el de los ids de los temas. `carpeta`: donde se recodifica (se
-    vacía al iniciar). `ventana`: cuántos temas por delante; `kbps`: tope de velocidad de la subida."""
+    vacía al iniciar). `ventana`: cuántos temas por delante; `kbps`: tope de velocidad de la subida. `ganancia_de(ruta)`:
+    los dB de normalización del tema, que van en su pieza (None: sin normalizar)."""
 
     def __init__(self, radio, consultar: Callable[..., dict], secreto: bytes, carpeta: Path, ventana: int, kbps: int,
                  recodificar=recodificar, subir=subir, reloj: Callable[[], float] = time.time):
@@ -52,6 +53,7 @@ class VentanaPiezas:
         self._kbps = kbps
         self._recodificar = recodificar
         self._subir = subir
+        self.ganancia_de: Callable[[Path], float] | None = None
         self._reloj = reloj
         self._lock = threading.Lock()
         self._oyentes: frozenset[str] = frozenset()
@@ -223,13 +225,22 @@ class VentanaPiezas:
                 return True
         return True
 
+    def _ganancia(self, ruta: Path) -> float:
+        if self.ganancia_de is None:
+            return 0.0
+        try:
+            return float(self.ganancia_de(ruta))
+        except Exception:
+            _log.warning("no se pudo pedir la ganancia de un tema: su pieza sale sin normalizar", exc_info=True)
+            return 0.0
+
     def _subir_una(self, nombre: str, ruta: Path, id: str, corte: float) -> str | None:
         """Recodifica, reserva y sube un tema. "pausa" si el sitio no tiene lugar ni firma (se espera al próximo corte)."""
         destino = self._carpeta / f"{id}.opus"
         try:
             try:
                 self._carpeta.mkdir(parents=True, exist_ok=True)
-                tamano = self._recodificar(ruta, destino, parar=self._parar)
+                tamano = self._recodificar(ruta, destino, parar=self._parar, ganancia_db=self._ganancia(ruta))
             except (ErrorPieza, OSError) as e:
                 if self._parar.is_set():
                     return None

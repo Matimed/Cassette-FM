@@ -26,13 +26,15 @@ class ErrorPieza(Exception):
     """Un tema que no se pudo recodificar o subir; el mensaje no nombra archivos ni links."""
 
 
-def comando_opus(origen: Path, destino: Path, canales: int = 2, kbps: int = 96) -> list[str]:
+def comando_opus(origen: Path, destino: Path, canales: int = 2, kbps: int = 96, ganancia_db: float = 0.0) -> list[str]:
     """Ogg Opus con GStreamer (por defecto 96 kbps estéreo, una pieza; una voz del DJ va mono a 48 kbps), a baja
     prioridad de CPU. Cada ruta va como un solo argumento (gst-launch arma el pipeline desde el `argv`, sin pasar por un
-    shell)."""
+    shell). `ganancia_db`: la normalización del tema (ver normalizacion.py), que viaja en la pieza porque quien escucha la
+    cadena la toca tal cual; ya viene acotada por el pico, así que no satura."""
+    volumen = ["volume", f"volume={10 ** (ganancia_db / 20):.4f}", "!"] if abs(ganancia_db) >= 0.05 else []
     return ["nice", "-n", "19", "gst-launch-1.0", "-q", "filesrc", f"location={origen}", "!", "decodebin", "!",
-            "audioconvert", "!", "audioresample", "!", f"audio/x-raw,channels={canales},rate=48000", "!", "opusenc",
-            f"bitrate={kbps * 1000}", "!", "oggmux", "!", "filesink", f"location={destino}"]
+            "audioconvert", "!", *volumen, "audioresample", "!", f"audio/x-raw,channels={canales},rate=48000", "!",
+            "opusenc", f"bitrate={kbps * 1000}", "!", "oggmux", "!", "filesink", f"location={destino}"]
 
 
 def _sin_rutas(texto: str, *rutas: Path) -> str:
@@ -67,13 +69,14 @@ def _correr_cancelable(parar: threading.Event) -> Callable[..., subprocess.Compl
 
 
 def recodificar(origen: Path, destino: Path, correr=None, timeout: float = 600,
-                parar: threading.Event | None = None, canales: int = 2, kbps: int = 96) -> int:
+                parar: threading.Event | None = None, canales: int = 2, kbps: int = 96, ganancia_db: float = 0.0) -> int:
     """Recodifica `origen` a `destino` (Ogg Opus) y devuelve su tamaño. Escribe a un temporal junto a `destino` y lo
     renombra, así nunca queda a medias; `ErrorPieza` si GStreamer falla o no termina, no hay salida o pasa
     `piezas.MAX_BYTES` (y no queda nada). GStreamer lee el tema por un enlace con nombre de id junto a `destino`: así
     ninguna ruta, por rara que sea (con `\\` o tabuladores el parser de `gst-launch` la rompe), entra en su pipeline ni
     en lo que cuenta al fallar. `correr` (por defecto `subprocess.run`, o uno que corta si `parar` se activa) es para
-    los tests. `canales` y `kbps`: la salida (por defecto la de las piezas; una voz del DJ va mono a 48)."""
+    los tests. `canales` y `kbps`: la salida (por defecto la de las piezas; una voz del DJ va mono a 48); `ganancia_db`,
+    la del tema."""
     origen, destino = Path(origen), Path(destino)
     tmp = destino.with_name(destino.name + ".tmp")
     enlace = destino.with_name(destino.name + ".src")
@@ -86,7 +89,7 @@ def recodificar(origen: Path, destino: Path, correr=None, timeout: float = 600,
         except OSError as e:
             raise ErrorPieza(f"no se pudo preparar la recodificación ({type(e).__name__})") from None
         try:
-            comando = comando_opus(enlace, tmp) if (canales, kbps) == (2, 96) else comando_opus(enlace, tmp, canales, kbps)
+            comando = comando_opus(enlace, tmp, canales, kbps, ganancia_db)
             r = correr(comando, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
         except subprocess.TimeoutExpired:
             raise ErrorPieza(f"recodificar tardó más de {timeout:g} s") from None

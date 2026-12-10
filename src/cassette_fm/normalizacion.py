@@ -157,6 +157,21 @@ class Normalizador:
         with self._lock:
             return self._ganancias.get(str(pista.ruta), 0.0)
 
+    def ganancia_de_pieza(self, ruta: Path) -> float:
+        """Los dB de un tema que se va a recodificar como pieza (ver ventana_piezas.py). Si todavía no está medido se lo
+        mide ahora, en el hilo de quien pide (la ventana, que de todos modos recodifica): una pieza sube una sola vez y
+        quien escucha la cadena la toca tal cual. 0 si no se puede medir."""
+        with self._lock:
+            ganancia = self._ganancias.get(str(ruta))
+        if ganancia is not None:
+            return ganancia
+        try:
+            self._procesar(Path(ruta))
+        except Exception:
+            _log.warning("no se pudo medir un tema para su pieza: sale sin normalizar", exc_info=True)
+        with self._lock:
+            return self._ganancias.get(str(ruta), 0.0)
+
     def ver(self, estaciones: Sequence[Estacion]) -> None:
         """Lo que dejó el escaneo: toma de la caché la ganancia de los temas que ya la tienen y deja en cola, para el
         hilo de fondo, los que no (salvo los marcados como imposibles de medir). Vuelve enseguida."""

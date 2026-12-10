@@ -3,6 +3,7 @@ import signal
 import threading
 import time
 from collections.abc import Callable, Sequence
+from pathlib import Path
 
 from cassette_fm.ajenas import Ajenas, IconosAjenos
 from cassette_fm.api import crear_servidor
@@ -146,10 +147,12 @@ def iniciar_lan(config: Config, rutas: Rutas, radio, router, difusores: Difusore
 
 
 def iniciar_sitio(config: Config, rutas: Rutas, radio, router, difusores, dj_de: Callable[[str], ConfigDJ],
-                  crear_puente=None, webrtc=None, compartido=None) -> tuple[Callable[[], None], Callable[[], dict], Ajenas] | None:
+                  crear_puente=None, webrtc=None, compartido=None,
+                  ganancia_de: Callable[[Path], float] | None = None) -> tuple[Callable[[], None], Callable[[], dict], Ajenas] | None:
     """Conecta con el sitio central si esta PC tiene cuenta (`cassette registrar`). Devuelve (cerrar, info, ajenas), o
     None si no corresponde (sin cuenta, con la cuenta rota o sin bus de audio). Una cuenta nueva o borrada rige al reiniciar.
-    `compartido`: el `DJCompartido` (voces compartidas en las emisoras publicadas) a conectar con este puente; None sin DJ."""
+    `compartido`: el `DJCompartido` (voces compartidas en las emisoras publicadas) a conectar con este puente; None sin DJ.
+    `ganancia_de(ruta)`: la normalización de cada tema, que va en su pieza (None: sin normalizar)."""
     try:
         leida = cuenta.leer(rutas)
     except cuenta.ErrorCuenta as e:
@@ -224,6 +227,7 @@ def iniciar_sitio(config: Config, rutas: Rutas, radio, router, difusores, dj_de:
                                 secreto, rutas.cache.parent / "piezas-subida", config.ventana_mp3,
                                 config.subida_piezas_kbps)
         puente.al_oyentes_mp3 = ventana.al_oyentes
+        ventana.ganancia_de = ganancia_de
         ventana.iniciar()
     puente.iniciar()
     _log.info("puente al sitio central %s (cuenta «%s»%s)", local.sitio, local.usuario,
@@ -375,7 +379,8 @@ def servir(config: Config, rutas: Rutas, avisar: Callable[[str, str], None] | No
         radio.oyentes_red = lambda: difusores.total_oyentes() + (webrtc.cantidad_oyentes() if webrtc is not None else 0)
     try:
         sitio = iniciar_sitio(config, rutas, radio, router, difusores, catalogo.configuracion_dj, webrtc=webrtc,
-                              **({"compartido": compartido} if compartido is not None else {}))
+                              **({"compartido": compartido} if compartido is not None else {}),
+                              **({"ganancia_de": normalizador.ganancia_de_pieza} if normalizador is not None else {}))
     except Exception:
         _log.exception("el puente al sitio central no arrancó; la radio local sigue andando")
         sitio = None

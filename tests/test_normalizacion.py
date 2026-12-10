@@ -318,3 +318,20 @@ def test_detener_mata_la_medicion_en_curso_y_no_marca_el_tema(tmp_path, crear_mp
     assert n._hilo is None
     assert "sin_ganancia" not in cache.read_text()      # se cortó por el apagado: el tema no está "roto"
 
+
+
+def test_ganancia_de_pieza_usa_la_medida_o_mide_en_el_momento(tmp_path, crear_mp3):
+    """La ventana de piezas pide la ganancia de un tema que todavía puede no estar medido: se lo mide ahí mismo (una
+    sola vez) en vez de subir la pieza sin normalizar."""
+    estaciones, cache = _escanear(tmp_path, crear_mp3, 2)
+    medidos = []
+    n = _normalizador(cache, lambda r: (medidos.append(r), (-20.0, -10.0))[1])
+    uno, otro = (p.ruta for p in estaciones[0].pistas)
+    assert n.ganancia_de_pieza(uno) == pytest.approx(6.0)
+    assert n.ganancia_de_pieza(uno) == pytest.approx(6.0)
+    assert medidos == [uno]
+    assert json.loads(cache.read_text())[str(uno)]["lufs"] == -20.0
+    sin_ffmpeg = _normalizador(cache, lambda r: (_ for _ in ()).throw(FileNotFoundError()))
+    assert sin_ffmpeg.ganancia_de_pieza(otro) == 0.0
+    imposible = _normalizador(cache, lambda r: None)
+    assert imposible.ganancia_de_pieza(otro) == 0.0

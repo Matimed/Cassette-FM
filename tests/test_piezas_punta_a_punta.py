@@ -155,7 +155,7 @@ def test_el_oyente_toca_la_pieza_que_sube_el_dueno_en_el_segundo_de_la_agenda(re
                                conectar=conectar_espiando)
     radio_dueno.publicada = puente_dueno.publica_emisora
 
-    def copiar(origen, destino, parar=None):
+    def copiar(origen, destino, parar=None, **kw):
         shutil.copyfile(origen, destino)
         return Path(destino).stat().st_size
 

@@ -30,6 +30,23 @@ def test_recodificar_pasa_canales_y_kbps_al_comando(tmp_path):
     assert "bitrate=48000" in gst.llamadas[0][0] and "audio/x-raw,channels=1,rate=48000" in gst.llamadas[0][0]
 
 
+def test_comando_opus_con_ganancia_lleva_el_volumen_lineal_antes_de_remuestrear():
+    """La normalización de un tema viaja en su pieza: quien escucha la cadena toca el Opus tal cual."""
+    comando = comando_opus(Path("/a.mp3"), Path("/b.opus"), ganancia_db=-6.0)
+    i = comando.index("volume")
+    assert comando[i - 2:i + 4] == ["audioconvert", "!", "volume", "volume=0.5012", "!", "audioresample"]
+    assert "volume" not in comando_opus(Path("/a.mp3"), Path("/b.opus"), ganancia_db=0.02)   # menos de 0,05 dB: nada
+    assert "volume=3.9811" in comando_opus(Path("/a.mp3"), Path("/b.opus"), ganancia_db=12.0)
+
+
+def test_recodificar_pasa_la_ganancia_al_comando(tmp_path):
+    origen, destino = tmp_path / "t.mp3", tmp_path / "t.opus"
+    origen.write_bytes(b"x")
+    gst = _Gst()
+    recodificar(origen, destino, correr=gst, ganancia_db=3.0)
+    assert "volume=1.4125" in gst.llamadas[0][0]
+
+
 class _Gst:
     """Un `correr` falso que escribe `contenido` donde pide el filesink; guarda lo que se le pidió."""
 
@@ -241,7 +258,7 @@ def gst_que_tarda(monkeypatch):
         lanzados.append(p)
         return p
 
-    monkeypatch.setattr(subida_piezas, "comando_opus", lambda origen, destino: ["sleep", "30"])
+    monkeypatch.setattr(subida_piezas, "comando_opus", lambda origen, destino, *resto: ["sleep", "30"])
     monkeypatch.setattr(subprocess, "Popen", popen)
     return lanzados
 

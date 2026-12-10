@@ -814,8 +814,9 @@ def test_servir_arranca_el_sitio_antes_que_la_lan_y_se_la_pasa(tmp_path, dir_cor
 
     ajenas = AjenasFalsas()
 
-    def iniciar_sitio(config, rutas, radio, router, difusores, dj_de, crear_puente=None, webrtc=None):
+    def iniciar_sitio(config, rutas, radio, router, difusores, dj_de, crear_puente=None, webrtc=None, ganancia_de=None):
         orden.append("sitio")
+        recibido["ganancia_de"] = ganancia_de
         return (lambda: None), (lambda: {"usuario": "ana"}), ajenas
 
     def iniciar_lan(config, rutas, radio, router, difusores=None, **kw):
@@ -831,6 +832,8 @@ def test_servir_arranca_el_sitio_antes_que_la_lan_y_se_la_pasa(tmp_path, dir_cor
         parar.set()
         hilo.join(3)
     assert orden == ["sitio", "lan"]
+    # la normalización de cada tema va en su pieza: el sitio recibe la del normalizador (que mide si falta)
+    assert getattr(recibido["ganancia_de"], "__name__", None) == "ganancia_de_pieza"
     assert recibido["ajenas"] is ajenas and recibido["propio"]() == "ana"
     assert recibido["iconos_ajenos"] is not None
 
@@ -1078,7 +1081,7 @@ def test_el_webrtc_cuenta_como_oyentes_de_la_red_despierta_a_la_radio_y_se_revis
 
     recibido = {}
 
-    def iniciar_sitio(config, rutas, radio, router, difusores, dj_de, crear_puente=None, webrtc=None):
+    def iniciar_sitio(config, rutas, radio, router, difusores, dj_de, crear_puente=None, webrtc=None, ganancia_de=None):
         recibido["webrtc"] = webrtc
 
     monkeypatch.setattr(servicio, "Difusores", DifusoresFalsos)
@@ -1299,7 +1302,7 @@ def test_el_servicio_sirve_las_cadenas_del_sitio(tmp_path, dir_corto, crear_mp3,
         def bajar_icono(self, usuario, nombre, version):
             return None
 
-    def iniciar_sitio(config, rutas, radio, router, difusores, dj_de, crear_puente=None, webrtc=None):
+    def iniciar_sitio(config, rutas, radio, router, difusores, dj_de, crear_puente=None, webrtc=None, ganancia_de=None):
         return (lambda: None), (lambda: {"usuario": "ana"}), AjenasFalsas()
 
     monkeypatch.setattr(servicio, "iniciar_sitio", iniciar_sitio)
@@ -1351,7 +1354,7 @@ def test_estado_del_servicio_trae_el_sitio(tmp_path, dir_corto, crear_mp3, monke
     info = {"conectado": False, "conectado_hace": None, "error": "sin red", "subiendo": [], "usuario": "ana",
             "publica": True}
 
-    def iniciar_sitio(config, rutas, radio, router, difusores, dj_de, crear_puente=None, webrtc=None):
+    def iniciar_sitio(config, rutas, radio, router, difusores, dj_de, crear_puente=None, webrtc=None, ganancia_de=None):
         llamadas.append(dj_de)
         return (lambda: cerrados.append(1)), (lambda: info), None
 
