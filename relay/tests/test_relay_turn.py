@@ -7,7 +7,7 @@ import pytest
 
 from aiohttp import web
 
-from cassette_relay.turn import CACHE_INVITADO, STUN, TTL_INVITADO, Turn
+from cassette_relay.turn import CACHE, CACHE_INVITADO, STUN, TTL, TTL_INVITADO, Turn
 
 CLAVE_ID = "0123456789abcdef0123456789abcdef"
 TOKEN = "token-secretisimo-de-cloudflare"
@@ -58,7 +58,7 @@ def test_sin_credenciales_solo_stun_y_sin_llamar_a_nadie():
     assert STUN == "stun:stun.cloudflare.com:3478"
 
 
-def test_pide_las_credenciales_con_el_token_y_ttl_de_una_hora():
+def test_pide_las_credenciales_con_el_token_y_ttl_de_48_h():
     falso = CloudflareFalso()
 
     async def escenario(turn):
@@ -67,7 +67,7 @@ def test_pide_las_credenciales_con_el_token_y_ttl_de_una_hora():
     assert servidores == CLOUDFLARE["iceServers"]
     ruta, auth, cuerpo = falso.pedidos[0]
     assert ruta == f"/v1/turn/keys/{CLAVE_ID}/credentials/generate-ice-servers"
-    assert auth == f"Bearer {TOKEN}" and cuerpo == {"ttl": 3600, "customIdentifier": "7"}
+    assert auth == f"Bearer {TOKEN}" and cuerpo == {"ttl": 172800, "customIdentifier": "7"}
 
 
 def test_custom_identifier_es_la_cuenta():
@@ -76,15 +76,17 @@ def test_custom_identifier_es_la_cuenta():
     async def escenario(turn):
         await turn.ice_servers(42)
     _con_servidor(falso, escenario)
-    assert falso.pedidos[0][2] == {"ttl": 3600, "customIdentifier": "42"}
+    assert falso.pedidos[0][2] == {"ttl": 172800, "customIdentifier": "42"}
 
 
-def test_cache_por_cuenta_30_min():
+def test_cache_por_cuenta_24_h():
+    """Cloudflare pide credenciales vigentes para renovar el relevo: si vencen, el audio por TURN se corta (visto el
+    10/12/2026). Reusadas hasta las 24 h, a cualquier escucha le quedan al menos 24 h de vida."""
     falso = CloudflareFalso()
 
     async def escenario(turn):
         await turn.ice_servers(1)
-        falso.reloj[0] += 29 * 60
+        falso.reloj[0] += 24 * 3600 - 60
         await turn.ice_servers(1)
         assert len(falso.pedidos) == 1
         falso.reloj[0] += 2 * 60
@@ -315,8 +317,8 @@ def test_invitado_recibe_credenciales_propias_sin_stun():
     assert len(falso.pedidos) == 2
     for ruta, auth, cuerpo in falso.pedidos:
         assert ruta == f"/v1/turn/keys/{CLAVE_ID}/credentials/generate-ice-servers"
-        assert auth == f"Bearer {TOKEN}" and cuerpo == {"ttl": 900, "customIdentifier": "inv-7"}
-    assert TTL_INVITADO == 900 and CACHE_INVITADO == 600
+        assert auth == f"Bearer {TOKEN}" and cuerpo == {"ttl": 172800, "customIdentifier": "inv-7"}
+    assert TTL == TTL_INVITADO == 48 * 3600 and CACHE == CACHE_INVITADO == 24 * 3600
 
 
 def test_invitado_quita_solo_las_urls_stun_de_un_servidor_mixto():
@@ -399,7 +401,7 @@ def test_el_tope_de_los_invitados_no_toca_el_de_las_cuentas():
         assert await turn.ice_servers_invitado(7) is None
         assert (await turn.ice_servers(7))[1]["username"].startswith("usuario-")      # la cuenta 7 es otra cosa
     _con_servidor(falso, escenario)
-    assert falso.pedidos[-1][2] == {"ttl": 3600, "customIdentifier": "7"}
+    assert falso.pedidos[-1][2] == {"ttl": 172800, "customIdentifier": "7"}
 
 
 def test_revocar_invitacion_revoca_lo_dado():
@@ -483,13 +485,13 @@ def test_las_cuentas_no_cambian():
         assert await turn.ice_servers(7) == cuenta and len(falso.pedidos) == 2       # lo de los invitados no la toca
         assert await Turn(None, None).ice_servers(1) == [{"urls": [STUN]}]
     _con_servidor(falso, escenario)
-    assert falso.pedidos[0][2] == {"ttl": 3600, "customIdentifier": "7"}
-    assert falso.pedidos[1][2] == {"ttl": 900, "customIdentifier": "inv-7"}
+    assert falso.pedidos[0][2] == {"ttl": 172800, "customIdentifier": "7"}
+    assert falso.pedidos[1][2] == {"ttl": 172800, "customIdentifier": "inv-7"}
 
 
-# --- caché por invitación (600 s: las credenciales viven 900 s) ---
+# --- caché por invitación (24 h: las credenciales viven 48 h, o lo que le queda a la invitación) ---
 
-def test_invitado_reusa_sus_credenciales_hasta_los_600_s():
+def test_invitado_reusa_sus_credenciales_hasta_las_24_h():
     falso = CloudflareConRevocacion()
 
     async def escenario(turn):
@@ -498,9 +500,9 @@ def test_invitado_reusa_sus_credenciales_hasta_los_600_s():
             assert await turn.ice_servers_invitado(7) == primeras
         assert len(falso.pedidos) == 1
         falso.reloj[0] += CACHE_INVITADO - 1
-        assert await turn.ice_servers_invitado(7) == primeras   # a los 599 s siguen
+        assert await turn.ice_servers_invitado(7) == primeras   # un segundo antes siguen
         falso.reloj[0] += 1
-        nuevas = await turn.ice_servers_invitado(7)             # a los 600 s se piden otras
+        nuevas = await turn.ice_servers_invitado(7)             # cumplidas, se piden otras
         assert nuevas[0]["username"] == "usuario-2" and len(falso.pedidos) == 2
         assert (await turn.ice_servers_invitado(8))[0]["username"] == "usuario-3"      # la caché es por invitación
         assert (await turn.ice_servers_invitado(7)) == nuevas
@@ -597,3 +599,19 @@ def test_corte_con_otro_pedido_esperando_el_candado_no_pide_nada_nuevo():
         assert len(falso.pedidos) == 1                                     # el segundo no le pidió nada a Cloudflare
         assert [r[0].split("/")[-2] for r in falso.revocaciones] == ["usuario-1"]
     _con_servidor(falso, escenario)
+
+
+def test_invitacion_con_vencimiento_pide_credenciales_que_viven_lo_que_le_queda():
+    """Viven hasta que vence la invitación (no más: al vencer, el relevo ya no se puede renovar) y se reusan hasta entonces."""
+    falso = CloudflareConRevocacion()
+
+    async def escenario(turn):
+        primeras = await turn.ice_servers_invitado(7, restante=3 * 3600 - 0.5)
+        falso.reloj[0] += 3 * 3600 - 2
+        assert await turn.ice_servers_invitado(7, restante=1.5) == primeras
+        falso.reloj[0] += 2
+        await turn.ice_servers_invitado(7, restante=0.5)       # ya vencidas: otras, con la vida mínima
+        await turn.ice_servers_invitado(8, restante=None)      # sin límite: 48 h
+        await turn.ice_servers_invitado(9, restante=5 * 24 * 3600)
+    _con_servidor(falso, escenario)
+    assert [p[2]["ttl"] for p in falso.pedidos] == [3 * 3600, 60, 48 * 3600, 48 * 3600]

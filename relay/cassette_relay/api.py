@@ -698,13 +698,15 @@ class Api:
 
     async def webrtc_ice(self, request: web.Request) -> web.Response:
         """Los `iceServers` para armar la conexión. A una cuenta: STUN y, si el sitio tiene la clave de Cloudflare, TURN con
-        credenciales de 1 h (`politica: all`). A un invitado: solo TURN, propio y de vida corta (se reusa 10 min por
-        invitación), y la web arma la conexión solo por relevo (`politica: relay`); sin TURN, 503. Nunca se guardan en el navegador."""
+        credenciales de 48 h (`politica: all`). A un invitado: solo TURN, propio y con la vida que le
+        queda a la invitación, y la web arma la conexión solo por relevo (`politica: relay`); sin TURN, 503. Nunca se
+        guardan en el navegador."""
         invitacion = request.get(INVITACION)
         if invitacion is not None:
             if self._receptor(request) is None:         # con la PC fuera de línea no se gastan pedidos a Cloudflare
                 return _error(503, _FUERA_DE_LINEA)     # (cada invitación tiene un tope por hora)
-            servidores = await request.app[TURN].ice_servers_invitado(invitacion.id)
+            servidores = await request.app[TURN].ice_servers_invitado(
+                invitacion.id, request.app[INVITACIONES].restante(invitacion))
             if servidores is None:
                 return _error(503, _SIN_TURN_PARA_INVITADOS)
             if self._invitaciones(request).vigente(invitacion.id) is None:     # la cortaron o venció mientras tanto
@@ -751,7 +753,8 @@ class Api:
         sdp = solo_relevo(sdp)
         if sdp is None:
             return _error(400, "la oferta no trae candidatos de relevo (TURN)")
-        servidores = await request.app[TURN].ice_servers_invitado(invitacion.id)
+        servidores = await request.app[TURN].ice_servers_invitado(
+                invitacion.id, request.app[INVITACIONES].restante(invitacion))
         if servidores is None:
             return _error(503, _SIN_TURN_PARA_INVITADOS)
         if invitaciones.vigente(invitacion.id) is None:         # la cortaron mientras se pedían las credenciales

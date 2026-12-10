@@ -1,17 +1,19 @@
 """Los `iceServers` para el audio directo por WebRTC: STUN siempre y, si el sitio tiene la clave de Cloudflare TURN
-(`CF_TURN_KEY_ID` y `CF_TURN_KEY_SECRET`), credenciales TURN temporales (1 h) generadas con su API, una tanda por
+(`CF_TURN_KEY_ID` y `CF_TURN_KEY_SECRET`), credenciales TURN temporales (48 h, el máximo) generadas con su API, una tanda por
 cuenta (`customIdentifier` es el id de la cuenta), con caché por cuenta y un tope de pedidos nuevos por hora y por cuenta.
 
 El secreto de la clave TURN (el que Cloudflare muestra una sola vez al crearla) no sale de acá: no va a la web, a la PC ni a ningún log (tampoco el texto de un error de la red, que
 podría traerlo). Si Cloudflare no contesta, se cae a solo STUN con un warning y se vuelve a probar a los 60 s.
 
 Los invitados (gente sin cuenta con un link de invitación) no comparten ese juego: `ice_servers_invitado` les pide a
-Cloudflare credenciales propias de 15 min (`customIdentifier` `inv-<id>`), solo con URLs `turn:`/`turns:`, y anota sus
-usuarios. Se reusan 10 min por invitación (caché propia): así el `GET /api/webrtc/ice`, el `POST /api/webrtc` y los
-reintentos de la web no agotan el tope de pedidos por hora, y al reusarlas siempre les quedan minutos de vida.
+Cloudflare credenciales propias que viven lo que le queda a la invitación (48 h si no vence; `customIdentifier`
+`inv-<id>`), solo con URLs `turn:`/`turns:`, y anota sus usuarios. Se reusan por invitación hasta 24 h o hasta que vencen
+(caché propia): así el `GET /api/webrtc/ice`, el `POST /api/webrtc` y los reintentos de la web no agotan el tope de
+pedidos por hora. Nunca viven menos que la escucha: Cloudflare pide credenciales vigentes para renovar el relevo.
 `revocar_invitacion` borra esa caché y las revoca cuando la invitación se corta o vence."""
 import asyncio
 import logging
+import math
 import time
 import urllib.parse
 from collections.abc import Callable
@@ -26,16 +28,17 @@ _log = logging.getLogger("cassette_relay.turn")
 
 STUN = "stun:stun.cloudflare.com:3478"
 BASE = "https://rtc.live.cloudflare.com"
-TTL = 3600                   # s de validez de las credenciales que pide el sitio
-CACHE = 30 * 60              # s que el sitio reusa las que ya tiene (a las que les queda la mitad de vida)
+# s de validez de las credenciales que pide el sitio: el máximo de Cloudflare. El relevo TURN se renueva cada pocos minutos
+# y cada renovación pide credenciales vigentes: al vencer, el audio por TURN se corta (visto el 10/12/2026 con 900 s).
+TTL = 48 * 3600
+CACHE = 24 * 3600            # s que el sitio reusa las que ya tiene: a cualquier escucha le quedan al menos 24 h
 REINTENTO = 60               # s que se espera para volver a pedirlas después de un fallo
 PEDIDOS_POR_HORA = 20        # pedidos nuevos a Cloudflare por hora y por cuenta; pasado esto, esa cuenta recibe solo STUN
-# s de validez de las credenciales de un invitado: alcanzan para negociar y se revocan al cortar.
-# RIESGO por verificar en la prueba real: si Cloudflare no deja refrescar la reserva TURN con credenciales vencidas, el
-# audio de un invitado se cortaría a los ~15 min. La web del invitado reintenta sola con credenciales nuevas (pide un
-# `GET /api/webrtc/ice` por intento), pero hay que comprobar que ese reintento realmente retoma la escucha.
-TTL_INVITADO = 900
-CACHE_INVITADO = 600         # s que se reusan las de una invitación (a las que les quedan 5 min de vida)
+# s de validez de las credenciales de un invitado sin límite; con vencimiento, viven lo que le queda a la invitación (al
+# menos TTL_MINIMO). Se revocan al cortarla.
+TTL_INVITADO = TTL
+TTL_MINIMO = 60
+CACHE_INVITADO = CACHE       # s que se reusan las de una invitación (o hasta que vencen, si es antes)
 _PLAZO = aiohttp.ClientTimeout(total=5)
 _PREFIJOS = ("stun:", "turn:", "turns:")
 _PREFIJOS_TURN = ("turn:", "turns:")
@@ -139,9 +142,10 @@ class Turn:
             self._cache[cuenta_id] = (self._reloj() + CACHE, servidores)
             return servidores
 
-    async def ice_servers_invitado(self, invitacion_id: int) -> list[dict] | None:
-        """Credenciales TURN propias para un invitado, o None si no se pueden dar. Se reusan `CACHE_INVITADO` s por
-        invitación (pasado eso se piden otras, con vida de `TTL_INVITADO`); devuelve solo URLs `turn:`/`turns:`: nunca cae
+    async def ice_servers_invitado(self, invitacion_id: int, restante: float | None = None) -> list[dict] | None:
+        """Credenciales TURN propias para un invitado, o None si no se pueden dar. `restante` son los s que le quedan a la
+        invitación (None: sin límite); las credenciales viven eso (entre `TTL_MINIMO` y `TTL_INVITADO`) y se reusan
+        `CACHE_INVITADO` s por invitación o hasta que vencen, si es antes; devuelve solo URLs `turn:`/`turns:`: nunca cae
         a STUN. Es None sin TURN configurado, con el tope del mes alcanzado, con el tope de pedidos por hora de esa
         invitación alcanzado (lo reusado no lo gasta), o si Cloudflare falla (un fallo no se guarda)."""
         if not self._clave_id or not self._token or self._tope_alcanzado():
@@ -158,7 +162,8 @@ class Turn:
                 _log.warning("la invitación %d pidió demasiadas credenciales TURN en una hora: no recibe más", invitacion_id)
                 return None
             self._pedidos.contar(clave)
-            servidores = await self._pedir(TTL_INVITADO, clave, "no se le dan credenciales al invitado")
+            ttl = TTL_INVITADO if restante is None else max(TTL_MINIMO, min(TTL_INVITADO, math.ceil(restante)))
+            servidores = await self._pedir(ttl, clave, "no se le dan credenciales al invitado")
             propios = [] if servidores is None else _solo_turn(servidores)
             if servidores is not None and not propios:
                 _log.warning("Cloudflare TURN no dio ningún servidor TURN: no se le dan credenciales al invitado")
@@ -170,17 +175,16 @@ class Turn:
             if not propios:
                 return None
             self._entregadas.setdefault(invitacion_id, set()).update(usuarios)
-            self._cache_invitados[invitacion_id] = (self._reloj() + CACHE_INVITADO, propios)
+            self._cache_invitados[invitacion_id] = (self._reloj() + min(CACHE_INVITADO, ttl), propios)
             return [dict(s) for s in propios]
 
     async def revocar_invitacion(self, invitacion_id: int) -> None:
         """Revoca las credenciales que se le dieron a la invitación, las olvida y borra su caché. Nunca lanza: si Cloudflare falla, se
-        loguea el tipo del error y queda como defensa la vida corta de las credenciales (`TTL_INVITADO`).
+        loguea el tipo del error y quedan vivas hasta vencer (como mucho, lo que le quedaba a la invitación o 48 h).
 
         La ruta es la de la documentación de Cloudflare Realtime TURN (`POST /v1/turn/keys/{clave}/credentials/{usuario}/
         revoke`, con el secreto de la clave como Bearer; contesta 204). Ojo: borrar la clave entera NO invalidó al
-        instante credenciales ya dadas (comprobado el 07/12/2026), así que no es una forma de cortar; la defensa de fondo
-        es la vida de 900 s."""
+        instante credenciales ya dadas (comprobado el 07/12/2026), así que no es una forma de cortar."""
         self._cortes[invitacion_id] = self._cortes.get(invitacion_id, 0) + 1
         self._cache_invitados.pop(invitacion_id, None)
         usuarios = self._entregadas.pop(invitacion_id, set())

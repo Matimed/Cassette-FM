@@ -412,11 +412,18 @@ RESPUESTA = ("v=0\r\no=- 3 4 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\nm=audio 9 UDP/TLS
 TURN_INVITADO = [{"urls": ["turn:turn.cloudflare.com:3478?transport=udp"], "username": "inv", "credential": "secreta"}]
 
 
-def _con_turn(relay):
-    pedidas = []
+class _Pedidas(list):
+    """Las invitaciones para las que se pidieron credenciales; en `restantes`, lo que les quedaba a cada una."""
+    restantes: list
 
-    async def falso(invitacion_id):
+
+def _con_turn(relay):
+    pedidas = _Pedidas()
+    pedidas.restantes = []
+
+    async def falso(invitacion_id, restante=None):
         pedidas.append(invitacion_id)
+        pedidas.restantes.append(restante)
         return TURN_INVITADO
 
     async def de_cuenta(cuenta_id):
@@ -448,11 +455,26 @@ def test_ice_de_invitado_solo_turn(relay):
     assert pedidas == [fila["id"]] * 2                       # cada pedido va a `Turn`, que reusa las suyas 10 min
 
 
+def test_las_credenciales_del_invitado_viven_lo_que_le_queda_a_la_invitacion(relay):
+    """Cloudflare no deja renovar el relevo con credenciales vencidas: tienen que durar lo que dure la invitación."""
+    _, sesion, ws = _dueno(relay)
+    _, invitado = _invitado(relay, sesion, duracion="6h")
+    _, sin_limite = _invitado(relay, sesion, nombre="Siempre", duracion="sin_limite")
+    pedidas = _con_turn(relay)
+    assert relay.pedir("GET", "/api/webrtc/ice", headers=invitado)[0] == 200
+    hilo = _responder(ws)
+    assert relay.pedir("POST", "/api/webrtc", {"sdp": OFERTA}, invitado)[0] == 200
+    hilo.hilo.join(5)
+    assert relay.pedir("GET", "/api/webrtc/ice", headers=sin_limite)[0] == 200
+    seis, seis_oferta, ninguno = pedidas.restantes
+    assert 6 * 3600 - 60 < seis <= 6 * 3600 and 6 * 3600 - 60 < seis_oferta <= 6 * 3600 and ninguno is None
+
+
 def test_ice_de_invitado_cortado_durante_el_pedido_de_turn_da_401(relay):
     _, sesion, _ = _dueno(relay)
     fila, invitado = _invitado(relay, sesion)
 
-    async def cortando(invitacion_id):
+    async def cortando(invitacion_id, restante=None):
         await relay.app[INVITACIONES].cortar(relay.app[CUENTAS].por_usuario("ana").id, invitacion_id)
         return TURN_INVITADO
     relay.app[TURN].ice_servers_invitado = cortando
@@ -600,7 +622,7 @@ def test_invitacion_cortada_durante_el_pedido_de_turn_no_llega_a_la_pc(relay):
     _, sesion, ws = _dueno(relay)
     fila, invitado = _invitado(relay, sesion)
 
-    async def cortando(invitacion_id):
+    async def cortando(invitacion_id, restante=None):
         await relay.app[INVITACIONES].cortar(relay.app[CUENTAS].por_usuario("ana").id, invitacion_id)
         return TURN_INVITADO
     relay.app[TURN].ice_servers_invitado = cortando

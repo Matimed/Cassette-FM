@@ -368,9 +368,10 @@ sistema de claves).
       `m=` anonimizados) y la respuesta de la PC antes de pasarlas, y la PC arma esas conexiones con `iceTransportPolicy=relay`
       (nunca reúne candidatos `host` ni `srflx`) y falla si no consigue relevo. Nadie ve la IP de nadie, a costa de gastar el doble
       de TURN (las dos puntas pasan por Cloudflare). Sin TURN o con el corte del tope activo, un invitado recibe 503.
-    - **Credenciales propias y revocables.** Cada invitación pide a Cloudflare las suyas (900 s de vida), el sitio las reusa 600 s
-      y las revoca al cortar o vencer, para que un link publicado no deje TURN gratis para otra cosa. Riesgo abierto: si Cloudflare
-      no deja refrescar la reserva con credenciales vencidas, el audio de un invitado se corta a los ~15 min y la web reintenta sola.
+    - **Credenciales propias y revocables.** Cada invitación pide a Cloudflare las suyas, que viven lo que le queda a la
+      invitación (48 h si no vence), el sitio las reusa hasta 24 h y las revoca al cortarla, para que un link publicado no deje TURN
+      gratis para otra cosa. No pueden ser más cortas: Cloudflare no deja renovar el relevo con credenciales vencidas, y con 900 s
+      de vida el audio de un invitado se cortaba a los ~17 min (visto el 10/12/2026). Las de las cuentas viven 48 h por lo mismo.
     - **Cortes sin esperas.** `cortar_invitacion {id}` e `invitaciones_vigentes {ids}` (que el sitio manda justo después de la
       bienvenida, para cerrar lo que quedó de antes) se atienden en el hilo que lee el control, sin esperar al lock de la fuente
       ni a la cola de órdenes, y la PC cierra por su cuenta lo que llega a su `vence_en`.
