@@ -17,17 +17,21 @@ import fcntl
 import hashlib
 import http.client
 import json
+import math
 import os
+import random
 import re
 import shlex
 import signal
 import socket
 import subprocess
+import struct
 import sys
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import wave
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -210,13 +214,50 @@ def _resync(env: Mapping[str, str]) -> int:
     return 0
 
 
+_FRECUENCIA_ESTATICA = 22050
+
+
+def _estatica(runtime: Path) -> Path:
+    """La estática de sintonía, generada la primera vez en `runtime`. Es la de `cassette_fm.clips.generar_estatica` con
+    1 s (mismo algoritmo y misma semilla: un test lo compara byte a byte), copiada acá porque el receptor no depende de
+    cassette_fm y el repo no versiona los .wav."""
+    ruta = runtime / "estatica.wav"
+    if ruta.is_file():
+        return ruta
+    total = _FRECUENCIA_ESTATICA
+    azar = random.Random(4)
+    bajo = 0.0
+    crudo = []
+    for _ in range(total):
+        blanco = azar.uniform(-1.0, 1.0)
+        bajo = 0.92 * bajo + 0.08 * blanco
+        crudo.append(0.55 * blanco + 0.45 * bajo * 4)
+    rms = math.sqrt(sum(x * x for x in crudo) / total)
+    escala = 10 ** (-24 / 20) / rms
+    fundido = int(0.03 * _FRECUENCIA_ESTATICA)
+    muestras = [max(-32767, min(32767, int(x * escala * min(1.0, i / fundido, (total - 1 - i) / fundido) * 32767)))
+                for i, x in enumerate(crudo)]
+    runtime.mkdir(parents=True, exist_ok=True)
+    temporal = ruta.with_name(f".estatica-{os.getpid()}.wav")      # que otro proceso nunca lea un archivo a medias
+    with wave.open(str(temporal), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(_FRECUENCIA_ESTATICA)
+        w.writeframes(struct.pack(f"<{total}h", *muestras))
+    os.replace(temporal, ruta)
+    return ruta
+
+
 def _tocar_estatica(env: Mapping[str, str], runtime: Path) -> bool:
     """La misma estática que suena en la radio al sintonizar, mientras se reconecta: el salto del resync queda
     disimulado y suena igual que en la PC principal. Un mpv corto que se cierra solo; con el volumen de la escucha."""
     volumen = _volumen_guardado(runtime)
-    estatica = Path(__file__).with_name("estatica.wav")
-    if volumen == 0 or not estatica.is_file():
+    if volumen == 0:
         return False
+    try:
+        estatica = _estatica(runtime)
+    except OSError:
+        return False                          # sin estática el resync igual anda
     try:
         subprocess.Popen(["mpv", "--no-config", "--no-video", "--no-terminal", "--really-quiet", f"--volume={volumen}",
                           *shlex.split(env.get("CASSETTE_LAN_MPV_ARGS", "")), str(estatica)],

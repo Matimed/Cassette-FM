@@ -12,7 +12,7 @@ def test_crear_mp3_tiene_duracion_y_tags(tmp_path, crear_mp3):
 
 def test_cli_version(capsys):
     assert main(["--version"]) == 0
-    assert "0.2.0" in capsys.readouterr().out
+    assert "0.2.1" in capsys.readouterr().out
 
 
 def test_servidor_http_acepta_post_y_encabezados(servidor_http):

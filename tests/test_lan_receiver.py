@@ -402,9 +402,17 @@ def procesos_con(texto):
 
 def test_la_estatica_del_receptor_es_la_misma_de_la_radio(tmp_path):
     from cassette_fm.clips import generar_estatica
-    propia = RUTA.with_name("estatica.wav")
-    assert propia.is_file()
+    propia = lan_receiver._estatica(tmp_path / "runtime")       # el receptor no depende de cassette_fm: la genera él
+    assert propia == tmp_path / "runtime" / "estatica.wav"
     assert propia.read_bytes() == generar_estatica(tmp_path / "e.wav", segundos=1.0).read_bytes()
+
+
+def test_la_estatica_se_genera_una_sola_vez(tmp_path):
+    primera = lan_receiver._estatica(tmp_path)
+    antes = primera.stat().st_mtime_ns
+    time.sleep(0.01)
+    assert lan_receiver._estatica(tmp_path).stat().st_mtime_ns == antes
+
 
 
 def test_resync_toca_la_estatica_mientras_reconecta_con_el_volumen_de_la_escucha(entorno, servidor):
