@@ -18,7 +18,8 @@ services:
     plan: free
     region: virginia
     healthCheckPath: /salud
-    autoDeployTrigger: commit
+    # off hasta pasar producción al sitio central (CASSETTE-FM-avj1); después, commit.
+    autoDeployTrigger: "off"
     buildFilter:
       paths:
         - relay/**

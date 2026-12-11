@@ -1,0 +1,19 @@
+---
+# CASSETTE-FM-avj1
+title: Pasar producción de Render al sitio central al fusionar en main
+status: todo
+type: task
+created_at: 2026-12-11T15:50:34Z
+updated_at: 2026-12-11T15:50:34Z
+parent: CASSETTE-FM-k960
+blocking:
+    - CASSETTE-FM-dmha
+---
+
+Producción (`cassette-fm` en Render) se construye desde `main` con el Blueprint del `render.yaml` y sigue con el relay de la v0.1.0 (`INGEST_TOKEN`, `MASTER_PASSWORD`). Al fusionar `cadenas-compartidas`:
+
+- Antes del push a `main`: *Auto-Deploy* en *Off* en `cassette-fm`, para que no despliegue el sitio nuevo sin claves.
+- Base de Neon para producción; en *Environment* de `cassette-fm`, `CODIGO_GRUPO`, `ADMIN_PASSWORD` y `DATABASE_URL` (más `S3_*` y `CF_TURN_*` si producción comparte carpetas y usa TURN); sacar `INGEST_TOKEN` y `MASTER_PASSWORD`, también del `render.yaml`.
+- Blueprint a la rama `main` (*Blueprint* → *Settings*); desplegar y volver *Auto-Deploy* a *On Commit*.
+- Actualizar la radio estable (`~/.local/share/cassette-fm/estable`, y la notebook) a la versión nueva y registrarla en el sitio de producción.
+- beans-web a `main` (ver CASSETTE-FM-dmha).
