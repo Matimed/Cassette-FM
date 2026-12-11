@@ -437,8 +437,9 @@ a un sitio que ya existe, salta directo al 5.2.
 1. **La base: Neon.** Creá un proyecto en [neon.tech](https://neon.tech) (gratis) y copiá la cadena de conexión
    (`postgresql://…?sslmode=require`): es el `DATABASE_URL`. Ahí se guardan cuentas, cadenas, logos y el tráfico del mes, y
    las tablas se crean solas. Neon suspende la base sin uso y la despierta sola con la primera consulta.
-2. **El sitio: Render.** Publicá la imagen y creá el servicio como dice [`relay/README.md`](../relay/README.md#crear-el-servicio-en-render-plan-gratis)
-   (hace falta Docker y una cuenta en Docker Hub y en Render). En *Environment* cargá tres variables:
+2. **El sitio: Render.** Creá el servicio desde el repo como dice [`relay/README.md`](../relay/README.md#publicarlo-en-render-plan-gratis)
+   (con el [`render.yaml`](../render.yaml); hace falta una cuenta en Render con acceso al repo de GitHub, y se
+   redespliega solo con cada push). Las tres variables que pide:
 
    | Variable | Qué poner |
    |---|---|

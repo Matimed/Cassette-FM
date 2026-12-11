@@ -3,8 +3,8 @@
 Para levantar la rama `cadenas-compartidas` **al lado** de la radio que usás todos los días, sin tocarla:
 
 - La radio de siempre corre desde `~/.local/share/cassette-fm/estable/` (copia de `main`, `v0.1.0`) y sigue conectada al
-  relay de siempre, `cassette-fm.onrender.com` con la imagen `matimed/cassette-relay:latest`. **No se toca.**
-- La de desarrollo usa un sitio aparte en Render (imagen `matimed/cassette-relay:dev`, ya publicada) con su base en Neon, y
+  relay de siempre, `cassette-fm.onrender.com`, que Render construye desde `main`. **No se toca.**
+- La de desarrollo usa un sitio aparte en Render (`cassette-fm-dev`, que Render construye desde `cadenas-compartidas`) con su base en Neon, y
   en esta PC una instancia aparte (sus carpetas, puerto 7711 y su propio Soloist), que se arma en la parte C.
 
 Las claves del sitio de desarrollo ya están generadas en `~/.config/cassette-fm-dev/sitio-dev.env` (permisos 600):
@@ -25,19 +25,17 @@ El sitio crea sus tablas solo al arrancar la primera vez.
 
 ## B. El servicio en Render (10 minutos)
 
-1. En <https://dashboard.render.com>: *New* → *Web Service* → *Existing Image*.
-2. Imagen: `docker.io/matimed/cassette-relay:dev`.
-3. Nombre: `cassette-fm-dev` (la dirección va a ser `https://cassette-fm-dev.onrender.com`, o parecida si el nombre ya
-   está tomado: anotá la que te dé).
-4. Región: **Virginia (US East)**. Plan: **Free**.
-5. *Environment Variables* (Add from .env → pegá; o una por una):
-   - `CODIGO_GRUPO` = el de `sitio-dev.env`
-   - `ADMIN_PASSWORD` = el de `sitio-dev.env`
-   - `DATABASE_URL` = la cadena de Neon de la parte A
-   - (opcional) `LIMITE_TRAFICO_GB` = `5` — es el valor por defecto; el corte es al 95 %.
-   - **No** cargues `PORT`: Render la pone solo.
-6. *Advanced* → *Health Check Path*: `/salud`.
-7. *Create Web Service* y esperá el primer despliegue (1–3 minutos).
+El servicio `cassette-fm-dev` está declarado en el [`render.yaml`](../render.yaml) de la raíz (rama `cadenas-compartidas`,
+región Virginia, plan Free, *Health Check Path* `/salud`). Se crea junto con el de producción desde el *Blueprint*, como
+dice [`relay/README.md`](../relay/README.md#publicarlo-en-render-plan-gratis). Cuando Render pida las claves de
+`cassette-fm-dev`:
+
+- `CODIGO_GRUPO` y `ADMIN_PASSWORD` = los de `sitio-dev.env`
+- `DATABASE_URL` = la cadena de Neon de la parte A
+- `S3_ACCESS_KEY_ID` y `S3_SECRET_ACCESS_KEY` = la clave del bucket de la parte H (`S3_ENDPOINT`, `S3_REGION` y
+  `S3_BUCKET` ya vienen en el `render.yaml`)
+
+La dirección queda en `https://cassette-fm-dev.onrender.com`. El primer build tarda unos minutos.
 
 **Comprobar que anda:**
 
@@ -59,9 +57,9 @@ set -e CASSETTE_ADMIN
 (`cassette-dev` existe desde la parte C; antes, el mismo comando funciona con
 `~/Documentos/Proyectos/cassette-fm/.worktrees/cadenas-compartidas/.venv/bin/cassette`).
 
-**Cuando cambie el código del sitio:** `docker build -t matimed/cassette-relay:dev relay/ && docker push
-matimed/cassette-relay:dev` desde el worktree, y en Render *Manual Deploy* → *Deploy latest reference*. Nunca
-`:latest` mientras conviva con la radio de siempre.
+**Cuando cambie el código del sitio:** alcanza con pushear `cadenas-compartidas` a GitHub; Render redespliega
+`cassette-fm-dev` solo (si el push toca `relay/`). Nunca fusionar el sitio nuevo en `main` mientras conviva con la radio
+de siempre: `main` redespliega producción.
 
 ## C. La instancia de desarrollo en esta PC
 
@@ -136,7 +134,7 @@ escuchar la de desarrollo en esta PC: `cassette-dev on` (su volumen es aparte: `
 
 Para ver una emisora ajena hace falta otra cuenta con la cadena publicada. Se usa la notebook (o cualquier otra PC con
 cassette-fm) y la instancia de desarrollo de esta PC, las dos contra `https://cassette-fm-dev.onrender.com`. Antes, subí a
-Render la imagen `:dev` con el código nuevo (ver «Cuando cambie el código del sitio», arriba).
+GitHub `cadenas-compartidas` con el código nuevo y esperá que Render termine el deploy (ver «Cuando cambie el código del sitio», arriba).
 
 1. **Registrar la segunda cuenta.** En la notebook: `cassette registrar https://cassette-fm-dev.onrender.com` (usuario y
    nombre distintos; el código del grupo es el de `sitio-dev.env`), con alguna emisora de Spotify propia, y reiniciá su
@@ -298,8 +296,8 @@ regla de 7 días, en [`setup.md`](setup.md#51-montar-el-sitio-una-sola-vez)). **
 | `PIEZAS_LIMITE_A`, `PIEZAS_LIMITE_B`, `PIEZAS_LIMITE_SALIDA_GB` | `0` (sin tope mensual: B2 gratis no los tiene) |
 
 Los cuatro últimos grupos son los valores por defecto de la imagen, así que no hace falta cargarlos salvo que quieras
-cambiar un tope; las cinco `S3_*` sí. `PIEZAS_MAX_GB` (9 por defecto) tampoco hace falta. Después, *Manual Deploy* →
-*Deploy latest reference* con la imagen `:dev` reconstruida (ver «Cuando cambie el código del sitio»).
+cambiar un tope; las cinco `S3_*` sí: las tres primeras ya vienen en el [`render.yaml`](../render.yaml) y las dos claves se
+cargan al crear el Blueprint (parte B). Si cambiás alguna después en *Environment*, Render reinicia el servicio solo.
 
 **Comprobar que el sitio las ve.** En el log de Render no tiene que aparecer ningún error de configuración al arrancar, y
 `cassette-dev cuenta` en esta PC tiene que decir «el sitio guarda las piezas de las emisoras de carpetas» (si dice que no

@@ -1,0 +1,74 @@
+# Blueprint de Render: los dos sitios centrales, construidos desde este repo con relay/Dockerfile.
+# Cada push que toque relay/ en la rama de un servicio lo redespliega solo (sin Docker Hub ni Manual Deploy).
+# Cómo crearlo y qué cuidar: relay/README.md, «Publicarlo en Render».
+#
+# Las variables con `sync: false` son claves: Render las pide al crear el Blueprint y nunca las toma de este archivo.
+# Las opcionales (CF_TURN_*, PIEZAS_*, LIMITE_TRAFICO_GB…) se cargan a mano en *Environment* si hacen falta.
+
+services:
+  # Producción: la radio estable (v0.1.0) habla con este sitio. Sigue main.
+  - type: web
+    name: cassette-fm
+    runtime: docker
+    repo: https://github.com/Matimed/Cassette-FM
+    branch: main
+    rootDir: relay
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    plan: free
+    region: virginia
+    healthCheckPath: /salud
+    autoDeployTrigger: commit
+    buildFilter:
+      paths:
+        - relay/**
+      ignoredPaths:
+        - relay/tests/**
+        - relay/vigilante-turn/**
+        - relay/**/*.md
+    envVars:
+      - key: CODIGO_GRUPO
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+
+  # Desarrollo: la instancia cassette-dev de esta PC y la notebook. Sigue cadenas-compartidas.
+  - type: web
+    name: cassette-fm-dev
+    runtime: docker
+    repo: https://github.com/Matimed/Cassette-FM
+    branch: cadenas-compartidas
+    rootDir: relay
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    plan: free
+    region: virginia
+    healthCheckPath: /salud
+    autoDeployTrigger: commit
+    buildFilter:
+      paths:
+        - relay/**
+      ignoredPaths:
+        - relay/tests/**
+        - relay/vigilante-turn/**
+        - relay/**/*.md
+    envVars:
+      - key: CODIGO_GRUPO
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      # Las piezas de las emisoras de carpetas (Backblaze B2). Endpoint, región y bucket no son secretos.
+      - key: S3_ENDPOINT
+        value: https://s3.us-east-005.backblazeb2.com
+      - key: S3_REGION
+        value: us-east-005
+      - key: S3_BUCKET
+        value: cassette-fm-piezas-dev
+      - key: S3_ACCESS_KEY_ID
+        sync: false
+      - key: S3_SECRET_ACCESS_KEY
+        sync: false

@@ -148,25 +148,45 @@ end
 
 La página está en `http://127.0.0.1:8080/`; desde el teléfono en el wifi de casa, `http://<IP de esta PC>:8080/`.
 
-## Publicar la imagen en Docker Hub
+## Publicarlo en Render (plan gratis)
 
-La imagen no lleva ninguna clave, así que puede ser pública.
+Render construye la imagen directo desde GitHub con este `Dockerfile` y redespliega solo con cada push que toque
+`relay/` en la rama de cada servicio: no hace falta Docker Hub ni *Manual Deploy*. Los dos servicios están declarados
+en [`render.yaml`](../render.yaml), en la raíz del repo (un *Blueprint*):
 
-```fish
-docker login
-docker build -t <usuario>/cassette-relay:latest relay/
-docker push <usuario>/cassette-relay:latest
-```
+| Servicio | Rama | Para qué |
+|---|---|---|
+| `cassette-fm` | `main` | producción: la radio estable |
+| `cassette-fm-dev` | `cadenas-compartidas` | desarrollo ([`docs/prueba-sitio-dev.md`](../docs/prueba-sitio-dev.md)) |
 
-## Crear el servicio en Render (plan gratis)
+Los dos son Docker, plan **Free**, región **Virginia**, con *Health Check Path* `/salud`. Los cambios a `relay/tests/`,
+`relay/vigilante-turn/` y a los `.md` no redespliegan.
 
-1. *New* → *Web Service* → *Existing Image*, con `docker.io/<usuario>/cassette-relay:latest`.
-2. *Instance type*: **Free**.
-3. *Environment*: `CODIGO_GRUPO`, `ADMIN_PASSWORD` y `DATABASE_URL` (no hace falta `PORT`).
-4. *Advanced* → *Health Check Path*: `/salud`.
-5. Crear. La URL queda como `https://<servicio>.onrender.com`.
+**Crearlo (una vez):**
 
-Después de cada `docker push`: *Manual Deploy* → *Deploy latest reference*.
+1. Si había servicios armados con *Existing Image* (de cuando la imagen se publicaba en Docker Hub), anotá sus variables
+   de *Environment* y **borralos**: Render no pasa un servicio de imagen a uno de repo, y el subdominio
+   (`cassette-fm.onrender.com`) sale del nombre, así que el nombre tiene que quedar libre. El sitio queda fuera del aire
+   unos minutos; las PCs se reconectan solas.
+2. *New* → *Blueprint* → el repo `Matimed/Cassette-FM` (la primera vez, autorizar la app de Render en GitHub), rama
+   `cadenas-compartidas` (la que tiene el `render.yaml`).
+3. Render pide las claves (`sync: false`): `CODIGO_GRUPO`, `ADMIN_PASSWORD` y `DATABASE_URL` de cada uno, y en el de
+   desarrollo también `S3_ACCESS_KEY_ID` y `S3_SECRET_ACCESS_KEY`. Nunca van en el archivo. No hace falta `PORT`.
+4. *Apply*. El primer build tarda unos minutos; después, `curl -s https://<servicio>.onrender.com/salud` dice `ok`.
+
+Las variables opcionales de la tabla de arriba (`CF_TURN_*`, `PIEZAS_*`, `LIMITE_TRAFICO_GB`…) se cargan a mano en
+*Environment* del servicio. Cambiar algo del `render.yaml` (en la rama del Blueprint) se aplica solo al pushear.
+
+**Cuidado con `main`.** Producción se actualiza con cada commit a `main` que toque `relay/`, y una PC y un sitio de
+versiones de protocolo distintas no se hablan. Antes de fusionar en `main` un cambio de protocolo, poné *Auto-Deploy*
+en *Off* en `cassette-fm` (o `autoDeployTrigger: off` en el `render.yaml`), actualizá las PCs y recién ahí desplegá.
+Cuando `cadenas-compartidas` se fusione en `main`, pasá el Blueprint a la rama `main` (*Blueprint* → *Settings*).
+
+**Sin Blueprint**, cada servicio se crea igual a mano: *New* → *Web Service* → *Git Provider* → el repo, la rama,
+*Language* Docker, *Root Directory* `relay`, *Dockerfile Path* `./Dockerfile`, *Docker Build Context* `.`,
+*Auto-Deploy* *On Commit*, plan Free, *Health Check Path* `/salud` y las variables.
+
+Para un sitio de otro grupo (otro repo, un fork), cambiá `repo`, los nombres y el bucket en el `render.yaml`.
 
 ## Qué esperar del plan gratis
 
