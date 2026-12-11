@@ -317,30 +317,28 @@ def servir(config: Config, rutas: Rutas, avisar: Callable[[str, str], None] | No
                                            pitido=generar_pitido(rutas.runtime / "pitido.wav"),
                                            ganancia_de=normalizador.ganancia if normalizador is not None else None),
                                 spotify, estatica if cliente is not None else None)
-    locutor = None
     planificador = None
+    # el segundo mpv (la voz) no arranca hasta el primer clip y no lleva la ganancia de los temas. Con `[dj] activo = false` esta
+    # PC no fabrica voces, pero las que fabrican otros (las emisoras compartidas) igual se oyen: locutor y DJ compartido siempre
+    voz = ClienteMpv(rutas.runtime / "voz.sock", extra_args=argumentos_voz(config.dj, extra_args_mpv), env=env_audio)
+    registro = RegistroIntervenciones(rutas.intervenciones, rutas.clips,
+                                      gracia_segundos=config.dj.tolerancia_desfase_segundos)
     compartido = None
-    extra_radio = {}
-    if config.dj.activo:
-        # el segundo mpv (la voz) no arranca hasta el primer clip y no lleva la ganancia de los temas
-        voz = ClienteMpv(rutas.runtime / "voz.sock", extra_args=argumentos_voz(config.dj, extra_args_mpv), env=env_audio)
-        registro = RegistroIntervenciones(rutas.intervenciones, rutas.clips,
-                                          gracia_segundos=config.dj.tolerancia_desfase_segundos)
-        # en las emisoras publicadas habla el DJ compartido, con la config que publicó el dueño (el locutor la pide a él)
-        locutor = Locutor(voz, reproductor, registro,
-                          lambda clave: compartido.config(clave) if compartido is not None else catalogo.configuracion_dj(clave))
-        compartido = DJCompartido(ClienteDJ(config.dj.url, config.dj.timeout_http_segundos) if config.dj.url else None,
-                                  locutor, None, catalogo.configuracion_dj, rutas,
-                                  fabricar_para_otros=config.dj.fabricar_para_otros)
-        extra_radio = dict(dj=locutor, configuracion_dj=catalogo.configuracion_dj,
-                           dir_clips=rutas.clips, dj_compartido=compartido)
-        if config.dj.url:
-            # sin `url` la radio no intenta conectarse a ningún servicio DJ (solo clips de prueba)
-            planificador = Planificador(ClienteDJ(config.dj.url, config.dj.timeout_http_segundos), locutor,
-                                        registro, catalogo.configuracion_dj,
-                                        rutas.planificador, rutas.clips,
-                                        gracia_segundos=config.dj.tolerancia_desfase_segundos)
-            extra_radio["planificador"] = planificador
+    # en las emisoras publicadas habla el DJ compartido, con la config que publicó el dueño (el locutor la pide a él)
+    locutor = Locutor(voz, reproductor, registro,
+                      lambda clave: compartido.config(clave) if compartido is not None else catalogo.configuracion_dj(clave))
+    # sin `url` (o con el DJ apagado) no hay cliente: no se fabrica nada, ni para sí ni para otros
+    cliente_dj = ClienteDJ(config.dj.url, config.dj.timeout_http_segundos) if config.dj.activo and config.dj.url else None
+    compartido = DJCompartido(cliente_dj, locutor, None, catalogo.configuracion_dj, rutas,
+                              fabricar_para_otros=config.dj.fabricar_para_otros)
+    extra_radio = dict(dj=locutor, configuracion_dj=catalogo.configuracion_dj,
+                       dir_clips=rutas.clips, dj_compartido=compartido, fabrica_dj=config.dj.activo)
+    if cliente_dj is not None:
+        planificador = Planificador(ClienteDJ(config.dj.url, config.dj.timeout_http_segundos), locutor,
+                                    registro, catalogo.configuracion_dj,
+                                    rutas.planificador, rutas.clips,
+                                    gracia_segundos=config.dj.tolerancia_desfase_segundos)
+        extra_radio["planificador"] = planificador
     # si esta PC puede tocar Spotify (Soloist y cuenta Premium): las emisoras de Spotify se ven pero no suenan sin eso
     capacidad = CapacidadSpotify(config.spotify, cliente)
     radio = Radio(reproductor, estaciones, estado,

@@ -121,7 +121,7 @@ def test_apagado_cierra_mpv_aunque_apagar_falle(tmp_path, dir_corto, monkeypatch
     rutas = Rutas(tmp_path / "c.toml", tmp_path / "e.json", tmp_path / "d.json", dir_corto)
     servir(Config(raiz_musica=tmp_path / "x", puerto=0), rutas, parar=parar,
            extra_args_mpv=["--ao=null"])
-    assert cerrado == [1]
+    assert cerrado == [1, 1]        # el de la música y el de la voz del locutor (siempre armado)
 
 
 def test_servir_loguea_el_arranque(tmp_path, dir_corto, caplog):
@@ -144,10 +144,59 @@ def _correr_un_instante(tmp_path, dir_corto, **cfg):
     return rutas
 
 
-def test_con_el_dj_apagado_no_se_crea_nada(tmp_path, dir_corto):
-    rutas = _correr_un_instante(tmp_path, dir_corto)
-    assert not rutas.intervenciones.exists() and not rutas.clips.exists()
+def test_con_el_dj_apagado_no_queda_ningun_mpv_de_voz(tmp_path, dir_corto):
+    _correr_un_instante(tmp_path, dir_corto)
     assert subprocess.run(["pgrep", "-f", str(dir_corto / "voz.sock")], capture_output=True).returncode == 1
+
+
+@pytest.mark.parametrize("url", ["", "http://127.0.0.1:1"])
+def test_con_el_dj_apagado_igual_se_arma_el_locutor_y_el_dj_compartido_sin_cliente(tmp_path, dir_corto, monkeypatch, url):
+    """`[dj] activo = false` es «esta PC no fabrica voces», no «no oye las de otros»: el locutor y el DJ compartido siguen,
+    pero el compartido sin cliente (ni para sí ni para otros) y sin el planificador de esta PC."""
+    from cassette_fm.config import ConfigDJ
+    creados = []
+    real = servicio.DJCompartido
+
+    class CompartidoEspia(real):
+        def __init__(self, cliente, *a, **kw):
+            creados.append(cliente)
+            super().__init__(cliente, *a, **kw)
+
+    monkeypatch.setattr(servicio, "DJCompartido", CompartidoEspia)
+    puerto = puerto_libre()
+    _, parar, hilo = _arrancar(tmp_path, dir_corto, Config(raiz_musica=tmp_path / "x", puerto=puerto, avisos=False,
+                                                          dj=ConfigDJ(activo=False, url=url)))
+    try:
+        esperar_servicio(puerto)
+        assert creados == [None]
+        dj = llamar(puerto, "GET", "/dj")
+        assert dj["activo"] is False and dj["planificador"] is None and "compartido" in dj
+        assert "planificador-dj" not in _nombres_de_hilos()
+    finally:
+        parar.set()
+        hilo.join(5)
+
+
+def test_con_el_dj_activo_y_url_el_dj_compartido_lleva_cliente(tmp_path, dir_corto, monkeypatch):
+    from cassette_fm.config import ConfigDJ
+    creados = []
+    real = servicio.DJCompartido
+
+    class CompartidoEspia(real):
+        def __init__(self, cliente, *a, **kw):
+            creados.append(cliente)
+            super().__init__(cliente, *a, **kw)
+
+    monkeypatch.setattr(servicio, "DJCompartido", CompartidoEspia)
+    puerto = puerto_libre()
+    _, parar, hilo = _arrancar(tmp_path, dir_corto, Config(raiz_musica=tmp_path / "x", puerto=puerto, avisos=False,
+                                                          dj=ConfigDJ(activo=True, url=f"http://127.0.0.1:{puerto_libre()}")))
+    try:
+        esperar_servicio(puerto)
+        assert len(creados) == 1 and creados[0] is not None
+    finally:
+        parar.set()
+        hilo.join(5)
 
 
 def test_con_el_dj_activo_cierra_sin_dejar_ningun_mpv(tmp_path, dir_corto):
@@ -814,7 +863,8 @@ def test_servir_arranca_el_sitio_antes_que_la_lan_y_se_la_pasa(tmp_path, dir_cor
 
     ajenas = AjenasFalsas()
 
-    def iniciar_sitio(config, rutas, radio, router, difusores, dj_de, crear_puente=None, webrtc=None, ganancia_de=None):
+    def iniciar_sitio(config, rutas, radio, router, difusores, dj_de, crear_puente=None, webrtc=None, ganancia_de=None,
+                     compartido=None):
         orden.append("sitio")
         recibido["ganancia_de"] = ganancia_de
         return (lambda: None), (lambda: {"usuario": "ana"}), ajenas
@@ -1081,7 +1131,8 @@ def test_el_webrtc_cuenta_como_oyentes_de_la_red_despierta_a_la_radio_y_se_revis
 
     recibido = {}
 
-    def iniciar_sitio(config, rutas, radio, router, difusores, dj_de, crear_puente=None, webrtc=None, ganancia_de=None):
+    def iniciar_sitio(config, rutas, radio, router, difusores, dj_de, crear_puente=None, webrtc=None, ganancia_de=None,
+                     compartido=None):
         recibido["webrtc"] = webrtc
 
     monkeypatch.setattr(servicio, "Difusores", DifusoresFalsos)
@@ -1302,7 +1353,8 @@ def test_el_servicio_sirve_las_cadenas_del_sitio(tmp_path, dir_corto, crear_mp3,
         def bajar_icono(self, usuario, nombre, version):
             return None
 
-    def iniciar_sitio(config, rutas, radio, router, difusores, dj_de, crear_puente=None, webrtc=None, ganancia_de=None):
+    def iniciar_sitio(config, rutas, radio, router, difusores, dj_de, crear_puente=None, webrtc=None, ganancia_de=None,
+                     compartido=None):
         return (lambda: None), (lambda: {"usuario": "ana"}), AjenasFalsas()
 
     monkeypatch.setattr(servicio, "iniciar_sitio", iniciar_sitio)
@@ -1354,7 +1406,8 @@ def test_estado_del_servicio_trae_el_sitio(tmp_path, dir_corto, crear_mp3, monke
     info = {"conectado": False, "conectado_hace": None, "error": "sin red", "subiendo": [], "usuario": "ana",
             "publica": True}
 
-    def iniciar_sitio(config, rutas, radio, router, difusores, dj_de, crear_puente=None, webrtc=None, ganancia_de=None):
+    def iniciar_sitio(config, rutas, radio, router, difusores, dj_de, crear_puente=None, webrtc=None, ganancia_de=None,
+                     compartido=None):
         llamadas.append(dj_de)
         return (lambda: cerrados.append(1)), (lambda: info), None
 
@@ -1589,7 +1642,9 @@ def _servir_un_instante(tmp_path, dir_corto, crear_mp3, monkeypatch, **cfg):
 def test_normalizar_ya_no_pone_un_filtro_en_vivo_sino_un_normalizador_por_tema(tmp_path, dir_corto, crear_mp3,
                                                                               monkeypatch):
     argumentos, rutas = _servir_un_instante(tmp_path, dir_corto, crear_mp3, monkeypatch, normalizar=True)
-    assert not any("dynaudnorm" in a or a.startswith("--af") for _, args in argumentos for a in args)
+    # el mpv de la música (el de la voz del DJ lleva su propio `--af` de ganancia)
+    assert not any("dynaudnorm" in a or a.startswith("--af") for nombre, args in argumentos if nombre == "mpv.sock"
+                   for a in args)
     (normalizador,) = NormalizadorEspia.creados
     assert normalizador.cache == rutas.cache
     assert normalizador.vistas == [["A"]]       # lo que dejó el primer escaneo
@@ -1599,4 +1654,4 @@ def test_normalizar_ya_no_pone_un_filtro_en_vivo_sino_un_normalizador_por_tema(t
 def test_con_normalizar_apagado_no_se_mide_nada(tmp_path, dir_corto, crear_mp3, monkeypatch):
     argumentos, _ = _servir_un_instante(tmp_path, dir_corto, crear_mp3, monkeypatch, normalizar=False)
     assert NormalizadorEspia.creados == []
-    assert not any(a.startswith("--af") for _, args in argumentos for a in args)
+    assert not any(a.startswith("--af") for nombre, args in argumentos if nombre == "mpv.sock" for a in args)

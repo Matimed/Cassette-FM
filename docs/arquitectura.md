@@ -194,6 +194,10 @@ tiene una voz que fabrica **una** PC y oyen todas. Qué DJ habla en cada emisora
 el `Planificador` (como siempre) en las propias sin publicar o con el puente caído, y el `DJCompartido`
 (`dj_compartido.py`) en las publicadas con el sitio conectado y en las de otras cadenas.
 
+`[dj] activo` es «esta PC fabrica voces», no «tiene locutor»: el servicio siempre arma el mpv de la voz, el registro de
+intervenciones, el `Locutor` y el `DJCompartido`, y con `activo = false` el `DJCompartido` recibe cliente `None` (no reserva ni
+fabrica nada, ni para sí ni para otros) y no hay `Planificador`; las voces que fabrican otros se oyen igual.
+
 - **El plan de cortes es determinista** (`plan_de_cortes.py`): sale de la agenda cruda del sitio, en hora del sitio, y de la
   configuración que el dueño publicó (el `dj` de su emisora, ver `dj_publicado.py`); los ids de los cortes se calculan con la
   clave de la emisora (`clave_publica` en las de carpetas), así que todas las PCs obtienen los mismos cortes y el sitio puede

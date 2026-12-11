@@ -134,11 +134,14 @@ class Radio:
                  configuracion_dj: Callable[[str], ConfigDJ] | None = None, dir_clips: Path | None = None,
                  reloj: Callable[[], float] = time.time, planificador=None,
                  iconos: Callable[[], dict[str, str]] | None = None, router=None,
-                 puede_spotify: Callable[[], bool] = lambda: True, dj_compartido=None):
+                 puede_spotify: Callable[[], bool] = lambda: True, dj_compartido=None,
+                 fabrica_dj: bool = True):
         self._puede_spotify = puede_spotify     # si esta PC puede tocar Spotify (cuenta Premium y Soloist)
         self._iconos = iconos
         self._router = router
         self._dj = dj
+        # false (`[dj] activo = false`): esta PC no fabrica voces, pero el locutor y el DJ compartido igual tocan las que llegan
+        self._fabrica_dj = fabrica_dj
         self._planificador = planificador
         # el DJ de las emisoras compartidas (ver dj_compartido.py): habla en las publicadas (con el sitio conectado) y en las de
         # otras cadenas; el planificador, en el resto. Nunca los dos en la misma emisora
@@ -1222,7 +1225,7 @@ class Radio:
                     "planificador": None}
         ahora = self._reloj()
         return {
-            "activo": True,
+            "activo": self._fabrica_dj,
             "hablando": self._dj.hablando,
             "desfase_segundos": self._desfase,
             "intervenciones": [
@@ -1275,7 +1278,7 @@ class Radio:
 
     def dj_probar(self, audio: Path | None = None, en_segundos: float = 20.0) -> dict:
         """Registra una intervención de prueba en la próxima transición de la estación sintonizada."""
-        if self._dj is None:
+        if self._dj is None or not self._fabrica_dj:
             raise DJInactivo("el DJ está apagado")
         with self._lock:
             if not self.encendida or (self._ajena is None and self._estado.estacion is None):

@@ -570,7 +570,7 @@ completo**: instala, configura, arranca y comprueba lo suyo, y avisa si le falta
 | DJ | `scripts/instalar-dj.sh` | nada más (no necesita la radio) | el servicio `cassette-dj` con sus modelos de voz |
 | LLM del DJ | `scripts/instalar-llm.sh` | Docker (no necesita el DJ para instalarse) | el contenedor `cassette-ollama` con el modelo descargado |
 
-Para unir el DJ con una radio no hay script: es configuración (`[dj] activo` y `url`, [paso 3.3](#33-conectá-la-radio-con-el-dj)).
+Para unir el DJ con una radio no hay script: es configuración (`[dj] activo` y `url`, [paso 3.3](#33-conectá-la-radio-con-el-dj)). Sin eso la radio igual oye las voces que fabrican otras PCs en las emisoras compartidas.
 
 **Mantenimiento y ajustes:**
 

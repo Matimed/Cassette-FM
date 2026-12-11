@@ -202,7 +202,8 @@ class _PorBajar:
 
 
 class DJCompartido:
-    """`cliente`: el `ClienteDJ` de esta PC, o None sin servicio DJ (igual se oyen las voces de otros). `puente`: el del sitio
+    """`cliente`: el `ClienteDJ` de esta PC, o None sin servicio DJ o con `[dj] activo = false` (no fabrica nada, ni para sí ni
+    para otros; igual se oyen las voces de otros). `puente`: el del sitio
     (`reservar_corte`, `subir_voz`, `voz_lista`, `pedir_voces`, `soltar_corte` y `desfase_reloj`). `cfg_local(clave)`: la
     config del DJ de esta PC para esa emisora (lo de quien escucha). `rutas.runtime / "voces"` es donde se guardan los clips.
 
@@ -412,7 +413,7 @@ class DJCompartido:
             if not em.propia:
                 raise ValueError(AJENA)
             if self._cliente is None:
-                raise ValueError("el DJ no tiene servicio: poné `url` en la sección [dj] del config.toml")
+                raise ValueError("el DJ no tiene servicio: poné `activo = true` y `url` en la sección [dj] del config.toml")
             if em.distinta:
                 raise ValueError("la agenda de esta PC difiere de la compartida: el DJ no habla hasta que vuelva a coincidir")
             if self._trabajo is not None or self._extra is not None:

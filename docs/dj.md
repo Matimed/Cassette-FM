@@ -37,7 +37,10 @@ min = 3
 max = 5
 ```
 
-y `systemctl --user restart cassette-fm`. Con `activo = false` no se crea nada (ni el segundo mpv).
+y `systemctl --user restart cassette-fm`. `activo` es «esta PC fabrica voces»: con `activo = false` no hay planificador ni
+se le pide nada al servicio DJ (ni para las emisoras propias ni para las de otros), pero el locutor y el segundo mpv (el de
+la voz, que no arranca hasta el primer clip) siguen armados, así que se oyen las voces que fabrican otras PCs en las emisoras
+compartidas.
 
 Lo de cada emisora va en su `"dj"` de `estaciones.json` (solo pisa lo que dice):
 
@@ -96,7 +99,7 @@ Todos son opcionales y también se pueden pisar por emisora en su `"dj"` de `est
 
 | Clave | Por defecto | Qué es |
 |---|---|---|
-| `activo` | `false` | enciende el DJ |
+| `activo` | `false` | esta PC fabrica voces (planificador y pedidos al servicio DJ); en `false` igual oye las que fabrican otros |
 | `url` | `""` | dirección del servicio DJ; vacía = sin planificador |
 | `fabricar_para_otros` | `true` | en las emisoras compartidas, reservar cortes y fabricar su voz para que la oigan todos (ver [uso](uso.md#las-voces-del-dj-en-las-emisoras-compartidas)); en `false` solo se tocan las voces que fabrican otros |
 | `frecuencia.modo` / `min` / `max` | `temas` / 2 / 3 | cada cuánto habla (en `temas`, enteros ≥ 1) |
@@ -148,7 +151,7 @@ los hechos verificados y, además, el resumen de Wikipedia del artista.
   directo con el servicio.)
 - **`apagado` sí se guarda** (vive en la radio): descarta lo que había reservado y deja de pedir clips; el servicio DJ,
   sin trabajo, suelta la voz de la memoria a los `descargar_tras_minutos` y Ollama descarga el modelo a los 5 minutos.
-  Para apagarlo para siempre: `[dj] activo = false`.
+  Para que esta PC no fabrique nunca: `[dj] activo = false` (igual oye las voces que fabrican otros).
 - En modo `plantillas` no se hace ningún pedido al LLM ni a Wikipedia.
 - Si el LLM no responde, tarda de más o su frase no pasa la verificación (año o cifra inventados, nombres que no están
   en los hechos, enlaces…), esa frase sale por plantillas.

@@ -94,7 +94,8 @@ def _args_de_mpv(tmp_path, dir_corto, monkeypatch, **config):
 
     class MpvEspia(real):
         def __init__(self, socket, extra_args=(), **kw):
-            capturado["extra_args"] = list(extra_args)
+            if socket.name == "mpv.sock":          # el de la música (el de la voz del DJ lleva su propio `--af`)
+                capturado["extra_args"] = list(extra_args)
             super().__init__(socket, extra_args, **kw)
 
     monkeypatch.setattr(servicio, "ClienteMpv", MpvEspia)

@@ -102,6 +102,10 @@ activo = true
 url = "http://127.0.0.1:7720"
 ```
 
+`activo` quiere decir «**esta PC fabrica voces**». Con `activo = false` (lo que trae una instalación nueva) la PC no tiene
+planificador ni le pide nada al servicio DJ, ni para sus emisoras ni para las de otros; pero el locutor está siempre armado,
+así que **oye** las voces que fabrican otras PCs en las emisoras compartidas.
+
 ### `[spotify]`
 
 | Clave | Por defecto | Qué es |

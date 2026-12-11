@@ -626,6 +626,15 @@ def test_un_tema_que_no_esta_en_la_agenda_le_pasa_desfase_cero_al_locutor(tmp_pa
     assert _arranques(loc)[-1][3] == 0.0 and radio.dj_estado()["desfase_segundos"] is None
 
 
+def test_dj_estado_distingue_si_esta_pc_fabrica_voces(tmp_path):
+    radio, _, loc = con_dj(tmp_path)
+    assert radio.dj_estado()["activo"] is True
+    radio, _, _ = con_dj(tmp_path, fabrica_dj=False)       # oye las voces compartidas pero no fabrica
+    assert radio.dj_estado()["activo"] is False
+    with pytest.raises(DJInactivo):
+        radio.dj_probar()
+
+
 def test_dj_probar_sin_dj_da_DJInactivo():
     radio, _, _, _ = crear()
     with pytest.raises(DJInactivo):

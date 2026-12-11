@@ -24,7 +24,7 @@ class Frecuencia:
 @dataclass(frozen=True)
 class ConfigDJ:
     """Parámetros del DJ; todos se pueden pisar por estación (`[dj.estaciones."X"]`)."""
-    activo: bool = False
+    activo: bool = False   # false: esta PC no fabrica voces (ni planificador ni cliente del DJ) pero igual oye las de otros
     fabricar_para_otros: bool = True   # false: esta PC solo fabrica las voces de sus emisoras propias (las ajenas las oye igual)
     duracion_maxima_segundos: float = 15.0
     retraso_voz_segundos: float = 1.0
