@@ -3,8 +3,9 @@
 title: Pasar producción de Render al sitio central al fusionar en main
 status: todo
 type: task
+priority: normal
 created_at: 2026-12-11T15:50:34Z
-updated_at: 2026-12-11T15:50:34Z
+updated_at: 2026-12-11T16:06:33Z
 parent: CASSETTE-FM-k960
 blocking:
     - CASSETTE-FM-dmha
@@ -17,3 +18,7 @@ Producción (`cassette-fm` en Render) se construye desde `main` con el Blueprint
 - Blueprint a la rama `main` (*Blueprint* → *Settings*); desplegar y volver *Auto-Deploy* a *On Commit*.
 - Actualizar la radio estable (`~/.local/share/cassette-fm/estable`, y la notebook) a la versión nueva y registrarla en el sitio de producción.
 - beans-web a `main` (ver CASSETTE-FM-dmha).
+
+
+
+Las claves de producción viven en `~/.config/cassette-fm/sitio-prod.env` (modo 600, fuera del repo; creado el 11/12/2026 con `CODIGO_GRUPO` y `ADMIN_PASSWORD` generados). La base de Neon de producción ya existe; su `DATABASE_URL` va en ese archivo.
