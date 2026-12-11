@@ -33,7 +33,7 @@ Diseño: [`docs/superpowers/specs/2026-11-26-plataforma-social-design.md`](../do
 | `PIEZAS_LIMITE_A`, `PIEZAS_LIMITE_B` | Operaciones clase A y B por mes. Por defecto 0. |
 | `PIEZAS_LIMITE_SALIDA_GB` | GB de bajada por mes. Por defecto 0. |
 | `CF_TURN_KEY_ID`, `CF_TURN_KEY_SECRET` | Opcionales, van juntas. La clave de Cloudflare TURN (el id y el secreto que Cloudflare muestra una sola vez al crearla): con ellas el audio directo por WebRTC usa un relé TURN cuando no hay camino directo (datos móviles con CGNAT); sin ellas, solo STUN (`stun:stun.cloudflare.com:3478`) y esos casos caen al stream. El secreto no sale del sitio ni se loguea. |
-| `CF_TURN_TOPE_GB` | GB de TURN por mes (de 1 a 1000) que el sitio deja pasar antes de dar solo STUN. Por defecto 200. Lo cuenta con lo que informan las PCs (`turn_bytes`); el vigilante de Cloudflare corta aparte a los 300 (ver «El tope del TURN»). |
+| `CF_TURN_TOPE_GB` | GB de TURN por mes (de 1 a 1000) que el sitio deja pasar antes de dar solo STUN. Por defecto 200. Lo cuenta con lo que informan las PCs (`turn_bytes`); el vigilante de Cloudflare corta aparte a los 300 (ver «El tope del TURN»). Si varios sitios comparten la clave TURN (como `cassette-fm` y `cassette-fm-dev`: 150 + 50), la suma de sus topes no pasa de 200, porque cada sitio cuenta solo lo suyo y el vigilante, toda la cuenta. |
 
 Las cuatro `S3_*` obligatorias (`S3_ENDPOINT`, `S3_BUCKET`, `S3_ACCESS_KEY_ID` y `S3_SECRET_ACCESS_KEY`) van juntas o ninguna:
 sin ellas el sitio anda igual pero **no ofrece piezas**, y las emisoras de carpetas no se publican. En todos los `PIEZAS_LIMITE_*`,

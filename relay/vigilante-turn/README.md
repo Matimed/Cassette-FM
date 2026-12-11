@@ -16,6 +16,9 @@ es manual a propósito (ver el último punto).
 - Secretos del Worker (los carga `desplegar.sh`, quedan en Cloudflare y no en el repo):
   `CUENTA_ID`, `CLAVE_TURN_ID`, `CF_API_TOKEN` y `NTFY_TEMA`.
 
+Producción y desarrollo comparten **una sola clave TURN** (la misma `CF_TURN_KEY_ID` en los dos sitios): el vigilante
+suma toda la cuenta igual, y al borrarla corta a los dos. Con dos claves habría que enseñarle a borrar las dos.
+
 Puse como secretos también `CUENTA_ID` y `CLAVE_TURN_ID` para que cambiar la clave sea un solo comando, sin tocar
 archivos ni volver a desplegar.
 
