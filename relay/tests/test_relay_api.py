@@ -275,6 +275,17 @@ def test_salir_borra_la_cookie(relay):
     assert cookie_de(headers) in ("sesion=", 'sesion=""') and "Max-Age=0" in crudo
 
 
+def test_salir_anula_esa_sesion_y_no_las_otras(relay):
+    token = registrar(relay, "ana")
+    celular = entrar(relay, token)
+    time.sleep(1.1)                    # otro segundo: la cookie lleva la hora de emisión, así que es otra sesión
+    notebook = entrar(relay, token)
+    assert celular != notebook
+    assert relay.pedir("POST", "/api/salir", {}, celular)[0] == 204
+    assert relay.pedir("GET", "/api/estado", headers=celular)[0] == 401      # la copia de esa cookie ya no vale
+    assert relay.pedir("GET", "/api/estado", headers=notebook)[0] == 200
+
+
 def test_cerrar_sesiones_desde_la_pc(relay):
     token = registrar(relay, "ana")
     sesion = entrar(relay, token)

@@ -321,7 +321,8 @@ sistema de claves).
   token que guarda (`cuenta.token`, modo 600; el sitio solo guarda su huella) y con él abre el control y el audio. La web
   entra con un **link de un solo uso** que pide la PC (`cassette web`): abrirlo muestra una página con un botón *Entrar*,
   y recién al tocarlo se gasta el link y queda una cookie firmada de 180 días (así la vista previa de una app de mensajería
-  no lo quema). Una cuenta puede tener varias PCs: **la primera publica** las emisoras, las demás son receptores, y se
+  no lo quema). *Salir* anula esa cookie en el sitio (guarda la huella de su cuerpo firmado hasta que vence), sin tocar las
+  otras sesiones; «cerrar sesiones» corta todas las de la cuenta. Una cuenta puede tener varias PCs: **la primera publica** las emisoras, las demás son receptores, y se
   suman con otro link de un solo uso que da la web. El administrador del sitio (`ADMIN_PASSWORD`) borra cuentas y emite
   links de recuperación. Después de 5 intentos fallidos en un minuto, código, links y clave de administración quedan
   bloqueados un minuto.

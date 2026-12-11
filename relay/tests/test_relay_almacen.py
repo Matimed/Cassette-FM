@@ -13,7 +13,7 @@ from cassette_relay.almacen_pg import AlmacenPostgres
 from cassette_relay.piezas import Pieza
 
 TABLAS = ["uso_piezas", "piezas", "trafico", "ajustes", "versiones_cadena", "emisoras", "invitaciones", "links", "pcs",
-          "cuentas"]
+          "cuentas", "sesiones_cerradas"]
 
 
 async def _vaciar_postgres(dsn):
@@ -82,6 +82,36 @@ def test_cerrar_sesiones_marca_el_instante(almacen):
         await a.cerrar_sesiones(ana.id, 1234)
         assert (await a.cuentas())[0].sesiones_desde == 1234
     almacen(escenario)
+
+
+def test_sesiones_cerradas_se_guardan_y_las_vencidas_se_borran(almacen):
+    async def escenario(a):
+        assert await a.sesiones_cerradas(100.0) == {}
+        await a.cerrar_sesion("h-vigente", 500.0)
+        await a.cerrar_sesion("h-corta", 150.0)
+        await a.cerrar_sesion("h-vigente", 500.0)                   # anotar dos veces la misma no falla ni duplica
+        assert await a.sesiones_cerradas(100.0) == {"h-vigente": 500.0, "h-corta": 150.0}
+        assert await a.sesiones_cerradas(150.0) == {"h-vigente": 500.0}      # vence en el instante: ya no vale
+        assert await a.sesiones_cerradas(100.0) == {"h-vigente": 500.0}      # y se borró
+    almacen(escenario)
+
+
+def test_sesiones_cerradas_sobreviven_a_reconectar():
+    dsn = os.environ.get("CASSETTE_TEST_PG")
+    if not dsn:
+        pytest.skip("sin CASSETTE_TEST_PG: correr scripts/postgres-de-prueba.sh")
+
+    async def escenario():
+        await _vaciar_postgres(dsn)
+        a = await AlmacenPostgres.conectar(dsn)
+        await a.cerrar_sesion("h1", 500.0)
+        await a.cerrar()
+        a = await AlmacenPostgres.conectar(dsn)
+        try:
+            assert await a.sesiones_cerradas(100.0) == {"h1": 500.0}
+        finally:
+            await a.cerrar()
+    asyncio.run(escenario())
 
 
 def test_borrar_cuenta_borra_todo_lo_suyo(almacen):

@@ -5,6 +5,7 @@ El almacén guarda todo; acá se mantiene una copia en memoria de cuentas y PCs 
 que reconocer un token o una cookie, que pasa en cada pedido, no toque la base. Del token de la PC y de los links
 el sitio guarda solo la huella (SHA-256): son al azar y de 192 bits o más, así que no hace falta nada más lento.
 """
+import asyncio
 import dataclasses
 import hashlib
 import hmac
@@ -70,6 +71,7 @@ class Cuentas:
         self._por_huella: dict[str, int] = {}    # huella del token → id de la PC
         self._huellas: dict[int, str] = {}       # id de la PC → huella
         self._llave = b""
+        self._cerradas: dict[str, float] = {}    # huella del cuerpo de una cookie cerrada con «Salir» → vence
         self._bajas: list[Callable[[set[int]], None]] = []
         self._publicas: list[Callable[[Pc], None]] = []
         self._conectada: Callable[[int], float | None] = lambda pc_id: None
@@ -80,6 +82,7 @@ class Cuentas:
         cuentas = await self._almacen.cuentas()
         pcs = await self._almacen.pcs()
         self._llave = await self._almacen.llave_sesiones()
+        self._cerradas = await self._almacen.sesiones_cerradas(self._reloj())     # trae solo las que no vencieron
         self._cuentas = {c.id: c for c in cuentas}
         self._por_usuario = {c.usuario: c.id for c in cuentas}
         self._pcs = {}
@@ -226,8 +229,9 @@ class Cuentas:
         cuerpo = f"{cuenta.id}.{emitida}.{emitida + DURACION_SESION}"
         return f"{cuerpo}.{self.firma(cuerpo)}"
 
-    def cuenta_de_sesion(self, valor: str | None) -> Cuenta | None:
-        """La cuenta de una cookie válida: firma, vencimiento y que no sea anterior al último cierre de sesiones."""
+    def _leer_sesion(self, valor: str | None) -> tuple[Cuenta, str, int] | None:
+        """(cuenta, cuerpo firmado, vence) de una cookie con forma, firma y vencimiento válidos y de una cuenta que
+        existe, sin mirar los cierres."""
         if not isinstance(valor, str) or not valor:
             return None
         partes = valor.split(".")
@@ -245,7 +249,40 @@ class Cuentas:
         cuenta = self._cuentas.get(int(ident))
         if cuenta is None or int(emitida) < cuenta.sesiones_desde:
             return None
-        return cuenta
+        return cuenta, cuerpo, int(vence)
+
+    def cuenta_de_sesion(self, valor: str | None) -> Cuenta | None:
+        """La cuenta de una cookie válida: firma, vencimiento, que no sea anterior al último cierre de sesiones ni
+        que se haya cerrado con «Salir»."""
+        sesion = self._leer_sesion(valor)
+        if sesion is None or _huella(sesion[1]) in self._cerradas:
+            return None
+        return sesion[0]
+
+    async def cerrar_sesion(self, valor: str | None) -> bool:
+        """Anula esa cookie sola, sin tocar las demás de la cuenta (es lo que hace «Salir»). False, sin hacer nada,
+        si no es una sesión válida. Se anota la huella del cuerpo firmado (`id.emitida.vence`) hasta que la cookie
+        vence; el formato de la cookie no cambia, así las abiertas siguen valiendo. Dos sesiones de la misma cuenta
+        emitidas en el mismo segundo tienen el mismo cuerpo: salir de una anula la otra (el lado seguro)."""
+        sesion = self._leer_sesion(valor)
+        if sesion is None or _huella(sesion[1]) in self._cerradas:
+            return False
+        _, cuerpo, vence = sesion
+        huella = _huella(cuerpo)
+        self._cerradas[huella] = float(vence)       # sin ningún await antes: desde ya no vale
+        ahora = self._reloj()
+        self._cerradas = {h: v for h, v in self._cerradas.items() if v > ahora}
+        try:
+            # protegido: si cancelan el pedido, el almacén igual termina de anotar el cierre
+            await asyncio.shield(self._anotar_cierre(huella, float(vence), ahora))
+        except Exception:
+            # quien sale no tiene por qué recibir un error: en memoria ya no vale (hasta que reinicie el sitio)
+            _log.exception("no se pudo guardar el cierre de una sesión")
+        return True
+
+    async def _anotar_cierre(self, huella: str, vence: float, ahora: float) -> None:
+        await self._almacen.cerrar_sesion(huella, vence)
+        await self._almacen.sesiones_cerradas(ahora)    # de paso borra las que ya vencieron
 
     async def cerrar_sesiones(self, cuenta_id: int) -> None:
         """Invalida todas las cookies emitidas hasta ahora. Se guarda el segundo siguiente: una cookie emitida en

@@ -29,6 +29,10 @@ CREATE TABLE IF NOT EXISTS links (
     cuenta_id bigint NOT NULL REFERENCES cuentas ON DELETE CASCADE,
     vence double precision NOT NULL
 );
+CREATE TABLE IF NOT EXISTS sesiones_cerradas (
+    huella text PRIMARY KEY,
+    vence double precision NOT NULL
+);
 CREATE TABLE IF NOT EXISTS invitaciones (
     id bigserial PRIMARY KEY,
     cuenta_id bigint NOT NULL REFERENCES cuentas ON DELETE CASCADE,
@@ -134,6 +138,17 @@ class AlmacenPostgres:
 
     async def cerrar_sesiones(self, cuenta_id: int, desde: int) -> None:
         await self._pool.execute("UPDATE cuentas SET sesiones_desde = $2 WHERE id = $1", cuenta_id, desde)
+
+    async def cerrar_sesion(self, huella: str, vence: float) -> None:
+        await self._pool.execute(
+            "INSERT INTO sesiones_cerradas (huella, vence) VALUES ($1, $2) ON CONFLICT (huella) DO NOTHING",
+            huella, vence)
+
+    async def sesiones_cerradas(self, ahora: float) -> dict[str, float]:
+        async with self._pool.acquire() as conexion, conexion.transaction():
+            await conexion.execute("DELETE FROM sesiones_cerradas WHERE vence <= $1", ahora)
+            filas = await conexion.fetch("SELECT huella, vence FROM sesiones_cerradas")
+        return {f["huella"]: f["vence"] for f in filas}
 
     async def agregar_pc(self, cuenta_id: int, nombre: str, huella: str, publica: bool) -> Pc:
         fila = await self._pool.fetchrow(

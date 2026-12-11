@@ -495,6 +495,8 @@ class Api:
         return web.json_response({"ok": True})
 
     async def salir(self, request: web.Request) -> web.Response:
+        # anula en el sitio esa cookie (solo ella): una copia que alguien se haya llevado deja de valer
+        await self._cuentas.cerrar_sesion(request.cookies.get(COOKIE))
         respuesta = web.Response(status=204)
         respuesta.del_cookie(COOKIE, path="/")
         return respuesta

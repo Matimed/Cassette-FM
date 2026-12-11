@@ -82,6 +82,12 @@ class Almacen(Protocol):
 
     async def cerrar_sesiones(self, cuenta_id: int, desde: int) -> None: ...
 
+    async def cerrar_sesion(self, huella: str, vence: float) -> None:
+        """Anota la huella del cuerpo de una cookie de sesión como cerrada hasta que `vence`. Repetirla no falla."""
+
+    async def sesiones_cerradas(self, ahora: float) -> dict[str, float]:
+        """Huella → vencimiento de las sesiones cerradas que todavía no vencieron; borra las que ya vencieron."""
+
     async def agregar_pc(self, cuenta_id: int, nombre: str, huella: str, publica: bool) -> Pc:
         """La cuenta tiene que existir (precondición de quien llama)."""
 
@@ -168,6 +174,7 @@ class AlmacenMemoria:
         self._cuentas: dict[int, Cuenta] = {}
         self._pcs: dict[int, tuple[Pc, str]] = {}
         self._links: dict[tuple[str, str], tuple[int, float]] = {}      # (huella, tipo) -> (cuenta, vence)
+        self._sesiones_cerradas: dict[str, float] = {}                  # huella del cuerpo de la cookie -> vence
         self._invitaciones: dict[int, tuple[Invitacion, str]] = {}      # id -> (invitación, huella)
         self._cadenas: dict[int, str] = {}                              # cuenta -> versión de la cadena
         self._emisoras: dict[int, dict[str, EmisoraGuardada]] = {}      # cuenta -> nombre -> emisora
@@ -204,6 +211,13 @@ class AlmacenMemoria:
     async def cerrar_sesiones(self, cuenta_id: int, desde: int) -> None:
         if cuenta_id in self._cuentas:
             self._cuentas[cuenta_id] = dataclasses.replace(self._cuentas[cuenta_id], sesiones_desde=desde)
+
+    async def cerrar_sesion(self, huella: str, vence: float) -> None:
+        self._sesiones_cerradas[huella] = vence
+
+    async def sesiones_cerradas(self, ahora: float) -> dict[str, float]:
+        self._sesiones_cerradas = {h: v for h, v in self._sesiones_cerradas.items() if v > ahora}
+        return dict(self._sesiones_cerradas)
 
     async def agregar_pc(self, cuenta_id: int, nombre: str, huella: str, publica: bool) -> Pc:
         if cuenta_id not in self._cuentas:

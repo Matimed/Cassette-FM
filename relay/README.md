@@ -197,7 +197,8 @@ el splash oscuro; la reproducción sigue con la pantalla apagada y se maneja des
 - **La web** entra con un link de un solo uso que pide la PC (`POST /casa/link-web`), que vence a los 10 minutos. Abrir
   el link muestra una página con un botón *Entrar*; recién al tocarlo se gasta el link y queda la cookie de sesión por
   180 días. Así, la vista previa que arman las apps de mensajería (que abren el link solas) no lo quema ni se lleva la
-  sesión. La PC puede cerrar todas las sesiones de la cuenta.
+  sesión. *Salir* anula en el sitio esa cookie y solo esa (las demás sesiones de la cuenta siguen): una copia que alguien
+  se haya llevado deja de valer. La PC puede cerrar todas las sesiones de la cuenta.
 - **Otra PC** (o una reinstalada) se suma con un link de un solo uso para asociar, que se pide desde la web
   (`POST /api/links/pc`) o desde la administración. Queda como receptor, salvo que la cuenta ya no tenga ninguna PC que
   publique (se perdió o se desasoció desde la web): entonces pasa a publicar ella.
@@ -217,7 +218,7 @@ el splash oscuro; la reproducción sigue con la pantalla apagada y se maneja des
 | `GET /<usuario>` | cualquiera | La página de la web (`index.html`) abierta en la cadena de ese usuario (la web muestra solo esa cadena); 404 si no es un nombre de usuario válido. Las rutas del sitio (`/api/…`, `/casa/…`, `/web/…`, `/admin/…`, `/entrar/…`, `/salud`) tienen prioridad. |
 | `GET /entrar/<link>` | cualquiera | La página con el botón *Entrar* (no gasta el link ni dice de quién es). |
 | `POST /entrar` (formulario, campo `link`) | cualquiera | El botón: gasta el link, pone la cookie y manda a `/`; si el link no vale, a `/?entrar=vencido` (o `/?entrar=bloqueado`). Un formulario de otro sitio (`Origin` ajeno) recibe 403. |
-| `POST /api/salir` | sesión | Borra la cookie. |
+| `POST /api/salir` | sesión | Anula esa sesión en el sitio (se anota la huella del cuerpo firmado de la cookie hasta que vence; las otras sesiones de la cuenta siguen) y le pide al navegador que la borre: 204. |
 | `GET /api/estado` | sesión | `{usuario, nombre, aviso_publicadora, receptor, receptores, calidades, trafico, turn, piezas}` (`turn`: `{usado, tope}` en bytes de TURN del mes) (`aviso_publicadora`: el aviso vigente de la PC que publica cuando `receptor` es otra, o `null`) (`piezas` es `null` sin almacenamiento); con `?pc=<id>` el `receptor` es esa PC (de tu cuenta, en línea o no; 404 si no es tuya). La web guarda la elegida y la manda en todas sus llamadas. |
 | `POST /api/sintonizar` `{usuario?, estacion}` | sesión | Orden al receptor elegido (o al de `?pc=<id>`, que tiene que ser de tu cuenta: si no, 404); también `/api/siguiente` y `/api/anterior`. `POST /api/locutor` `{muteado: bool}` (otro tipo da 400) le manda a esa PC la orden `locutor`: mutear o no las voces del locutor en esa radio (vale para todas sus emisoras; solo la cuenta, un invitado recibe 403), y el estado de la radio trae `locutor_muteado`. Sin `usuario` (o con el tuyo) es una emisora tuya; con el de otra cuenta, la receptora pide la emisora al sitio. 404 si ese usuario o esa emisora no existen en la cadena publicada; 503 sin receptor en línea. |
 | `GET /api/origenes` | sesión | Las carpetas (`{id, nombre}`, nunca rutas) y voces (`{alias, idioma}`) que dijo la PC **que publica** de la cuenta; vacío si todavía no dijo; 503 si no está en línea. |

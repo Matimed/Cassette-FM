@@ -321,6 +321,92 @@ def test_borrar_pc_avisa_solo_esa_pc():
     correr(escenario)
 
 
+def test_cerrar_sesion_anula_solo_esa_cookie():
+    async def escenario(m):
+        cuenta, _, _ = await m.registrar()
+        otra, _, _ = await m.registrar("beto", "Beto", "PC")
+        celular = m.cuentas.sesion(cuenta)
+        de_beto = m.cuentas.sesion(otra)
+        m.ahora += 5
+        notebook = m.cuentas.sesion(cuenta)                    # otro segundo: otro cuerpo, otra firma
+        assert await m.cuentas.cerrar_sesion(celular) is True
+        assert m.cuentas.cuenta_de_sesion(celular) is None
+        assert m.cuentas.cuenta_de_sesion(notebook) == cuenta
+        assert m.cuentas.cuenta_de_sesion(de_beto) == otra
+        assert await m.cuentas.cerrar_sesion(celular) is False  # ya no vale: no hay nada que cerrar
+    correr(escenario)
+
+
+def test_cerrar_sesion_sobrevive_a_recargar():
+    async def escenario(m):
+        cuenta, _, _ = await m.registrar()
+        celular = m.cuentas.sesion(cuenta)
+        m.ahora += 5
+        notebook = m.cuentas.sesion(cuenta)
+        await m.cuentas.cerrar_sesion(celular)
+        nuevas = m.nuevas()
+        await nuevas.cargar()
+        assert nuevas.cuenta_de_sesion(celular) is None
+        assert nuevas.cuenta_de_sesion(notebook) == cuenta
+    correr(escenario)
+
+
+def test_cerrar_sesion_con_cookie_invalida_no_hace_nada():
+    async def escenario(m):
+        cuenta, _, _ = await m.registrar()
+        valor = m.cuentas.sesion(cuenta)
+        i, e, v, f = valor.split(".")
+        for mala in (None, "", "x", f"{i}.{e}.{v}.{'0' * 64}", f"{i}.{e}.{int(v) + 1}.{f}"):
+            assert await m.cuentas.cerrar_sesion(mala) is False, mala
+        assert await m.almacen.sesiones_cerradas(m.ahora) == {}
+        assert m.cuentas.cuenta_de_sesion(valor) == cuenta
+        m.ahora += DURACION_SESION
+        assert await m.cuentas.cerrar_sesion(valor) is False    # vencida: tampoco se anota
+        assert await m.almacen.sesiones_cerradas(m.ahora) == {}
+    correr(escenario)
+
+
+def test_cerrar_sesion_misma_cuenta_en_el_mismo_segundo_comparte_cuerpo():
+    """Dos cookies de la misma cuenta emitidas en el mismo segundo son idénticas: salir de una anula la otra (el lado seguro)."""
+    async def escenario(m):
+        cuenta, _, _ = await m.registrar()
+        una, otra = m.cuentas.sesion(cuenta), m.cuentas.sesion(cuenta)
+        assert una == otra
+        await m.cuentas.cerrar_sesion(una)
+        assert m.cuentas.cuenta_de_sesion(otra) is None
+    correr(escenario)
+
+
+def test_cerrar_sesion_limpia_las_vencidas_del_almacen():
+    async def escenario(m):
+        cuenta, _, _ = await m.registrar()
+        vieja = m.cuentas.sesion(cuenta)
+        await m.cuentas.cerrar_sesion(vieja)
+        assert len(await m.almacen.sesiones_cerradas(m.ahora)) == 1
+        m.ahora += DURACION_SESION + 10                         # la vieja venció
+        nueva = m.cuentas.sesion(cuenta)
+        await m.cuentas.cerrar_sesion(nueva)
+        assert list(m.almacen._sesiones_cerradas.values()) == [int(m.ahora) + DURACION_SESION]    # la vencida ya no está
+        nuevas = m.nuevas()
+        await nuevas.cargar()
+        assert nuevas.cuenta_de_sesion(nueva) is None
+    correr(escenario)
+
+
+def test_cerrar_sesion_si_el_almacen_falla_igual_queda_anulada_en_memoria(caplog):
+    async def escenario(m):
+        cuenta, _, _ = await m.registrar()
+        valor = m.cuentas.sesion(cuenta)
+
+        async def falla(*args):
+            raise OSError("se cayó la base")
+        m.almacen.cerrar_sesion = falla
+        assert await m.cuentas.cerrar_sesion(valor) is True     # no se le devuelve el error a quien sale
+        assert m.cuentas.cuenta_de_sesion(valor) is None
+    correr(escenario)
+    assert "se cayó la base" in caplog.text
+
+
 def test_cargar_desde_el_almacen():
     async def escenario(m):
         cuenta, pc, token = await m.registrar()
