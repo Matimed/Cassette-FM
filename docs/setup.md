@@ -22,7 +22,7 @@ al final.
 ## Instalación rápida (recomendada)
 
 ```bash
-git clone -b cadenas-compartidas https://github.com/Matimed/Cassette-FM.git ~/cassette-fm && ~/cassette-fm/instalar.sh
+git clone https://github.com/Matimed/Cassette-FM.git ~/cassette-fm && ~/cassette-fm/instalar.sh
 ```
 
 Hace falta `git` para clonar (`sudo apt install git` o `sudo pacman -S git`) y Python 3.12 o más nuevo (Linux Mint 22,

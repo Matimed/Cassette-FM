@@ -15,7 +15,8 @@ from pathlib import Path
 from cassette_fm import config
 from cassette_fm.config import ConfigSpotify, ErrorConfig, Rutas
 
-SITIO_POR_DEFECTO = "https://cassette-fm-dev.onrender.com"
+SITIO_POR_DEFECTO = "https://cassette-fm.onrender.com"
+SITIO_DEV = "https://cassette-fm-dev.onrender.com"      # el de la instancia de desarrollo (CASSETTE_INSTANCIA=dev)
 URL_DASHBOARD = "https://developer.spotify.com/dashboard"
 URL_SOLOIST = "https://developer.spotify.com/dashboard/soloist"
 
@@ -354,7 +355,7 @@ def _cuenta_hacer(e: Entorno) -> bool:
             sitio, destino = None, _origen(link)
         else:
             e.decir("Se crea tu cuenta en el sitio. El código del grupo te lo pasa quien te invitó.")
-            link, sitio = None, SITIO_POR_DEFECTO
+            link, sitio = None, SITIO_DEV if config.instancia() == "dev" else SITIO_POR_DEFECTO
             destino = sitio
         # un sitio dormido haría vencer el pedido de registro (y la cuenta podría quedar creada sin cuenta.json)
         if destino:

@@ -48,7 +48,7 @@ Hace falta `git` para clonar (`sudo apt install git` o `sudo pacman -S git`) y P
 Mint 22, Ubuntu 24.04, Debian 13 o más nuevos, y Arch.
 
 ```bash
-git clone -b cadenas-compartidas https://github.com/Matimed/Cassette-FM.git ~/cassette-fm && ~/cassette-fm/instalar.sh
+git clone https://github.com/Matimed/Cassette-FM.git ~/cassette-fm && ~/cassette-fm/instalar.sh
 ```
 
 Cuando termina, empezá por **`cassette dial`** (o `cassette sintonizar`): todas las cadenas con sus emisoras en la

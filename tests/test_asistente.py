@@ -5,7 +5,7 @@ import pytest
 import json
 
 from cassette_fm import asistente, config, cuenta
-from cassette_fm.asistente import (Entorno, PASOS, SITIO_POR_DEFECTO, URL_DASHBOARD, URL_SOLOIST, client_id_valido,
+from cassette_fm.asistente import (Entorno, PASOS, SITIO_DEV, SITIO_POR_DEFECTO, URL_DASHBOARD, URL_SOLOIST, client_id_valido,
                                    correr_asistente, escribir_client_id, escribir_spotify, falta_client_id,
                                    paso_client_id, paso_cuenta, paso_emisora, paso_premium, paso_radio, paso_soloist,
                                    paso_spotify, redirect_uri)
@@ -82,7 +82,8 @@ def ent(tmp_path, dobles):
 
 
 def test_constantes():
-    assert SITIO_POR_DEFECTO == "https://cassette-fm-dev.onrender.com"
+    assert SITIO_POR_DEFECTO == "https://cassette-fm.onrender.com"
+    assert SITIO_DEV == "https://cassette-fm-dev.onrender.com"
     assert URL_DASHBOARD == "https://developer.spotify.com/dashboard"
     assert URL_SOLOIST == "https://developer.spotify.com/dashboard/soloist"
     assert redirect_uri() == "http://127.0.0.1:8888/callback"
@@ -309,6 +310,17 @@ def test_recorre_los_pasos_pendientes_en_orden(todo_hecho):
     e.dobles.respuestas[:] = ["", "", "n"]          # seguir, saltear la emisora, "no tengo link"
     assert correr_asistente(e) == 0
     assert e.dobles.registros == [(SITIO_POR_DEFECTO, None)]
+
+
+def test_la_instancia_de_desarrollo_registra_en_el_sitio_de_desarrollo(todo_hecho, monkeypatch):
+    monkeypatch.setenv("CASSETTE_INSTANCIA", "dev")
+    e = todo_hecho
+    e.rutas.emisoras.unlink()
+    e.rutas.cuenta.unlink()
+    e.dobles.estados[:] = [{"sitio": {"conectado": True}}]
+    e.dobles.respuestas[:] = ["", "", "n"]
+    assert correr_asistente(e) == 0
+    assert e.dobles.registros == [(SITIO_DEV, None)]
     assert ["systemctl", "--user", "restart", config.unidad("cassette-fm")] in e.dobles.corridas
     vistas = [l for l in e.dobles.dicho if l.startswith("Paso ")]
     assert [v.split(" · ")[0] for v in vistas] == ["Paso 6 de 7", "Paso 7 de 7"]
