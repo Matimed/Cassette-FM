@@ -6,7 +6,7 @@
 # Las opcionales (CF_TURN_*, PIEZAS_*, LIMITE_TRAFICO_GB…) se cargan a mano en *Environment* si hacen falta.
 
 services:
-  # Producción: la radio estable (v0.1.0) habla con este sitio. Sigue main.
+  # Producción: la radio estable habla con este sitio. Sigue main.
   - type: web
     name: cassette-fm
     runtime: docker
@@ -18,8 +18,7 @@ services:
     plan: free
     region: virginia
     healthCheckPath: /salud
-    # off hasta pasar producción al sitio central (CASSETTE-FM-avj1); después, commit.
-    autoDeployTrigger: "off"
+    autoDeployTrigger: commit
     buildFilter:
       paths:
         - relay/**
@@ -27,12 +26,14 @@ services:
         - relay/tests/**
         - relay/vigilante-turn/**
         - relay/**/*.md
-    # Las claves del relay de main (v0.1.0, de una sola persona). Al fusionar cadenas-compartidas en main pasan a ser
-    # CODIGO_GRUPO, ADMIN_PASSWORD y DATABASE_URL, como en cassette-fm-dev: cambiarlas acá y en *Environment* a la vez.
+    # Las claves están en ~/.config/cassette-fm/sitio-prod.env (fuera del repo). Las opcionales (S3_* con un bucket propio
+    # de producción, CF_TURN_*) se cargan a mano en *Environment*.
     envVars:
-      - key: INGEST_TOKEN
+      - key: CODIGO_GRUPO
         sync: false
-      - key: MASTER_PASSWORD
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: DATABASE_URL
         sync: false
 
   # Desarrollo: la instancia cassette-dev de esta PC y la notebook. Sigue cadenas-compartidas.
