@@ -1,11 +1,11 @@
 ---
 # CASSETTE-FM-8u4q
 title: 'Invitaciones: prestar tu receptor por WebRTC a gente sin cuenta'
-status: in-progress
+status: completed
 type: feature
 priority: normal
 created_at: 2026-12-07T06:25:20Z
-updated_at: 2026-12-10T23:41:50Z
+updated_at: 2026-12-11T14:01:38Z
 parent: CASSETTE-FM-k960
 blocking:
     - CASSETTE-FM-dmha
@@ -38,3 +38,7 @@ Las credenciales TURN de un invitado vencen a los 900 s (el sitio las reusa 600 
   25 min sin cortes.
 - Queda en curso solo por dos decisiones del usuario: si los links «sin límite» están bien (ahora dan credenciales de 48 h que
   el contador del sitio no ve fuera de la radio) y si «Cerrar sesiones» tiene que cortar también las invitaciones.
+
+
+**Decidido (11/12/2026), 5df4568:** «Sin límite» pasa a ser «48 h» (lo que duran las credenciales TURN), y «Cerrar sesiones»
+corta también todas las invitaciones de la cuenta, avisándole a la PC y revocando su TURN.

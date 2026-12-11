@@ -5,7 +5,7 @@ status: completed
 type: feature
 priority: normal
 created_at: 2026-12-01T14:55:25Z
-updated_at: 2026-12-10T23:41:37Z
+updated_at: 2026-12-11T14:01:38Z
 parent: CASSETTE-FM-k960
 blocked_by:
     - CASSETTE-FM-iep1
@@ -40,3 +40,9 @@ Con la PC dueña (DJ de la rama) y la notebook escuchando «Happy Eighties MP3»
 **Hallazgo, decisión pendiente del usuario:** una PC con `[dj] activo = false` (lo que trae una instalación nueva) no arma ni
 el locutor ni el `DJCompartido` (servicio.py), así que **no oye las voces que fabrican otros**, aunque el diseño dice «quien
 no tiene el DJ instalado igual oye las voces». En la prueba hubo que poner `activo = true` (sin `url`) en la notebook.
+
+
+**Decidido (11/12/2026):** `[dj] activo = false` significa «esta PC no fabrica voces», pero las oye: locutor y DJ compartido
+se arman siempre (acaf056). Para no oírlas, la página de la cuenta tiene el check «Mutear locutor»: es de la PC que escucha
+(vale para todas las emisoras, se guarda en su estado, sin voz y sin bajar la música) y lo oyen igual sus invitados, que no
+ven el check (c830bf3). También `cassette locutor mutear|desmutear`. Falta probarlo en real.
