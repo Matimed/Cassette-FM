@@ -222,8 +222,8 @@ el splash oscuro; la reproducción sigue con la pantalla apagada y se maneja des
 | `POST /api/sintonizar` `{usuario?, estacion}` | sesión | Orden al receptor elegido (o al de `?pc=<id>`, que tiene que ser de tu cuenta: si no, 404); también `/api/siguiente` y `/api/anterior`. Sin `usuario` (o con el tuyo) es una emisora tuya; con el de otra cuenta, la receptora pide la emisora al sitio. 404 si ese usuario o esa emisora no existen en la cadena publicada; 503 sin receptor en línea. |
 | `GET /api/origenes` | sesión | Las carpetas (`{id, nombre}`, nunca rutas) y voces (`{alias, idioma}`) que dijo la PC **que publica** de la cuenta; vacío si todavía no dijo; 503 si no está en línea. |
 | `GET /invitado/<secreto>` | cualquiera | La página con el botón *Entrar* de una invitación (no la gasta ni dice de quién es; sin scripts, `no-store`). |
-| `POST /invitado` (formulario, campo `secreto`) | cualquiera | El botón: si la invitación vale, pone la cookie `invitado` (firmada, `HttpOnly`; dura lo que le queda a la invitación, 30 días si es sin límite) y manda a `/`; si no, a `/?invitacion=vencida` (o `bloqueado`). Intentos fallidos cuentan para el bloqueo de los links. |
-| `POST /api/invitaciones` `{nombre, control, duracion, pc?}` | sesión | Crea una invitación (`duracion`: `30m`, `3h`, `6h`, `12h`, `sin_limite`; `nombre` de 1 a 40): 201 `{invitacion, link}`. 400 si algo no vale, 404 si `pc` no es de tu cuenta, 409 sin PC conocida o con 10 vigentes, 429 pasadas 20 por hora. |
+| `POST /invitado` (formulario, campo `secreto`) | cualquiera | El botón: si la invitación vale, pone la cookie `invitado` (firmada, `HttpOnly`; dura lo que le queda a la invitación; 30 días en las viejas sin vencimiento) y manda a `/`; si no, a `/?invitacion=vencida` (o `bloqueado`). Intentos fallidos cuentan para el bloqueo de los links. |
+| `POST /api/invitaciones` `{nombre, control, duracion, pc?}` | sesión | Crea una invitación (`duracion`: `30m`, `3h`, `6h`, `12h`, `48h`; `nombre` de 1 a 40): 201 `{invitacion, link}`. 400 si algo no vale, 404 si `pc` no es de tu cuenta, 409 sin PC conocida o con 10 vigentes, 429 pasadas 20 por hora. |
 | `GET /api/invitaciones` | sesión | `{invitaciones: [{id, nombre, control, vence_en, pc, pc_nombre, en_linea, oyentes}]}`; `oyentes` sale del campo `invitados` del último estado de la PC. |
 | `DELETE /api/invitaciones/<id>` | sesión | Corta la invitación: invalida la cookie en el acto, revoca sus credenciales TURN y manda `cortar_invitacion` a su PC. 404 si no es de tu cuenta. |
 | `GET /api/webrtc/ice` | sesión | `{iceServers}` para armar la conexión directa: STUN y, con la clave de Cloudflare, TURN con credenciales de 48 h (por cuenta, con `customIdentifier` = id de la cuenta; el sitio las guarda 24 h y pide como mucho 20 por hora y por cuenta, y pasado eso o el tope del mes da solo STUN; si Cloudflare no contesta, solo STUN y un warning sin la clave). |
@@ -238,7 +238,7 @@ el splash oscuro; la reproducción sigue con la pantalla apagada y se maneja des
 | `DELETE /api/pcs/<id>` | sesión | Desasocia una PC de la cuenta (se corta en el acto); si publicaba, otra de la cuenta pasa a publicar. |
 | `POST /casa/link-web` | token de la PC | `{url}` para entrar a la web. |
 | `GET /casa/cuenta` | token de la PC | `{usuario, nombre, pc, publica, pcs}`. |
-| `POST /casa/cerrar-sesiones` | token de la PC | Cierra todas las sesiones de la web de la cuenta. |
+| `POST /casa/cerrar-sesiones` | token de la PC | Cierra todas las sesiones de la web de la cuenta y corta todas sus invitaciones (avisándole a cada PC). |
 | `DELETE /casa/cuenta` | token de la PC | Borra la cuenta con lo que publicó y corta sus PCs. |
 | `GET /admin/cuentas` | administración | `[{usuario, nombre, pcs}]`. |
 | `DELETE /admin/cuentas/<usuario>` | administración | Borra una cuenta. |
@@ -251,7 +251,7 @@ el splash oscuro; la reproducción sigue con la pantalla apagada y se maneja des
 
 | Dirección | Mensaje | Efecto |
 |---|---|---|
-| sitio → PC | `webrtc {id, sdp, ice_servers, invitacion?, vence_en?}` | `invitacion` (id entero) y `vence_en` (segundos) solo si la oferta es de un invitado; sin `vence_en` es una invitación sin límite. La PC arma la conexión con `iceTransportPolicy=relay` y falla si no consigue relevo; con el cupo de invitados lleno contesta un error fijo sin sacar a nadie. |
+| sitio → PC | `webrtc {id, sdp, ice_servers, invitacion?, vence_en?}` | `invitacion` (id entero) y `vence_en` (segundos) solo si la oferta es de un invitado; sin `vence_en` es una invitación vieja sin vencimiento (las nuevas duran a lo sumo 48 h). La PC arma la conexión con `iceTransportPolicy=relay` y falla si no consigue relevo; con el cupo de invitados lleno contesta un error fijo sin sacar a nadie. |
 | sitio → PC | `cortar_invitacion {id}` | cierra todas las conexiones de esa invitación. Se atiende en el hilo que lee el control, sin esperar a la cola de órdenes ni al lock de la fuente. |
 | sitio → PC | `invitaciones_vigentes {ids}` | justo después de la bienvenida (y de nuevo al reconectar): la PC cierra las conexiones de invitados que no estén en la lista (las de la cuenta no se tocan). Mismo hilo que `cortar_invitacion`. |
 | sitio → PC | `sintonizar {…, invitacion?}` | `invitacion` es el nombre (1 a 40) de la invitación con control que cambió de emisora: la PC deja el aviso «<nombre> puso <emisora>» solo si la orden se cumplió. |

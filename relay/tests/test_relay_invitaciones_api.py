@@ -5,7 +5,7 @@ import threading
 import urllib.parse
 
 import pytest
-from ayudas_relay import (CUENTAS, RECEPTORES, TURN, abrir_link, entrar, esperar, estado, pc_en_linea, recibir_tipo,
+from ayudas_relay import (CUENTAS, RECEPTORES, TURN, abrir_link, bearer, entrar, esperar, estado, pc_en_linea, recibir_tipo,
                           registrar)
 from test_relay_api import _asociar, _contestar, _json, _link_pc
 
@@ -63,11 +63,14 @@ def test_crear_listar_y_cortar(relay):
     assert relay.pedir("DELETE", f"/api/invitaciones/{fila['id']}", headers=sesion)[0] == 404
 
 
-def test_sin_limite_no_tiene_vence_en(relay):
+def test_la_mas_larga_vence_a_las_48_h(relay):
+    """No hay invitaciones sin límite: las credenciales de TURN duran 48 h, y la invitación más larga también."""
     _, sesion, _ = _dueno(relay)
-    _invitar(relay, sesion, duracion="sin_limite")
+    _invitar(relay, sesion, duracion="48h")
     lista = _json(relay.pedir("GET", "/api/invitaciones", headers=sesion))["invitaciones"]
-    assert lista[0]["vence_en"] is None
+    assert 48 * 3600 - 60 < lista[0]["vence_en"] <= 48 * 3600
+    assert relay.pedir("POST", "/api/invitaciones", {"nombre": "x", "control": False, "duracion": "sin_limite"},
+                       sesion)[0] == 400
 
 
 def test_crear_rechaza_lo_que_no_sirve(relay):
@@ -143,10 +146,10 @@ def test_la_pagina_del_link_no_valida_ni_gasta(relay):
     assert _entrar_invitado(relay, secreto)[1]["Location"] == "/"          # el link no se gasta
 
 
-def test_sin_limite_la_cookie_dura_30_dias(relay):
+def test_la_cookie_dura_lo_que_la_invitacion(relay):
     _, sesion, _ = _dueno(relay)
-    _, secreto = _invitar(relay, sesion, duracion="sin_limite")
-    assert f"Max-Age={30 * 24 * 3600}" in _entrar_invitado(relay, secreto)[1]["Set-Cookie"]
+    _, secreto = _invitar(relay, sesion, duracion="48h")
+    assert f"Max-Age={48 * 3600}" in _entrar_invitado(relay, secreto)[1]["Set-Cookie"]
 
 
 def test_link_vencido_o_inventado(relay):
@@ -459,15 +462,16 @@ def test_las_credenciales_del_invitado_viven_lo_que_le_queda_a_la_invitacion(rel
     """Cloudflare no deja renovar el relevo con credenciales vencidas: tienen que durar lo que dure la invitación."""
     _, sesion, ws = _dueno(relay)
     _, invitado = _invitado(relay, sesion, duracion="6h")
-    _, sin_limite = _invitado(relay, sesion, nombre="Siempre", duracion="sin_limite")
+    _, larga = _invitado(relay, sesion, nombre="Larga", duracion="48h")
     pedidas = _con_turn(relay)
     assert relay.pedir("GET", "/api/webrtc/ice", headers=invitado)[0] == 200
     hilo = _responder(ws)
     assert relay.pedir("POST", "/api/webrtc", {"sdp": OFERTA}, invitado)[0] == 200
     hilo.hilo.join(5)
-    assert relay.pedir("GET", "/api/webrtc/ice", headers=sin_limite)[0] == 200
-    seis, seis_oferta, ninguno = pedidas.restantes
-    assert 6 * 3600 - 60 < seis <= 6 * 3600 and 6 * 3600 - 60 < seis_oferta <= 6 * 3600 and ninguno is None
+    assert relay.pedir("GET", "/api/webrtc/ice", headers=larga)[0] == 200
+    seis, seis_oferta, dos_dias = pedidas.restantes
+    assert 6 * 3600 - 60 < seis <= 6 * 3600 and 6 * 3600 - 60 < seis_oferta <= 6 * 3600
+    assert 48 * 3600 - 60 < dos_dias <= 48 * 3600
 
 
 def test_ice_de_invitado_cortado_durante_el_pedido_de_turn_da_401(relay):
@@ -564,14 +568,14 @@ def test_respuesta_sin_relevo_da_502(relay):
     assert (status, json.loads(cuerpo)) == (502, {"error": "la radio no pudo conectarse por TURN"})
 
 
-def test_sin_limite_no_manda_vence_en(relay):
+def test_la_de_48_h_manda_vence_en(relay):
     _, sesion, ws = _dueno(relay)
-    _, invitado = _invitado(relay, sesion, duracion="sin_limite")
+    _, invitado = _invitado(relay, sesion, duracion="48h")
     _con_turn(relay)
     hilo = _responder(ws)
     assert relay.pedir("POST", "/api/webrtc", {"sdp": OFERTA}, invitado)[0] == 200
     hilo.hilo.join(3)
-    assert "vence_en" not in hilo.recibido and hilo.recibido["invitacion"] > 0
+    assert 48 * 3600 - 60 < hilo.recibido["vence_en"] <= 48 * 3600 and hilo.recibido["invitacion"] > 0
 
 
 def test_oferta_de_invitado_sin_turn_no_llega_a_la_pc(relay):
@@ -637,6 +641,21 @@ def test_cortar_manda_cortar_invitacion_a_la_pc(relay):
     fila, _ = _invitar(relay, sesion)
     assert relay.pedir("DELETE", f"/api/invitaciones/{fila['id']}", headers=sesion)[0] == 200
     assert recibir_tipo(ws, "cortar_invitacion") == {"tipo": "cortar_invitacion", "id": fila["id"]}
+
+
+def test_cerrar_sesiones_corta_tambien_las_invitaciones(relay):
+    """«Cerrar sesiones» desde la PC saca a todos: las sesiones de la cuenta y los invitados (avisando a la PC)."""
+    token, sesion, ws = _dueno(relay)
+    fila, invitado = _invitado(relay, sesion)
+    otra, _ = _invitar(relay, sesion, nombre="Lucía")
+    _, ajena_sesion, _ = _dueno(relay, "beto")
+    _, ajeno_invitado = _invitado(relay, ajena_sesion)
+    assert relay.pedir("POST", "/casa/cerrar-sesiones", headers=bearer(token))[0] == 204
+    assert relay.pedir("GET", "/api/estado", headers=invitado)[0] == 401
+    cortadas = {recibir_tipo(ws, "cortar_invitacion")["id"], recibir_tipo(ws, "cortar_invitacion")["id"]}
+    assert cortadas == {fila["id"], otra["id"]}
+    assert _json(relay.pedir("GET", "/api/invitaciones", headers=entrar(relay, token))) == {"invitaciones": []}
+    assert relay.pedir("GET", "/api/estado", headers=ajeno_invitado)[0] == 200     # las de otra cuenta siguen
 
 
 def test_la_pc_informa_los_invitados_y_el_dueno_los_ve(relay):

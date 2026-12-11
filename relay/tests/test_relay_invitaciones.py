@@ -48,7 +48,7 @@ async def _falla(corrutina, status):
 
 
 def test_las_constantes_son_las_del_diseno():
-    assert DURACIONES == {"30m": 1800, "3h": 10800, "6h": 21600, "12h": 43200, "sin_limite": None}
+    assert DURACIONES == {"30m": 1800, "3h": 10800, "6h": 21600, "12h": 43200, "48h": 172800}
     assert (MAX_VIGENTES, CREADAS_POR_HORA, MAX_NOMBRE) == (10, 20, 40)
 
 
@@ -60,8 +60,8 @@ def test_crear_devuelve_un_secreto_que_lleva_a_la_invitacion():
         assert m.invitaciones.de_secreto(secreto) == inv
         assert (inv.nombre, inv.control, inv.pc_id, inv.cuenta_id) == ("Asado", True, pc.id, ana.id)
         assert inv.creada == m.ahora and inv.vence == m.ahora + 10800 and inv.cortada is None
-        libre, otro = await m.invitaciones.crear(ana.id, pc.id, "Lucía", False, "sin_limite")
-        assert libre.vence is None and otro != secreto
+        larga, otro = await m.invitaciones.crear(ana.id, pc.id, "Lucía", False, "48h")
+        assert larga.vence == m.ahora + 172800 and otro != secreto
         assert m.invitaciones.vigente(inv.id) == inv
         # el almacén guarda solo la huella: el secreto no está en ningún lado
         [(guardada, huella), _] = await m.almacen.invitaciones(m.ahora)
@@ -88,20 +88,20 @@ def test_crear_rechaza_duracion_nombre_y_pc_ajena():
 def test_tope_de_vigentes_y_por_hora():
     async def escenario(m):
         ana, pc = await m.cuenta()
-        creadas = [await m.invitaciones.crear(ana.id, pc.id, f"i{n}", False, "sin_limite") for n in range(10)]
-        await _falla(m.invitaciones.crear(ana.id, pc.id, "una más", False, "sin_limite"), 409)
+        creadas = [await m.invitaciones.crear(ana.id, pc.id, f"i{n}", False, "48h") for n in range(10)]
+        await _falla(m.invitaciones.crear(ana.id, pc.id, "una más", False, "48h"), 409)
         assert await m.invitaciones.cortar(ana.id, creadas[0][0].id)
-        await m.invitaciones.crear(ana.id, pc.id, "otra", False, "sin_limite")        # cortar una deja crear otra
+        await m.invitaciones.crear(ana.id, pc.id, "otra", False, "48h")        # cortar una deja crear otra
         # el tope por hora: 11 creadas hasta acá; con cortes de por medio se llega a las 20
         for n in range(9):
             [primera, *_] = m.invitaciones.vigentes_de_cuenta(ana.id)[::-1]
             await m.invitaciones.cortar(ana.id, primera.id)
-            await m.invitaciones.crear(ana.id, pc.id, f"j{n}", False, "sin_limite")
+            await m.invitaciones.crear(ana.id, pc.id, f"j{n}", False, "48h")
         vigente = m.invitaciones.vigentes_de_cuenta(ana.id)[-1]
         await m.invitaciones.cortar(ana.id, vigente.id)
-        await _falla(m.invitaciones.crear(ana.id, pc.id, "la 21", False, "sin_limite"), 429)
+        await _falla(m.invitaciones.crear(ana.id, pc.id, "la 21", False, "48h"), 429)
         m.ahora += 3600                                                         # pasada la hora, vuelve a poder
-        await m.invitaciones.crear(ana.id, pc.id, "la 21", False, "sin_limite")
+        await m.invitaciones.crear(ana.id, pc.id, "la 21", False, "48h")
     correr(escenario)
 
 
@@ -110,8 +110,8 @@ def test_el_tope_de_vigentes_es_por_cuenta():
         ana, pc_ana = await m.cuenta("ana")
         beto, pc_beto = await m.cuenta("beto")
         for n in range(10):
-            await m.invitaciones.crear(ana.id, pc_ana.id, f"i{n}", False, "sin_limite")
-        await m.invitaciones.crear(beto.id, pc_beto.id, "de beto", False, "sin_limite")
+            await m.invitaciones.crear(ana.id, pc_ana.id, f"i{n}", False, "48h")
+        await m.invitaciones.crear(beto.id, pc_beto.id, "de beto", False, "48h")
     correr(escenario)
 
 
@@ -119,7 +119,7 @@ def test_crear_a_la_vez_no_pasa_del_tope():
     async def escenario(m):
         ana, pc = await m.cuenta()
         resultados = await asyncio.gather(
-            *(m.invitaciones.crear(ana.id, pc.id, f"i{n}", False, "sin_limite") for n in range(12)),
+            *(m.invitaciones.crear(ana.id, pc.id, f"i{n}", False, "48h") for n in range(12)),
             return_exceptions=True)
         assert sum(isinstance(r, tuple) for r in resultados) == 10
         assert all(isinstance(r, ErrorCuenta) and r.status == 409 for r in resultados if not isinstance(r, tuple))
@@ -158,7 +158,7 @@ def test_vence_y_avisa_una_vez():
     async def escenario(m):
         ana, pc = await m.cuenta()
         inv, secreto = await m.invitaciones.crear(ana.id, pc.id, "x", False, "30m")
-        fija, secreto_fija = await m.invitaciones.crear(ana.id, pc.id, "fija", False, "sin_limite")
+        fija, secreto_fija = await m.invitaciones.crear(ana.id, pc.id, "fija", False, "48h")
         cookie = m.invitaciones.cookie(inv)
         m.ahora += 1799
         m.invitaciones.revisar_vencidas()

@@ -281,7 +281,7 @@ comandos de la cuenta:
 | `cassette registrar SITIO` | crea tu cuenta en el sitio (pide usuario, nombre y el código del grupo); esta PC publica tus emisoras |
 | `cassette registrar --link LINK` | suma esta PC a una cuenta que ya existe, con el link que da la web (**Sumar una PC**) o el administrador |
 | `cassette web` | te da el link para entrar a la web desde el celular o el navegador (un solo uso, vence en 10 minutos; con QR si hay `qrencode`) |
-| `cassette cuenta` | el sitio, tu usuario, las PCs de la cuenta y si el puente está conectado; `--cerrar-sesiones` cierra todas las sesiones de la web y `--borrar` borra la cuenta con todo lo que publicaste |
+| `cassette cuenta` | el sitio, tu usuario, las PCs de la cuenta y si el puente está conectado; `--cerrar-sesiones` cierra todas las sesiones de la web y corta todas las invitaciones y `--borrar` borra la cuenta con todo lo que publicaste |
 | `cassette admin SITIO listar\|borrar USUARIO\|link USUARIO` | para quien administra el sitio: ver cuentas, borrar una o emitir el link para asociar una PC (la clave de administración sale por pregunta o de `CASSETTE_ADMIN`) |
 
 La web entra con ese link, sin contraseña. Muestra el dial con la emisora que suena en tu PC, deja cambiarla y escucharla
@@ -326,7 +326,7 @@ que no tiene cuenta ni instaló nada. Elegís:
 - un **nombre** para reconocer la invitación (1 a 40 caracteres, por ejemplo «Asado del sábado»);
 - **control**: con él el invitado ve el dial (también las cadenas de los demás) y puede sintonizar, pasar al siguiente, volver
   al anterior y saltar; sin él solo escucha la emisora que suena (y no ve la lista de emisoras);
-- la **duración**: 30 min, 3 h, 6 h, 12 h o **sin límite** (la que solo se corta a mano).
+- la **duración**: 30 min, 3 h, 6 h, 12 h o 48 h (la más larga: el relevo de audio de un invitado no dura más que eso).
 
 El sitio te da un link para compartir. Quien lo abre toca *Entrar* y escucha tu radio por WebRTC como si fueras vos, **aunque
 cierres la página**; un mismo link sirve para varias personas hasta que vence o lo cortás. Cuando un invitado con control

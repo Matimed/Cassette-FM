@@ -502,7 +502,7 @@ cassette web
 
 Muestra un link de **un solo uso que vence a los 10 minutos** (y su QR en la terminal, si tenés `qrencode`). Abrilo en el
 celular o en el navegador: aparece un botón **Entrar**, y al tocarlo ese navegador queda con la sesión iniciada por 180
-días (no hay contraseña). `cassette cuenta --cerrar-sesiones` cierra todas las sesiones de la cuenta.
+días (no hay contraseña). `cassette cuenta --cerrar-sesiones` cierra todas las sesiones de la cuenta y corta todas sus invitaciones.
 
 ### 5.4 Sumar otra PC a la cuenta
 

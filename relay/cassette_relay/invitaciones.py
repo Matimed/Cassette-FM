@@ -1,7 +1,7 @@
 """Invitaciones: prestar el receptor de una cuenta a alguien sin cuenta, por un link.
 
-El sitio es la autoridad. Una invitación tiene su PC, un nombre, si deja controlar y cuándo vence (o nunca, y entonces
-solo se corta a mano). El secreto del link es al azar (192 bits) y el sitio guarda solo su huella (SHA-256); a diferencia
+El sitio es la autoridad. Una invitación tiene su PC, un nombre, si deja controlar y cuándo vence (a lo sumo a las 48 h;
+las viejas sin vencimiento solo se cortan a mano). El secreto del link es al azar (192 bits) y el sitio guarda solo su huella (SHA-256); a diferencia
 de los links de entrada no se gasta: vale para varios oyentes hasta que vence o se corta. El invitado entra con una
 cookie propia, firmada, que lleva el id de la invitación y se revalida en cada pedido: cortar o vencer la invalida al
 instante.
@@ -9,7 +9,8 @@ instante.
 En memoria viven solo las vigentes (con índice por id y por huella, como `Cuentas`); lo que ya no vale se olvida y queda
 en el almacén un día más (`cortada` o `vence`). Quien quiera enterarse de que una invitación dejó de valer (para
 avisarle a la PC o revocarle el TURN) se anota con `escuchar_cortes`: se la llama una sola vez por invitación, sea por
-`cortar`, por vencer (`revisar_vencidas`) o por la baja de su PC o de su cuenta.
+`cortar` (o `cortar_de_cuenta`, con «Cerrar sesiones»), por vencer (`revisar_vencidas`) o por la baja de su PC o de su
+cuenta.
 """
 import asyncio
 import hmac
@@ -27,7 +28,9 @@ from .emisoras_nuevas import TopePorHora
 
 _log = logging.getLogger("cassette_relay.invitaciones")
 
-DURACIONES: dict[str, int | None] = {"30m": 1800, "3h": 10800, "6h": 21600, "12h": 43200, "sin_limite": None}
+DURACIONES: dict[str, int | None] = {"30m": 1800, "3h": 10800, "6h": 21600, "12h": 43200, "48h": 172800}
+# sin «sin límite»: las credenciales de TURN de un invitado duran a lo sumo 48 h (turn.TTL_INVITADO). Las filas viejas sin
+# `vence` se siguen respetando
 MAX_VIGENTES = 10           # invitaciones vigentes por cuenta
 CREADAS_POR_HORA = 20       # invitaciones nuevas por hora y por cuenta
 MAX_NOMBRE = 40
@@ -129,6 +132,13 @@ class Invitaciones:
             raise
         self._avisar_corte(invitacion)
         return True
+
+    async def cortar_de_cuenta(self, cuenta_id: int) -> int:
+        """Corta todas las vigentes de la cuenta («Cerrar sesiones»). Devuelve cuántas cortó."""
+        cortadas = 0
+        for invitacion in self.vigentes_de_cuenta(cuenta_id):
+            cortadas += await self.cortar(cuenta_id, invitacion.id)
+        return cortadas
 
     # --- consultas ---
 

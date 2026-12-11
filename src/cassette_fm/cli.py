@@ -225,7 +225,8 @@ def _armar_parser() -> argparse.ArgumentParser:
     sub.add_parser("setup", help="te guía para dejar todo andando: Spotify, tu primera emisora y tu cadena en el sitio")
     sub.add_parser("web", help="te da el link para entrar a la web del sitio (y su QR si está qrencode)")
     cuenta = sub.add_parser("cuenta", parents=[comun], help="la cuenta de esta PC: sitio, usuario, PCs y el puente")
-    cuenta.add_argument("--cerrar-sesiones", action="store_true", help="cierra todas las sesiones de la web")
+    cuenta.add_argument("--cerrar-sesiones", action="store_true",
+                        help="cierra todas las sesiones de la web y corta las invitaciones")
     cuenta.add_argument("--borrar", action="store_true",
                         help="borra la cuenta del sitio, con todo lo que publicó (pregunta antes)")
     cuenta.add_argument("--si", action="store_true", help="con --borrar, no preguntar")

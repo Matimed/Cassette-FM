@@ -34,8 +34,8 @@ TTL = 48 * 3600
 CACHE = 24 * 3600            # s que el sitio reusa las que ya tiene: a cualquier escucha le quedan al menos 24 h
 REINTENTO = 60               # s que se espera para volver a pedirlas después de un fallo
 PEDIDOS_POR_HORA = 20        # pedidos nuevos a Cloudflare por hora y por cuenta; pasado esto, esa cuenta recibe solo STUN
-# s de validez de las credenciales de un invitado sin límite; con vencimiento, viven lo que le queda a la invitación (al
-# menos TTL_MINIMO). Se revocan al cortarla.
+# s de validez de las credenciales de un invitado de una invitación vieja sin vencimiento; las demás viven lo que le
+# queda a la invitación (al menos TTL_MINIMO, a lo sumo esto). Se revocan al cortarla.
 TTL_INVITADO = TTL
 TTL_MINIMO = 60
 CACHE_INVITADO = CACHE       # s que se reusan las de una invitación (o hasta que vencen, si es antes)
@@ -144,7 +144,7 @@ class Turn:
 
     async def ice_servers_invitado(self, invitacion_id: int, restante: float | None = None) -> list[dict] | None:
         """Credenciales TURN propias para un invitado, o None si no se pueden dar. `restante` son los s que le quedan a la
-        invitación (None: sin límite); las credenciales viven eso (entre `TTL_MINIMO` y `TTL_INVITADO`) y se reusan
+        invitación (None: una vieja sin vencimiento); las credenciales viven eso (entre `TTL_MINIMO` y `TTL_INVITADO`) y se reusan
         `CACHE_INVITADO` s por invitación o hasta que vencen, si es antes; devuelve solo URLs `turn:`/`turns:`: nunca cae
         a STUN. Es None sin TURN configurado, con el tope del mes alcanzado, con el tope de pedidos por hora de esa
         invitación alcanzado (lo reusado no lo gasta), o si Cloudflare falla (un fallo no se guarda)."""

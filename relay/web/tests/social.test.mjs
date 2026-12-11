@@ -535,7 +535,7 @@ test("el sitio reserva /invitado: no es una cadena", () => {
 /* ---------- centro de conexiones ---------- */
 
 test("test_duraciones_de_invitacion", () => {
-  assert.deepEqual(DURACIONES_INVITACION, [["30m", "30 min"], ["3h", "3 h"], ["6h", "6 h"], ["12h", "12 h"], ["sin_limite", "Sin límite"]]);
+  assert.deepEqual(DURACIONES_INVITACION, [["30m", "30 min"], ["3h", "3 h"], ["6h", "6 h"], ["12h", "12 h"], ["48h", "48 h"]]);
 });
 
 test("test_fila_invitacion", () => {
@@ -551,7 +551,7 @@ test("test_fila_invitacion", () => {
 test("test_cuerpo_invitacion", () => {
   const ok = { nombre: "  Lucía  ", control: true, duracion: "3h" };
   assert.deepEqual(cuerpoInvitacion(ok), { nombre: "Lucía", control: true, duracion: "3h" });
-  assert.deepEqual(cuerpoInvitacion({ ...ok, control: false, duracion: "sin_limite", pc: "2" }), { nombre: "Lucía", control: false, duracion: "sin_limite", pc: 2 });
+  assert.deepEqual(cuerpoInvitacion({ ...ok, control: false, duracion: "48h", pc: "2" }), { nombre: "Lucía", control: false, duracion: "48h", pc: 2 });
   assert.equal("pc" in cuerpoInvitacion({ ...ok, pc: null }), false);
   assert.equal("pc" in cuerpoInvitacion({ ...ok, pc: "" }), false);
   const largo = "a".repeat(41);

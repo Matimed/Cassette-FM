@@ -334,7 +334,7 @@ export function esPausaDeAfuera({ escuchando, terminado, ahora, ultimaPropia, ma
 /* ---------- centro de conexiones: invitar, ver y cortar ---------- */
 
 /** Las duraciones que acepta el sitio (clave, texto del selector). */
-export const DURACIONES_INVITACION = [["30m", "30 min"], ["3h", "3 h"], ["6h", "6 h"], ["12h", "12 h"], ["sin_limite", "Sin límite"]];
+export const DURACIONES_INVITACION = [["30m", "30 min"], ["3h", "3 h"], ["6h", "6 h"], ["12h", "12 h"], ["48h", "48 h"]];
 const NOMBRE_INVITACION_MAX = 40;
 
 /** Una fila de `GET /api/invitaciones` lista para pintar. Con la PC fuera de línea no se sabe cuántos oyentes hay. */

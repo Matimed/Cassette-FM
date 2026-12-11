@@ -343,6 +343,7 @@ class Api:
         if pc is None:
             return _error(401, "clave incorrecta")
         await self._cuentas.cerrar_sesiones(pc.cuenta_id)
+        await request.app[INVITACIONES].cortar_de_cuenta(pc.cuenta_id)      # también saca a los invitados
         return web.Response(status=204)
 
     async def borrar_desde_pc(self, request: web.Request) -> web.Response:
