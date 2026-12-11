@@ -183,7 +183,7 @@ function mensajeDeError(codigo, stdout, stderr) {
     return "cassette nueva terminó con error (código " + codigo + ")";
 }
 
-// --- Reordenar emisoras: "Reordenar emisoras…" corre `cassette mover` con ▲ y ▼ ---
+// --- "Ordenar y borrar emisoras…": corre `cassette mover` con ▲ y ▼, y `cassette borrar` con ✕ ---
 
 // Las emisoras propias (las de esta PC), en el orden de la radio.
 function emisorasPropias(estado) {
@@ -194,6 +194,15 @@ function emisorasPropias(estado) {
 // `donde` es "arriba" o "abajo".
 function argumentosMover(nombre, donde) {
     return ["mover", "--", nombre, donde];
+}
+
+// Los argumentos de `cassette borrar`: --si porque el diálogo ya pidió la confirmación, y el nombre después de "--".
+function argumentosBorrar(nombre) {
+    return ["borrar", "--si", "--", nombre];
+}
+
+function textoConfirmarBorrado(nombre) {
+    return "¿Borrar «" + nombre + "»? No se puede deshacer.";
 }
 
 // Una fila por emisora; la primera no puede subir ni la última bajar.
@@ -580,6 +589,6 @@ if (typeof module !== "undefined") {
         parsearUrlServidor, idEstacion, planRemoto, estadoRemoto, parsearReceptor, parsearIconos, musicaSonando,
         TIMEOUT_MS, TIMEOUT_SINTONIZAR_MS, timeoutDe, claveEmisora, cadenasODeEstado, esLaQueSuena, rotuloCadena,
         rotuloOyentes, nombreDelDial, FUERA_DEL_AIRE, menuCadenas, cadenasDelDial, pasoCiclico, emisoraAlEntrar, dialInicial, pedidoSintonizar, firmaLogos, rutaLogo,
-        emisorasPropias, argumentosMover, filasReordenar,
+        emisorasPropias, argumentosMover, argumentosBorrar, textoConfirmarBorrado, filasReordenar,
     };
 }

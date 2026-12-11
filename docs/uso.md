@@ -44,7 +44,7 @@ Un ícono en el panel con el nombre de la emisora (vacío si la radio está dorm
 |---|---|
 | Rueda del mouse | hacia arriba, emisora siguiente; hacia abajo, la anterior (sin prender el sonido de esta PC si otro la está escuchando) |
 | Clic izquierdo | escuchar o dejar de escuchar acá (con el servicio detenido, lo levanta) |
-| Clic derecho | menú de cadenas y emisoras para elegir una (ver [El menú por cadenas](#el-menú-por-cadenas)), **Nueva emisora…** y **Reordenar emisoras…** |
+| Clic derecho | menú de cadenas y emisoras para elegir una (ver [El menú por cadenas](#el-menú-por-cadenas)), **Nueva emisora…** y **Ordenar y borrar emisoras…** |
 | Pasar el mouse | tooltip con emisora, tema y volumen; si el servicio no está, dice que no responde |
 
 En los ajustes del applet se cambia el puerto, si se muestra el nombre y el atajo del dial.
@@ -67,9 +67,11 @@ dial muestran lo mismo: cadenas, oyentes y sintonizar de otras cadenas, a travé
 **Nueva emisora…** abre un modal para crear una emisora, de Spotify o de carpeta: nombre, origen (el link de una playlist
 o una carpeta con música, que se elige con *Carpeta…*), idioma, voz (con ▶ para escucharla) y logo (*Examinar…*).
 
-**Reordenar emisoras…** (debajo de *Nueva emisora…*; no está en modo remoto) abre un modal con las emisoras de esta PC y
-botones ▲ y ▼ en cada fila: cada clic corre `cassette mover` y, cuando la radio releyó, la lista se vuelve a armar con el orden que ella
-contesta (también si el comando falló). Mientras tanto los botones quedan quietos un instante; con la radio apagada la lista sale vacía.
+**Ordenar y borrar emisoras…** (debajo de *Nueva emisora…*; no está en modo remoto) abre un modal con las emisoras de esta PC y
+botones ▲, ▼ y ✕ en cada fila. ▲ y ▼ corren `cassette mover`; ✕ cambia la fila por «¿Borrar «X»? No se puede deshacer.» con
+*Borrar* y *Cancelar*, y *Borrar* corre `cassette borrar --si` (saca la emisora de `estaciones.json`; sus canciones y su logo
+no se tocan). Cuando la radio releyó, la lista se vuelve a armar con lo que ella contesta (también si el comando falló).
+Mientras tanto los botones quedan quietos un instante; con la radio apagada la lista sale vacía.
 
 ### El dial
 

@@ -387,7 +387,7 @@ class CassetteApplet extends Applet.TextIconApplet {
             const nueva = new PopupMenu.PopupMenuItem("    Nueva emisora…");
             nueva.connect("activate", () => new DialogoEmisora(this).abrir());
             this._seccionEstaciones.addMenuItem(nueva);
-            const reordenar = new PopupMenu.PopupMenuItem("    Reordenar emisoras…");
+            const reordenar = new PopupMenu.PopupMenuItem("    Ordenar y borrar emisoras…");
             reordenar.connect("activate", () => new DialogoReordenar(this).abrir());
             this._seccionEstaciones.addMenuItem(reordenar);
         }
@@ -932,8 +932,9 @@ class DialogoEmisora {
     }
 }
 
-// El modal de "Reordenar emisoras…": las emisoras propias (las de esta PC) con ▲ y ▼ en cada fila; cada clic corre
-// `cassette mover` (que reescribe estaciones.json y le pide a la radio que relea) y la lista se redibuja.
+// El modal de "Ordenar y borrar emisoras…": las emisoras propias (las de esta PC) con ▲, ▼ y ✕ en cada fila. ▲ y ▼ corren
+// `cassette mover`; ✕ pide confirmar en la misma fila y corre `cassette borrar` (los dos reescriben estaciones.json y
+// le piden a la radio que relea), y la lista se redibuja.
 // Compone un ModalDialog en vez de heredarlo, igual que DialogoEmisora.
 class DialogoReordenar {
     constructor(applet) {
@@ -941,10 +942,11 @@ class DialogoReordenar {
         this._nombres = AppletDir.logic.emisorasPropias(applet.estado).slice();
         this._cerrado = false;
         this._ocupado = false;
+        this._confirmando = null;           // la emisora cuya fila pregunta «¿Borrar?»
         this._dialogo = new ModalDialog.ModalDialog({ destroyOnClose: true });
         const caja = this._dialogo.contentLayout;
         caja.set_style("width: 24em; spacing: 8px;");
-        caja.add_child(new St.Label({ text: "Reordenar emisoras", style: "font-weight: bold; font-size: 1.2em;" }));
+        caja.add_child(new St.Label({ text: "Ordenar y borrar emisoras", style: "font-weight: bold; font-size: 1.2em;" }));
         this._filas = new St.BoxLayout({ vertical: true, style: "spacing: 2px;" });
         const lista = new St.ScrollView({ hscrollbar_policy: St.PolicyType.NEVER,
                                           vscrollbar_policy: St.PolicyType.AUTOMATIC,
@@ -975,28 +977,55 @@ class DialogoReordenar {
             this._filas.add_child(new St.Label({ text: "No hay emisoras (¿la radio está corriendo?)" }));
             return;
         }
+        const boton = (texto, activo, alClic) => {
+            const b = new St.Button({ label: texto, style_class: "dialog-button", can_focus: true,
+                                      reactive: activo && !this._ocupado });
+            b.connect("clicked", alClic);
+            return b;
+        };
         for (const fila of AppletDir.logic.filasReordenar(this._nombres)) {
             const caja = new St.BoxLayout({ style: "spacing: 6px;" });
-            caja.add_child(new St.Label({ text: fila.nombre, x_expand: true, y_align: Clutter.ActorAlign.CENTER }));
-            for (const [texto, donde, activa] of [["▲", "arriba", fila.sube], ["▼", "abajo", fila.baja]]) {
-                const boton = new St.Button({ label: texto, style_class: "dialog-button", can_focus: true,
-                                              reactive: activa && !this._ocupado });
-                boton.connect("clicked", () => this._mover(fila.nombre, donde));
-                caja.add_child(boton);
+            if (fila.nombre === this._confirmando) {
+                caja.add_child(new St.Label({ text: AppletDir.logic.textoConfirmarBorrado(fila.nombre), x_expand: true,
+                                              style: "color: #e66;", y_align: Clutter.ActorAlign.CENTER }));
+                caja.add_child(boton("Borrar", true, () => this._borrar(fila.nombre)));
+                caja.add_child(boton("Cancelar", true, () => {
+                    this._confirmando = null;
+                    this._refrescar();
+                }));
+            } else {
+                caja.add_child(new St.Label({ text: fila.nombre, x_expand: true, y_align: Clutter.ActorAlign.CENTER }));
+                caja.add_child(boton("▲", fila.sube, () => this._mover(fila.nombre, "arriba")));
+                caja.add_child(boton("▼", fila.baja, () => this._mover(fila.nombre, "abajo")));
+                caja.add_child(boton("✕", true, () => {
+                    this._confirmando = fila.nombre;
+                    this._error.hide();
+                    this._refrescar();
+                }));
             }
             this._filas.add_child(caja);
         }
     }
 
-    // Mientras corre `cassette mover` (espera el rescan de la radio) y el applet relee el estado, los botones quedan
+    _mover(nombre, donde) {
+        this._confirmando = null;
+        this._correrCassette(AppletDir.logic.argumentosMover(nombre, donde));
+    }
+
+    _borrar(nombre) {
+        this._confirmando = null;
+        this._correrCassette(AppletDir.logic.argumentosBorrar(nombre));
+    }
+
+    // Mientras corre el comando (espera el rescan de la radio) y el applet relee el estado, los botones quedan
     // quietos: sin dos pedidos a la vez. La lista no se supone: sale de lo que la radio contesta, haya andado el comando
     // o no (falló, venció el límite, o la radio ordenó distinto de lo esperado).
-    _mover(nombre, donde) {
+    _correrCassette(argumentos) {
         if (this._ocupado) return;
         this._ocupado = true;
         this._error.hide();
         this._refrescar();
-        this._applet._correr("cassette", AppletDir.logic.argumentosMover(nombre, donde), LIMITE_NUEVA_SEGUNDOS, (r) => {
+        this._applet._correr("cassette", argumentos, LIMITE_NUEVA_SEGUNDOS, (r) => {
             const fallo = (r.error || r.codigo !== 0)
                 ? (r.error || AppletDir.logic.mensajeDeError(r.codigo, r.stdout, r.stderr)) : null;
             this._applet._sondear(() => {

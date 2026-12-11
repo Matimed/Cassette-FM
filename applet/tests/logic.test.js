@@ -742,11 +742,20 @@ test("esEnter: Enter y el Enter del teclado numérico", () => {
   assert.equal(L.esEnter(null), false);
 });
 
-// --- Reordenar emisoras ---
+// --- Ordenar y borrar emisoras ---
 
 test("argumentosMover: el nombre va después de -- (uno que empieza con - no es una opción)", () => {
   assert.deepEqual(L.argumentosMover("-80s-", "arriba"), ["mover", "--", "-80s-", "arriba"]);
   assert.deepEqual(L.argumentosMover("Sing", "abajo"), ["mover", "--", "Sing", "abajo"]);
+});
+
+test("argumentosBorrar: sin preguntar (el diálogo ya confirmó) y el nombre después de --", () => {
+  assert.deepEqual(L.argumentosBorrar("-80s-"), ["borrar", "--si", "--", "-80s-"]);
+  assert.deepEqual(L.argumentosBorrar("Sing"), ["borrar", "--si", "--", "Sing"]);
+});
+
+test("textoConfirmarBorrado: nombra la emisora y avisa que no se deshace", () => {
+  assert.equal(L.textoConfirmarBorrado("Rock"), "¿Borrar «Rock»? No se puede deshacer.");
 });
 
 test("filasReordenar: la primera no sube y la última no baja", () => {
