@@ -29,6 +29,9 @@ la valida con textos fijos de error, contesta enseguida `resultado {ok}` («acep
 llega por el `aviso` del estado y una notificación de escritorio. Son mensajes nuevos que un sitio o una PC viejos ignoran:
 sigue siendo el protocolo 4.
 
+Mutear al locutor: el sitio manda la orden `locutor {id, muteado: bool}` (de `POST /api/locutor`, solo la cuenta) y la PC la cumple
+con `Radio.mutear_locutor` (se recuerda en su estado); el `estado` que manda lleva `locutor_muteado`. Tampoco cambia el protocolo.
+
 Escuchar el receptor por WebRTC: el sitio manda la orden `webrtc {id, sdp, ice_servers}` (la oferta de la web, ya sin trickle, y los
 servidores STUN/TURN que ella usó) y la PC contesta `resultado {ok: true, sdp}` con la respuesta ya con sus candidatos, o
 `{ok: false, error}` con un texto fijo (ver webrtc_pc.py). La negociación puede tardar unos segundos: corre en su propio hilo para
@@ -114,7 +117,7 @@ def mensaje_estado(estado: dict, seq: int, propio: str | None = None, desfase: f
                    invitados: dict[int, int] | None = None) -> dict:
     """Lo mismo que el `/status` de la LAN (con `oyentes`: el sitio elige por eso a qué receptor hablarle), pero
     `iconos` lleva solo la versión de cada logo (el sitio pide los que no tiene). Suma la `sintonia` (de quién es la
-    emisora que suena: la de otra cadena o, si no, la `propio` de esta cuenta), el `desfase_reloj` de esta PC y las conexiones por invitación (`invitados`)."""
+    emisora que suena: la de otra cadena o, si no, la `propio` de esta cuenta), el `desfase_reloj` de esta PC, si el locutor está muteado (`locutor_muteado`) y las conexiones por invitación (`invitados`)."""
     usuario = estado.get("usuario") or propio
     sintonia = {"usuario": usuario, "emisora": estado["estacion"]} if estado.get("estacion") and usuario else None
     iconos = {}
@@ -126,6 +129,7 @@ def mensaje_estado(estado: dict, seq: int, propio: str | None = None, desfase: f
     if "pista_publica" in estado:              # sin tags, la pista es el nombre del archivo: eso no sale de la PC
         publico["pista"] = estado["pista_publica"]
     return {"tipo": "estado", "seq": seq, **publico, "iconos": iconos, "sintonia": sintonia, "desfase_reloj": desfase,
+            "locutor_muteado": estado.get("locutor_muteado") is True,
             "invitados": {str(i): n for i, n in (invitados or {}).items()}}
 
 
@@ -797,7 +801,7 @@ class PuenteSitio:
 
     def _atender(self, ws, mensaje: dict) -> None:
         tipo = mensaje["tipo"]
-        if tipo in ("sintonizar", "siguiente", "anterior", "saltar", "crear_emisora"):
+        if tipo in ("sintonizar", "siguiente", "anterior", "saltar", "crear_emisora", "locutor"):
             self._ordenes.put((ws, mensaje))
         elif tipo == "webrtc":
             self._webrtc_ordenes.put((ws, mensaje, self._reloj()))
@@ -1201,6 +1205,11 @@ class PuenteSitio:
                 self._radio.anterior(oir_aca=False)
             elif tipo == "saltar":
                 self._radio.saltar(oir_aca=False)
+            elif tipo == "locutor":
+                muteado = mensaje.get("muteado")
+                if not isinstance(muteado, bool):
+                    return {"ok": False, "error": "muteado: tiene que ser true o false"}
+                self._radio.mutear_locutor(muteado)
             else:
                 return None
         except SinEstaciones:

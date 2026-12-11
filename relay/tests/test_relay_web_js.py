@@ -101,3 +101,15 @@ def test_el_link_de_la_invitacion_no_sobrevive_al_cerrar_ni_a_cambiar_de_vista_y
     cargar = centro[centro.index("async function cargarConexiones("):centro.index("// Se refresca cada 10 s")]
     assert "secuenciaLista" in cargar
     assert "cargarConexiones()" in centro[centro.index('$("inv-listo").onclick'):]
+
+
+def test_la_casilla_de_mutear_al_locutor_esta_en_el_menu_y_solo_es_de_la_cuenta():
+    """La casilla del menú (y su gemela en la barra de escritorio) manda `POST /api/locutor` a la PC mostrada, se oculta a los
+    invitados y, si la PC la rechaza, vuelve a lo que dice su estado."""
+    html = (WEB / "index.html").read_text(encoding="utf-8")
+    menu = html[html.index('<div id="menu"'):html.index('<section id="entrar"')]
+    assert '<label class="casilla" id="locutor-menu" hidden><input id="locutor-muteado" type="checkbox"> Mutear locutor</label>' in menu
+    assert 'import { puedeMutear, locutorMuteado, cuerpoLocutor } from "/web/locutor.js"' in html
+    assert 'conPc("/api/locutor", pcDe())' in html
+    assert "body.invitado #locutor-menu" in html and "!invitado && puedeMutear(estado)" in html
+    assert (WEB / "locutor.js").is_file()

@@ -214,6 +214,7 @@ class Api:
         r.add_post("/api/siguiente", self.siguiente)
         r.add_post("/api/anterior", self.anterior)
         r.add_post("/api/saltar", self.saltar)
+        r.add_post("/api/locutor", self.locutor)
         r.add_get("/api/escuchar", self.escuchar)
         r.add_get("/api/icono/{resto:.+}", self.icono)
         r.add_post("/api/links/pc", self.link_pc)
@@ -824,6 +825,18 @@ class Api:
     async def saltar(self, request: web.Request) -> web.Response:
         _, error = await _json(request)
         return error or await self._orden(request, "saltar")
+
+    async def locutor(self, request: web.Request) -> web.Response:
+        """Mutear o no las voces del locutor en esa PC (`{"muteado": bool}`). Solo la cuenta: no está en lo que abre la
+        cookie de invitado, así que un invitado (con o sin control) recibe 403 antes de llegar acá (oye lo mismo que suena
+        en esa PC)."""
+        cuerpo, error = await _json(request)
+        if error is not None:
+            return error
+        muteado = cuerpo.get("muteado")
+        if not isinstance(muteado, bool):
+            return _error(400, "muteado: tiene que ser true o false")
+        return await self._orden(request, "locutor", muteado=muteado)
 
     # --- logos ---
 

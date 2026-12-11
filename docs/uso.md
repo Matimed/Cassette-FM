@@ -28,6 +28,7 @@ teléfono o los auriculares) o bajar el volumen a 0 es dejar de escuchar: cierra
 | `cassette rescan` | vuelve a leer `estaciones.json` y la música de cada emisora |
 | `cassette stop` / `start` | apaga o levanta todo (radio, Soloist, DJ y el contenedor de Ollama); `stop` libera la memoria, sobre todo la del DJ |
 | `cassette serve` | levanta el servicio a mano (sin systemd) |
+| `cassette locutor mutear` / `desmutear` | no oír (o volver a oír) las voces del locutor en esta radio; se recuerda al reiniciar y también se cambia desde la web (ver [`dj.md`](dj.md#mutear-al-locutor)) |
 | `cassette dj limpiar [emisora]` | vacía las intervenciones reservadas del DJ (de todas las emisoras o de una), borra sus clips y cancela el pedido en curso, sin parar la radio (no toca la voz que está sonando; ver [`dj.md`](dj.md#limpiar-el-dj)) |
 
 Los comandos de emisoras ([`nueva`, `borrar`, `renombrar`, `mover`, `icono`](#emisoras)), de Spotify

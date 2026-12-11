@@ -224,6 +224,8 @@ class Radio:
         reproductor.al_salto = self._al_salto
         reproductor.al_corte_de_pedido = self._al_corte_de_pedido
         self._poner_volumen(estado.volumen)
+        if dj is not None and estado.locutor_muteado:
+            dj.silenciar(True)             # el muteo sobrevive al reinicio
         if router is not None:
             try:
                 self._aplicar_monitor(estado.monitor_local)
@@ -644,6 +646,18 @@ class Radio:
                 self._poner_monitor(False)
             return activo
 
+    def mutear_locutor(self, muteado: bool) -> bool:
+        """Mutear (o no) las voces del locutor en esta radio (todas sus emisoras): se recuerda en el estado y, si estaba hablando,
+        la voz se corta. Las voces siguen registrándose y agendándose, así que al desmutear vuelve a hablar en la siguiente."""
+        muteado = bool(muteado)
+        with self._lock:
+            self._estado.locutor_muteado = muteado
+            self._guardar(self._estado)
+        if self._dj is not None:
+            self._dj.silenciar(muteado)
+        self._avisar_cambio()
+        return muteado
+
     def _retomar_ajena(self, oir_aca: bool = True, escuchar_aca: bool = False) -> None:
         """Con el lock tomado: vuelve a sintonizar la ajena recordada."""
         usuario, estacion, ajuste = self._ajena
@@ -695,6 +709,7 @@ class Radio:
                 "fuera_del_aire": self._fuera_del_aire and self.encendida and self._ajena is not None,
                 "spotify": bool(self._puede_spotify()),
                 "webrtc": bool(self.webrtc()),
+                "locutor_muteado": self._estado.locutor_muteado,
             } | ({"monitor_local": self._router.local_monitor_enabled, "oyentes": self.oyentes(),
                   "oyentes_red": self.oyentes_red()} if self._router is not None else {})
 

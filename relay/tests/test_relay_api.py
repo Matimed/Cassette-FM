@@ -285,7 +285,7 @@ def test_cerrar_sesiones_desde_la_pc(relay):
 
 @pytest.mark.parametrize("metodo, ruta", [
     ("GET", "/api/estado"), ("POST", "/api/sintonizar"), ("POST", "/api/siguiente"), ("POST", "/api/anterior"),
-    ("POST", "/api/saltar"),
+    ("POST", "/api/saltar"), ("POST", "/api/locutor"),
     ("GET", "/api/escuchar?calidad=64"), ("GET", "/api/icono/ana/A"), ("POST", "/api/links/pc"),
     ("DELETE", "/api/pcs/1"), ("POST", "/api/salir"), ("GET", "/api/cadenas"), ("GET", "/api/presencia"),
 ])
@@ -425,6 +425,74 @@ def test_saltar_va_al_receptor_como_siguiente(relay):
     otra = entrar(relay, registrar(relay, "beto"))
     assert relay.pedir("POST", f"/api/saltar?pc={pc}", {}, otra)[0] == 404
     assert relay.pedir("POST", "/api/saltar", {}, otra)[0] == 503
+
+
+def test_locutor_va_al_receptor_con_el_muteo(relay):
+    token = registrar(relay, "ana")
+    sesion = entrar(relay, token)
+    ws = pc_en_linea(relay, token)
+    for muteado in (True, False):
+        hilo = _contestar(ws, "locutor")
+        assert relay.pedir("POST", "/api/locutor", {"muteado": muteado}, sesion)[0] == 200
+        hilo.hilo.join(2)
+        assert hilo.recibido["tipo"] == "locutor" and hilo.recibido["muteado"] is muteado
+    pc = relay.en_loop(lambda: relay.app[CUENTAS].pc_de_token(token)).id
+    otra = entrar(relay, registrar(relay, "beto"))
+    assert relay.pedir("POST", f"/api/locutor?pc={pc}", {"muteado": True}, otra)[0] == 404
+    assert relay.pedir("POST", "/api/locutor", {"muteado": True}, otra)[0] == 503
+
+
+def test_locutor_con_un_cuerpo_invalido_da_400_y_no_llega_a_la_pc(relay):
+    token = registrar(relay, "ana")
+    sesion = entrar(relay, token)
+    ws = pc_en_linea(relay, token)
+    for cuerpo in ({}, {"muteado": "si"}, {"muteado": 1}, {"muteado": None}, {"muteado": [True]}):
+        r = relay.pedir("POST", "/api/locutor", cuerpo, sesion)
+        assert r[0] == 400 and "error" in _json(r), cuerpo
+    assert relay.pedir("POST", "/api/locutor", b'{"muteado": true}', {**sesion, "Content-Type": "text/plain"})[0] == 415
+    with pytest.raises(AssertionError):
+        recibir_tipo(ws, "locutor", timeout=0.3)          # nada llegó a la PC
+
+
+def test_locutor_sin_receptor_503(relay):
+    sesion = entrar(relay, registrar(relay, "ana"))
+    r = relay.pedir("POST", "/api/locutor", {"muteado": True}, sesion)
+    assert (r[0], _json(r)) == (503, {"error": "la radio está fuera de línea"})
+
+
+@pytest.mark.parametrize("control", [False, True])
+def test_un_invitado_no_puede_mutear_el_locutor(relay, control):
+    token = registrar(relay, "ana")
+    sesion = entrar(relay, token)
+    ws = pc_en_linea(relay, token)
+    status, _, cuerpo = relay.pedir("POST", "/api/invitaciones", {"nombre": "Asado", "control": control,
+                                                                   "duracion": "6h"}, sesion)
+    assert status == 201
+    secreto = json.loads(cuerpo)["link"].rsplit("/invitado/", 1)[1]
+    status, headers, _ = relay.pedir("POST", "/invitado", urllib.parse.urlencode({"secreto": secreto}).encode(),
+                                     {"Content-Type": "application/x-www-form-urlencoded"})
+    assert status == 303
+    invitado = {"Cookie": headers["Set-Cookie"].split(";", 1)[0]}
+    status, _, datos = relay.pedir("POST", "/api/locutor", {"muteado": True}, invitado)
+    assert status == 403 and json.loads(datos) == {"error": "una invitación no permite esto"}
+    with pytest.raises(AssertionError):
+        recibir_tipo(ws, "locutor", timeout=0.3)          # nada llegó a la PC
+
+
+def test_estado_radio_lleva_locutor_muteado_solo_si_es_verdadero(relay):
+    token = registrar(relay, "ana")
+    sesion = entrar(relay, token)
+
+    def radio():
+        return _json(relay.pedir("GET", "/api/estado", headers=sesion))["receptor"]["radio"]
+
+    ws = pc_en_linea(relay, token, estacion="Rock", locutor_muteado=True)
+    assert radio()["locutor_muteado"] is True
+    ws.send(json.dumps(estado(seq=2, estacion="Jazz", locutor_muteado=False)))
+    assert esperar(lambda: radio()["estacion"] == "Jazz") and radio()["locutor_muteado"] is False
+    ws.send(json.dumps(estado(seq=3, estacion="Pop", locutor_muteado="sí")))      # lo que no es un booleano no sale a la web
+    assert esperar(lambda: radio()["estacion"] == "Pop") and radio()["locutor_muteado"] is False
+    ws.close()
 
 
 def test_orden_rechazada_e_invalida(relay):

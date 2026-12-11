@@ -1042,6 +1042,8 @@ class Receptor:
             nuevo["fuera_del_aire"] = nuevo["fuera_del_aire"] is True
         if "webrtc" in nuevo:                                # solo `true` lo anuncia
             nuevo["webrtc"] = nuevo["webrtc"] is True
+        if "locutor_muteado" in nuevo:                       # idem: solo `true` es muteado
+            nuevo["locutor_muteado"] = nuevo["locutor_muteado"] is True
         if "spotify" in nuevo:                               # solo `false` lo apaga: una PC vieja no lo manda y se ve con Spotify
             nuevo["spotify"] = nuevo["spotify"] is not False
         if "desfase_reloj" in nuevo:

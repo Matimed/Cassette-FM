@@ -177,6 +177,9 @@ def _armar_parser() -> argparse.ArgumentParser:
                    help="el módulo de Waybar: escribe una línea JSON cada vez que cambia lo que suena (lo corre Waybar)")
     vol = sub.add_parser("vol", parents=[comun], help="volumen: N, +N o -N")
     vol.add_argument("valor")
+    locutor = sub.add_parser("locutor", parents=[comun],
+                             help="mutea o desmutea las voces del locutor en esta radio (se recuerda al reiniciar)")
+    locutor.add_argument("accion", choices=["mutear", "desmutear"])
     nueva = sub.add_parser("nueva", parents=[comun],
                            help="crea una emisora con una playlist de Spotify o una carpeta de música y la sintoniza")
     nueva.add_argument("nombre", nargs="?", help="el nombre de la emisora (entre comillas si tiene espacios)")
@@ -612,6 +615,10 @@ def _ejecutar(args, puerto: int) -> None:
         _modulo_waybar(puerto)
     elif args.comando == "dj":
         _ejecutar_dj(args, puerto)
+    elif args.comando == "locutor":
+        mutear = args.accion == "mutear"
+        _llamar(puerto, "POST", "/locutor", {"muteado": mutear})
+        print("Locutor muteado." if mutear else "Locutor activado.")
     elif args.comando == "vol":
         v = args.valor
         try:

@@ -32,6 +32,7 @@ class Locutor:
         self._sesion = 0                         # invalida temporizadores de sintonías anteriores
         self._volumen: int | None = None
         self._hablando = False
+        self._muteado = False                    # no dispara ninguna voz (el registro y las agendas siguen su curso)
         self._entrada: int | None = None         # id de la entrada de mpv que está sonando
         self._cfg_actual: ConfigDJ | None = None
         self._estacion_voz: str | None = None    # estación de la intervención que suena
@@ -45,6 +46,19 @@ class Locutor:
     @property
     def hablando(self) -> bool:
         return self._hablando
+
+    @property
+    def muteado(self) -> bool:
+        return self._muteado
+
+    def silenciar(self, muteado: bool) -> None:
+        """Mutear es no oír las voces en esta PC: no se dispara ninguna (ni se toca el volumen de la música), pero siguen
+        registrándose y agendándose (al desmutear vuelve a hablar en la siguiente). Si está hablando, corta la voz y devuelve
+        la música."""
+        with self._lock:
+            self._muteado = bool(muteado)
+            if self._muteado:
+                self._cortar()
 
     def registrar(self, i: Intervencion) -> None:
         cfg = self._configuracion(i.estacion)
@@ -252,6 +266,9 @@ class Locutor:
 
     def _hablar(self, i: Intervencion, desde: float) -> None:
         cfg = self._configuracion(i.estacion)
+        if self._muteado:
+            self._sonadas.add(i.id)      # callada a propósito: que al vencer no se avise como una voz perdida
+            return
         if self._hablando or self._volumen == 0 or i.duracion - desde < cfg.minimo_restante_segundos:
             return
         self._reproducidas.add(i.id)

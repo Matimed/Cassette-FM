@@ -153,6 +153,11 @@ class RadioFalsa:
             raise self.falla
         self.ordenes.append(("saltar", oir_aca))
 
+    def mutear_locutor(self, muteado):
+        self.ordenes.append(("mutear_locutor", muteado))
+        self.cambiar(locutor_muteado=muteado)
+        return muteado
+
 
 class EsperaCorta(Espera):
     def __init__(self):
@@ -213,8 +218,14 @@ def test_estado_sin_volumen_ni_rutas(relay, armar, tmp_path):
 def test_mensaje_estado_tiene_los_campos_del_status_de_la_lan_con_oyentes():
     m = mensaje_estado(RadioFalsa().estado() | {"oyentes": 2, "oyentes_red": 1}, 7)
     assert set(m) == {"tipo", "seq", "encendida", "estacion", "pista", "estaciones", "fuente", "segundo", "oyentes",
-                      "iconos", "sintonia", "desfase_reloj", "aviso", "fuera_del_aire", "spotify", "webrtc", "invitados"}
+                      "iconos", "sintonia", "desfase_reloj", "aviso", "fuera_del_aire", "spotify", "webrtc", "invitados", "locutor_muteado"}
     assert m["seq"] == 7 and m["oyentes"] == 2 and m["invitados"] == {}
+
+
+def test_mensaje_estado_lleva_si_el_locutor_esta_muteado():
+    assert mensaje_estado(RadioFalsa().estado() | {"locutor_muteado": True}, 1)["locutor_muteado"] is True
+    assert mensaje_estado(RadioFalsa().estado() | {"locutor_muteado": False}, 1)["locutor_muteado"] is False
+    assert mensaje_estado(RadioFalsa().estado(), 1)["locutor_muteado"] is False      # una radio sin el campo
 
 
 def test_mensaje_estado_lleva_fuera_del_aire():
@@ -324,6 +335,29 @@ def test_saltar_responde_como_siguiente(relay, armar):
     relay.mandar(c, {"tipo": "saltar", "id": 7})
     assert relay.recibir_tipo(c, "resultado") == {"tipo": "resultado", "id": 7, "ok": True}
     assert radio.ordenes == [("saltar", False)]
+
+
+def test_locutor_muteado_manda_la_orden_a_la_radio_y_el_estado_lo_refleja(relay, armar):
+    radio = RadioFalsa()
+    armar(radio)
+    c = relay.control()
+    relay.mandar(c, {"tipo": "locutor", "id": 3, "muteado": True})
+    assert relay.recibir_tipo(c, "resultado") == {"tipo": "resultado", "id": 3, "ok": True}
+    assert radio.ordenes == [("mutear_locutor", True)]
+    assert relay.recibir_tipo(c, "estado")["locutor_muteado"] is True
+    relay.mandar(c, {"tipo": "locutor", "id": 4, "muteado": False})
+    assert relay.recibir_tipo(c, "resultado")["id"] == 4
+    assert radio.ordenes[-1] == ("mutear_locutor", False)
+
+
+@pytest.mark.parametrize("muteado", [None, "si", 1, [True]])
+def test_locutor_con_un_muteado_que_no_es_booleano_se_rechaza(relay, armar, muteado):
+    radio = RadioFalsa()
+    armar(radio)
+    c = relay.control()
+    relay.mandar(c, {"tipo": "locutor", "id": 5, "muteado": muteado})
+    resultado = relay.recibir_tipo(c, "resultado")
+    assert resultado["ok"] is False and resultado["error"] and radio.ordenes == []
 
 
 def test_saltar_con_la_radio_apagada_responde_con_el_error(relay, armar):

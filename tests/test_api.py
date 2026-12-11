@@ -65,6 +65,10 @@ class RadioFalsa:
         self._hacer("monitor", activo)
         return activo
 
+    def mutear_locutor(self, muteado):
+        self._hacer("mutear_locutor", muteado)
+        return muteado
+
     def volumen(self, valor=None, delta=None):
         self._hacer("volumen", valor=valor, delta=delta)
         return 0
@@ -331,6 +335,18 @@ def test_post_monitor_prende_y_apaga(servidor):
 @pytest.mark.parametrize("cuerpo", [{}, {"activo": "si"}, {"activo": 1}, {"activo": None}])
 def test_post_monitor_invalido_400(servidor, cuerpo):
     assert pedir(servidor, "POST", "/monitor", cuerpo)[0] == 400
+    assert servidor.radio.llamadas == []
+
+
+def test_post_locutor_mutea_y_desmutea(servidor):
+    assert pedir(servidor, "POST", "/locutor", {"muteado": True})[0] == 200
+    assert pedir(servidor, "POST", "/locutor", {"muteado": False})[0] == 200
+    assert servidor.radio.llamadas == [("mutear_locutor", (True,), {}), ("mutear_locutor", (False,), {})]
+
+
+@pytest.mark.parametrize("cuerpo", [{}, {"muteado": "si"}, {"muteado": 1}, {"muteado": None}])
+def test_post_locutor_invalido_400(servidor, cuerpo):
+    assert pedir(servidor, "POST", "/locutor", cuerpo)[0] == 400
     assert servidor.radio.llamadas == []
 
 

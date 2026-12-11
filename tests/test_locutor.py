@@ -738,3 +738,60 @@ def test_vaciar_no_borra_el_clip_de_una_voz_compartida_fuera_del_directorio(mund
     mundo.locutor.registrar(voz)
     quitadas, clips, _ = mundo.locutor.vaciar("E")
     assert quitadas == [voz] and clips == 0 and audio.exists()      # el archivo es del DJ compartido
+
+
+# --- muteo: la voz no suena en esta PC, pero el registro y la agenda siguen ---
+
+def test_muteado_no_habla_ni_baja_la_musica_al_registrar_con_la_ventana_activa(mundo):
+    mundo.locutor.silenciar(True)
+    mundo.locutor.al_sintonizar("E")
+    mundo.locutor.registrar(mundo.iv(T0 - 3))
+    assert mundo.voz.cargas() == [] and not mundo.locutor.hablando
+    assert mundo.musica.llamadas == []                  # tampoco toca el volumen de la música
+    assert len(mundo.locutor.vigentes()) == 1           # sigue registrada
+
+
+def test_muteado_no_habla_ni_baja_la_musica_al_sintonizar_con_la_ventana_activa(mundo):
+    mundo.locutor.silenciar(True)
+    mundo.locutor.registrar(mundo.iv(T0 - 3))
+    mundo.locutor.al_sintonizar("E")
+    assert mundo.voz.cargas() == [] and mundo.musica.llamadas == []
+
+
+def test_muteado_no_habla_ni_baja_la_musica_por_el_anclaje_al_tema(mundo):
+    mundo.locutor.silenciar(True)
+    mundo.locutor.al_sintonizar("E")
+    mundo.locutor.registrar(mundo.iv(T0 + 0.3))
+    mundo.locutor.pista_iniciada(Pista(Path("/m/t.mp3"), 200.0, "t"), "E")
+    time.sleep(0.5)
+    assert mundo.voz.cargas() == [] and mundo.musica.llamadas == []
+
+
+def test_muteado_no_avisa_que_la_voz_vencio_sin_sonar(mundo, caplog):
+    caplog.set_level(logging.WARNING, logger="cassette_fm")
+    mundo.locutor.silenciar(True)
+    mundo.locutor.al_sintonizar("E")
+    mundo.locutor.registrar(mundo.iv(T0 - 1, dur=8.0))
+    mundo.reloj.t = T0 + 200
+    assert mundo.locutor.vigentes() == []
+    assert "sin sonar" not in caplog.text
+
+
+def test_mutear_mientras_habla_corta_la_voz_y_restaura_la_musica(mundo):
+    mundo.locutor.al_sintonizar("E")
+    mundo.locutor.registrar(mundo.iv(T0 - 1))
+    assert mundo.locutor.hablando
+    mundo.locutor.silenciar(True)
+    assert (("stop",), {}) in mundo.voz.comandos
+    assert mundo.musica.llamadas[-1] == (1.0, 0.01) and not mundo.locutor.hablando
+    assert mundo.locutor.muteado is True
+
+
+def test_desmutear_vuelve_a_hablar_en_la_siguiente(mundo):
+    mundo.locutor.silenciar(True)
+    mundo.locutor.al_sintonizar("E")
+    mundo.locutor.registrar(mundo.iv(T0 + 20))
+    mundo.locutor.silenciar(False)
+    mundo.locutor.pista_iniciada(Pista(Path("/m/t.mp3"), 200.0, "t"), "E")
+    assert esperar(lambda: mundo.voz.cargas())
+    assert mundo.locutor.muteado is False

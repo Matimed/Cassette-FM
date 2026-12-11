@@ -9,7 +9,7 @@ import urllib.request
 import pytest
 
 from cassette_fm import cli, servicio
-from cassette_fm.config import Config, Rutas
+from cassette_fm.config import Config, Rutas, cargar_estado
 from cassette_fm.servicio import servir
 
 
@@ -194,6 +194,29 @@ def test_con_el_dj_activo_y_url_el_dj_compartido_lleva_cliente(tmp_path, dir_cor
     try:
         esperar_servicio(puerto)
         assert len(creados) == 1 and creados[0] is not None
+    finally:
+        parar.set()
+        hilo.join(5)
+
+
+def test_el_locutor_muteado_se_recuerda_entre_arranques_aun_con_el_dj_apagado(tmp_path, dir_corto):
+    puerto = puerto_libre()
+    rutas, parar, hilo = _arrancar(tmp_path, dir_corto, Config(raiz_musica=tmp_path / "x", puerto=puerto, avisos=False))
+    try:
+        assert esperar_servicio(puerto)["locutor_muteado"] is False
+        assert llamar(puerto, "POST", "/locutor", {"muteado": True})["locutor_muteado"] is True
+    finally:
+        parar.set()
+        hilo.join(5)
+    assert cargar_estado(rutas.estado).locutor_muteado is True
+    puerto = puerto_libre()
+    parar = threading.Event()
+    hilo = threading.Thread(target=servir, kwargs=dict(
+        config=Config(raiz_musica=tmp_path / "x", puerto=puerto, avisos=False), rutas=rutas, parar=parar,
+        extra_args_mpv=["--ao=null"]), daemon=True)
+    hilo.start()
+    try:
+        assert esperar_servicio(puerto)["locutor_muteado"] is True
     finally:
         parar.set()
         hilo.join(5)

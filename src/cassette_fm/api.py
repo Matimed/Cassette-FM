@@ -143,7 +143,7 @@ def crear_servidor(radio, host: str = "127.0.0.1", puerto: int = 7710,
 
         def do_POST(self):
             ruta = self.path.lstrip("/")
-            if ruta not in ACCIONES + ("sintonizar", "api/sintonizar", "volumen", "monitor", "dj/probar", "dj/pedir", "dj/modo", "dj/limpiar"):
+            if ruta not in ACCIONES + ("sintonizar", "api/sintonizar", "volumen", "monitor", "locutor", "dj/probar", "dj/pedir", "dj/modo", "dj/limpiar"):
                 self._error(404, f"ruta desconocida: {self.path}")
                 return
             respuesta = None
@@ -167,6 +167,10 @@ def crear_servidor(radio, host: str = "127.0.0.1", puerto: int = 7710,
                     if not isinstance(datos.get("activo"), bool):
                         raise _SolicitudInvalida("falta 'activo' (true o false)")
                     radio.monitor(datos["activo"])
+                elif ruta == "locutor":
+                    if not isinstance(datos.get("muteado"), bool):
+                        raise _SolicitudInvalida("falta 'muteado' (true o false)")
+                    radio.mutear_locutor(datos["muteado"])
                 elif ruta == "volumen":
                     valor, delta = datos.get("valor"), datos.get("delta")
                     if valor is None and delta is None:

@@ -40,7 +40,7 @@ max = 5
 y `systemctl --user restart cassette-fm`. `activo` es «esta PC fabrica voces»: con `activo = false` no hay planificador ni
 se le pide nada al servicio DJ (ni para las emisoras propias ni para las de otros), pero el locutor y el segundo mpv (el de
 la voz, que no arranca hasta el primer clip) siguen armados, así que se oyen las voces que fabrican otras PCs en las emisoras
-compartidas.
+compartidas. Para no oír al locutor, mutealo (abajo).
 
 Lo de cada emisora va en su `"dj"` de `estaciones.json` (solo pisa lo que dice):
 
@@ -90,6 +90,17 @@ y los `.wav` de `~/.cache/cassette-fm/dj`.
   servicio DJ: un pedido que ya estaba en marcha allá no se cancela (lo termina el servicio y nadie lo recoge: el planificador ya no lo
   tiene guardado).
 - Termina con un resumen: `Se limpiaron 3 intervenciones y 3 clips de todas las emisoras.`
+
+## Mutear al locutor
+
+Mutear es **no oír las voces del locutor en esta radio** (en todas sus emisoras): no se dispara ninguna ni se baja la música
+(si está hablando en ese momento, se corta y la música vuelve a su nivel), pero el DJ sigue trabajando y registrando lo que
+viene, así que al desmutear vuelve a hablar en la siguiente. Es de la PC, no de la configuración: se recuerda en su estado
+(`estado.json`) y sobrevive a un reinicio. Quien escucha por invitación oye lo mismo que suena en esa PC, así que no puede mutear.
+
+- **Desde la web:** la casilla «Mutear locutor» del menú ☰ (en la computadora, también en la barra de abajo). Es de la cuenta
+  (un invitado no la ve) y actúa sobre la PC que la web está mostrando.
+- **Desde la terminal:** `cassette locutor mutear` y `cassette locutor desmutear`.
 
 ## Parámetros de `[dj]`
 
@@ -151,7 +162,7 @@ los hechos verificados y, además, el resumen de Wikipedia del artista.
   directo con el servicio.)
 - **`apagado` sí se guarda** (vive en la radio): descarta lo que había reservado y deja de pedir clips; el servicio DJ,
   sin trabajo, suelta la voz de la memoria a los `descargar_tras_minutos` y Ollama descarga el modelo a los 5 minutos.
-  Para que esta PC no fabrique nunca: `[dj] activo = false` (igual oye las voces que fabrican otros).
+  Para que esta PC no fabrique nunca: `[dj] activo = false` (igual oye las voces que fabrican otros; para no oírlas, mutear).
 - En modo `plantillas` no se hace ningún pedido al LLM ni a Wikipedia.
 - Si el LLM no responde, tarda de más o su frase no pasa la verificación (año o cifra inventados, nombres que no están
   en los hechos, enlaces…), esa frase sale por plantillas.

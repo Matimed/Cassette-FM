@@ -44,6 +44,9 @@
   #menu button:active { background: #ffffff1a; }
   #menu button.sel { color: var(--acento); }
   #menu button.sel::after { content: "✓"; }
+  #menu label.casilla { display: flex; align-items: center; gap: calc(10 * var(--u)); padding: calc(11 * var(--u)) calc(10 * var(--u)); border-radius: calc(10 * var(--u)); cursor: pointer; }
+  #menu label.casilla:active { background: #ffffff1a; }
+  #menu label.casilla input, #locutor-barra input { width: auto; margin: 0; padding: 0; accent-color: var(--acento); }
   #menu hr { border: 0; border-top: 1px solid #ffffff1f; margin: calc(6 * var(--u)) calc(4 * var(--u)); }
 
   #radio { width: min(calc(860 * var(--u)), 100%); display: flex; flex-direction: column; align-items: center; gap: calc(18 * var(--u)); }
@@ -134,6 +137,8 @@
   #pcs .pc button.peligro { background: #b3403a; color: #fff; }
   #sumar-btn, #nueva-btn, #conexiones-btn { padding: calc(9 * var(--u)) calc(16 * var(--u)); border-radius: calc(99 * var(--u)); background: #ffffff12; font-size: .85rem; color: var(--tenue); }
   #sumar-btn:hover, #nueva-btn:hover, #conexiones-btn:hover { background: #ffffff26; color: #fff; }
+  #locutor-barra { display: flex; align-items: center; gap: calc(8 * var(--u)); padding: calc(9 * var(--u)) calc(16 * var(--u)); border-radius: calc(99 * var(--u)); background: #ffffff12; font-size: .85rem; color: var(--tenue); cursor: pointer; }
+  #locutor-barra:hover { background: #ffffff26; color: #fff; }
   #sumar, #nueva, #conexiones { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 50; width: min(calc(400 * var(--u)), 92vw); display: flex; flex-direction: column; gap: calc(12 * var(--u));
     padding: calc(22 * var(--u)); border-radius: calc(20 * var(--u)); background: rgba(28, 28, 36, .96); backdrop-filter: blur(calc(14 * var(--u))); -webkit-backdrop-filter: blur(calc(14 * var(--u))); box-shadow: 0 calc(10 * var(--u)) calc(40 * var(--u)) #000a; }
   #nueva, #conexiones { max-height: 92vh; overflow-y: auto; }
@@ -204,7 +209,7 @@
   #cartel-invitado { font-size: .8rem; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--acento); text-align: center; overflow-wrap: anywhere; }
   #franja-invitado { padding: calc(8 * var(--u)) calc(16 * var(--u)); border-radius: calc(12 * var(--u)); font-size: .85rem; text-align: center; max-width: 100%; background: #d9822b33; color: #ffd9a8; overflow-wrap: anywhere; }
   body.invitado #cal-web, body.invitado #cal-menu, body.invitado #cal-titulo, body.invitado #sumar-btn, body.invitado #sumar-menu, body.invitado #nueva-btn, body.invitado #nueva-menu,
-  body.invitado #conexiones-btn, body.invitado #conexiones-menu, body.invitado #pcs, body.invitado #salir, body.invitado #salir-menu, body.invitado #trafico-pie, body.invitado #piezas-pie { display: none; }
+  body.invitado #conexiones-btn, body.invitado #conexiones-menu, body.invitado #locutor-menu, body.invitado #locutor-barra, body.invitado #pcs, body.invitado #salir, body.invitado #salir-menu, body.invitado #trafico-pie, body.invitado #piezas-pie { display: none; }
   body.sin-control #anterior, body.sin-control #siguiente { display: none; }
   body.sin-control #fila { cursor: default; }
   body.invitado #app { justify-content: safe center; }
@@ -252,6 +257,7 @@
     <button id="conexiones-menu">Conexiones</button>
     <button id="sumar-menu">Sumar una PC</button>
     <button id="nueva-menu" hidden>Nueva emisora…</button>
+    <label class="casilla" id="locutor-menu" hidden><input id="locutor-muteado" type="checkbox"> Mutear locutor</label>
     <hr>
     <div id="trafico-menu" hidden></div>
     <div id="piezas-menu" hidden></div>
@@ -344,6 +350,7 @@
       <button id="conexiones-btn">Conexiones</button>
       <button id="sumar-btn">Sumar una PC</button>
       <button id="nueva-btn" hidden>Nueva emisora…</button>
+      <label id="locutor-barra" hidden><input id="locutor-muteado-barra" type="checkbox"> Mutear locutor</label>
     </div>
     <div id="pcs" hidden></div>
     <div id="trafico-pie" hidden></div>
@@ -357,6 +364,7 @@
 
 <script type="module">
 import { cadenaDeRuta, filasAhora, rotuloCadena, emisorasDelDial, esLaQueSuena, puedeSintonizar, textoOyentes, disponible, SOLO_PREMIUM, textoTrafico, textoPiezas, textoPista, avisoNuevo, conPc, crearVigia, WEBRTC_EN_IOS, esIos, usarWebrtc, esperaReintento, textoVence, AVISO_IOS_INVITADO, DURACIONES_INVITACION, filaInvitacion, cuerpoInvitacion, conStereo, esperarCandidatos, textoVia, accionPorVolumen, volumenAlEscuchar, esPausaDeAfuera, puedeSaltar, vocesDeIdioma, cuerpoNuevaEmisora, hayPublicadora, textoCreando, wavSilencio } from "/web/social.js";
+import { puedeMutear, locutorMuteado, cuerpoLocutor } from "/web/locutor.js";
 
 const $ = (id) => document.getElementById(id);
 const audio = $("audio"), fila = $("fila");
@@ -929,6 +937,36 @@ async function saltarTema() {
   } catch { pararEstatica(); }
   saltando = false;
 }
+// Mutear al locutor: es de esa PC (la que la página muestra), vale para todas sus emisoras y se guarda en ella. La casilla sigue a lo
+// que dice su estado; lo que la PC acaba de aceptar se muestra enseguida, hasta que su estado lo confirme (llega un poco después
+// del resultado de la orden).
+let muteando = false, muteoPendiente = null;
+function muteoMostrado() {
+  const real = locutorMuteado(estado);
+  if (muteoPendiente) {
+    if (real === muteoPendiente.valor || Date.now() > muteoPendiente.hasta) muteoPendiente = null; else return muteoPendiente.valor;
+  }
+  return real;
+}
+function pintarLocutor() {
+  const ver = !invitado && puedeMutear(estado), valor = muteoMostrado();
+  $("locutor-menu").hidden = $("locutor-barra").hidden = !ver;
+  $("locutor-muteado").checked = $("locutor-muteado-barra").checked = ver && valor;
+  $("locutor-muteado").disabled = $("locutor-muteado-barra").disabled = muteando;
+}
+async function mutarLocutor(muteado) {
+  if (muteando || !puedeMutear(estado)) { pintarLocutor(); return; }
+  muteando = true; pintarLocutor();
+  try {
+    const r = await api("POST", conPc("/api/locutor", pcDe()), cuerpoLocutor(muteado));
+    if (r.ok) muteoPendiente = { valor: muteado, hasta: Date.now() + 5000 };
+    else aviso(await mensajeDe(r));          // la casilla vuelve a lo que dice la PC
+  } catch { aviso("No se pudo cambiar el locutor"); }
+  muteando = false; pintarLocutor();
+  if (muteoPendiente) actualizar();
+}
+$("locutor-muteado").onchange = (e) => mutarLocutor(e.target.checked);
+$("locutor-muteado-barra").onchange = (e) => mutarLocutor(e.target.checked);
 function volverAlServidor() { const radio = radioDe(), i = radio ? nombres.indexOf(radio.estacion) : -1; if (i >= 0) irA(i); }
 
 /* ---------- gestos ---------- */
@@ -1427,6 +1465,7 @@ async function actualizar(primera) {
     if (ap.texto) aviso(ap.texto);
   }
   pintarReproduccion();
+  pintarLocutor();
   iniciarSocial();
   mostrada = -1; alCambiarMostrada();
 }

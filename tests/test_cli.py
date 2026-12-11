@@ -67,6 +67,10 @@ class RadioFalsa:
     def alternar(self): self._hacer("alternar")
     def rescan(self): self._hacer("rescan")
 
+    def mutear_locutor(self, muteado):
+        self._hacer("mutear_locutor", muteado)
+        return muteado
+
     def volumen(self, valor=None, delta=None):
         self._hacer("volumen", valor=valor, delta=delta)
 
@@ -124,6 +128,14 @@ def test_tune_con_acentos(servicio):
 def test_vol_relativo_y_absoluto(servicio, arg, esperado):
     assert main(["vol", arg, "--puerto", servicio.puerto]) == 0
     assert servicio.radio.llamadas == [("volumen", (), esperado)]
+
+
+@pytest.mark.parametrize("accion,muteado,texto", [("mutear", True, "Locutor muteado."),
+                                                   ("desmutear", False, "Locutor activado.")])
+def test_locutor_mutear_y_desmutear(servicio, capsys, accion, muteado, texto):
+    assert main(["locutor", accion, "--puerto", servicio.puerto]) == 0
+    assert servicio.radio.llamadas == [("mutear_locutor", (muteado,), {})]
+    assert capsys.readouterr().out.strip() == texto
 
 
 def test_list_marca_la_actual(servicio, capsys):

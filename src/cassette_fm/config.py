@@ -112,6 +112,7 @@ class Estado:
     estacion: str | None = None
     volumen: int = 70
     monitor_local: bool = True    # con el bus de audio: si la radio se escucha en los parlantes de esta PC
+    locutor_muteado: bool = False   # no se oyen las voces del locutor en esta radio (lo cambia la web o `cassette locutor`)
     # por emisora: {"corrimiento": s, "pedidos": [{"inicio", "uri", "ruta", "duracion", "titulo", ...}]}
     agendas: dict[str, dict] = field(default_factory=dict)
 
@@ -491,7 +492,8 @@ def cargar_estado(archivo: Path) -> Estado:
         agendas = {str(n): {"corrimiento": float(a["corrimiento"]), "pedidos": list(a.get("pedidos", []))}
                    for n, a in (agendas.items() if isinstance(agendas, dict) else ()) if _agenda_valida(a)}
         return Estado(estacion=datos.get("estacion"), volumen=int(datos.get("volumen", 70)),
-                      monitor_local=datos.get("monitor_local", True) is not False, agendas=agendas)
+                      monitor_local=datos.get("monitor_local", True) is not False,
+                      locutor_muteado=datos.get("locutor_muteado", False) is True, agendas=agendas)
     except (OSError, ValueError, AttributeError, TypeError):
         return Estado()
 

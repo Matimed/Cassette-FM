@@ -196,7 +196,11 @@ el `Planificador` (como siempre) en las propias sin publicar o con el puente ca�
 
 `[dj] activo` es «esta PC fabrica voces», no «tiene locutor»: el servicio siempre arma el mpv de la voz, el registro de
 intervenciones, el `Locutor` y el `DJCompartido`, y con `activo = false` el `DJCompartido` recibe cliente `None` (no reserva ni
-fabrica nada, ni para sí ni para otros) y no hay `Planificador`; las voces que fabrican otros se oyen igual.
+fabrica nada, ni para sí ni para otros) y no hay `Planificador`; las voces que fabrican otros se oyen igual. Aparte, la PC
+puede **mutear al locutor** (`Estado.locutor_muteado`, en `estado.json`; vale para todas sus emisoras): el `Locutor` no dispara
+ninguna voz ni baja la música, pero sigue registrando y agendando; se cambia con `Radio.mutear_locutor`, desde la web
+(`POST /api/locutor` del sitio, solo la cuenta → orden `locutor {muteado}` por el control; el estado de la PC lleva
+`locutor_muteado`) o con `cassette locutor` (`POST /locutor` local).
 
 - **El plan de cortes es determinista** (`plan_de_cortes.py`): sale de la agenda cruda del sitio, en hora del sitio, y de la
   configuración que el dueño publicó (el `dj` de su emisora, ver `dj_publicado.py`); los ids de los cortes se calculan con la

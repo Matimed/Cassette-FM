@@ -210,7 +210,8 @@ def test_estado_dict():
     assert radio.estado() == {"encendida": False, "estacion": "A", "pista": None,
                               "volumen": 60, "estaciones": ["A", "B", "Regueton 2000"],
                               "segundo": None, "fuente": None, "iconos": {}, "usuario": None, "aviso": None,
-                              "fuera_del_aire": False, "pista_publica": None, "spotify": True, "webrtc": False}
+                              "fuera_del_aire": False, "pista_publica": None, "spotify": True, "webrtc": False,
+                              "locutor_muteado": False}
     radio.encender()
     rep.pista_actual = est("A").pistas[0]
     assert radio.estado()["pista"] == "tema de A"
@@ -497,11 +498,16 @@ class LocutorFalso:
     def __init__(self):
         self.llamadas = []
         self.hablando = False
+        self.muteado = False
         self.registrados = []
         self.fallas = 0
 
     def al_sintonizar(self, nombre):
         self.llamadas.append(("al_sintonizar", nombre))
+
+    def silenciar(self, muteado):
+        self.muteado = muteado
+        self.llamadas.append(("silenciar", muteado))
 
     def detener(self):
         self.llamadas.append(("detener",))
@@ -624,6 +630,34 @@ def test_un_tema_que_no_esta_en_la_agenda_le_pasa_desfase_cero_al_locutor(tmp_pa
     ajena = Pista(Path("/m/ajena.mp3"), 50.0, "ajena")
     rep.al_cambiar_pista(ajena, tema)                          # ni el actual ni el siguiente de la agenda
     assert _arranques(loc)[-1][3] == 0.0 and radio.dj_estado()["desfase_segundos"] is None
+
+
+def test_mutear_el_locutor_lo_guarda_en_el_estado_y_avisa_al_locutor(tmp_path):
+    radio, rep, loc = con_dj(tmp_path)
+    cambios = []
+    radio.escuchar_cambios(lambda: cambios.append(1))
+    assert radio.estado()["locutor_muteado"] is False
+    assert radio.mutear_locutor(True) is True
+    assert radio.estado()["locutor_muteado"] is True
+    assert ("silenciar", True) in loc.llamadas
+    assert cambios                                    # el sitio se entera enseguida
+    assert radio.mutear_locutor(False) is False
+    assert radio.estado()["locutor_muteado"] is False and ("silenciar", False) in loc.llamadas
+
+
+def test_mutear_el_locutor_persiste_el_estado():
+    guardados = []
+    estado = Estado()
+    rep = ReproductorFalso()
+    radio = Radio(rep, [est("A")], estado, guardar=lambda e: guardados.append(e.locutor_muteado),
+                  escanear=lambda: [est("A")])
+    radio.mutear_locutor(True)
+    assert guardados == [True] and estado.locutor_muteado is True      # sin locutor igual se recuerda
+
+
+def test_el_muteo_guardado_se_aplica_al_locutor_al_armar_la_radio(tmp_path):
+    radio, rep, loc = con_dj(tmp_path, estado=Estado(locutor_muteado=True))
+    assert radio.estado()["locutor_muteado"] is True and loc.muteado is True
 
 
 def test_dj_estado_distingue_si_esta_pc_fabrica_voces(tmp_path):

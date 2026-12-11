@@ -378,6 +378,21 @@ def test_bus_de_audio_prendido_por_defecto_y_configurable(tmp_path):
         cargar_config(archivo)
 
 
+def test_el_locutor_muteado_se_guarda_en_el_estado(tmp_path):
+    archivo = tmp_path / "estado.json"
+    assert cargar_estado(archivo).locutor_muteado is False
+    guardar_estado(archivo, Estado(locutor_muteado=True))
+    assert cargar_estado(archivo).locutor_muteado is True
+
+
+@pytest.mark.parametrize("valor", ["si", 1, None, [True]])
+def test_un_locutor_muteado_que_no_es_true_se_lee_como_falso(tmp_path, valor):
+    archivo = tmp_path / "estado.json"
+    archivo.write_text(json.dumps({"estacion": "Rock", "locutor_muteado": valor}), encoding="utf-8")
+    estado = cargar_estado(archivo)
+    assert estado.locutor_muteado is False and estado.estacion == "Rock"
+
+
 def test_el_monitor_local_se_guarda_en_el_estado(tmp_path):
     archivo = tmp_path / "estado.json"
     assert cargar_estado(archivo).monitor_local is True
