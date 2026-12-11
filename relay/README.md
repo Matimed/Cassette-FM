@@ -170,8 +170,9 @@ Los dos son Docker, plan **Free**, región **Virginia**, con *Health Check Path*
    unos minutos; las PCs se reconectan solas.
 2. *New* → *Blueprint* → el repo `Matimed/Cassette-FM` (la primera vez, autorizar la app de Render en GitHub), rama
    `cadenas-compartidas` (la que tiene el `render.yaml`).
-3. Render pide las claves (`sync: false`): `CODIGO_GRUPO`, `ADMIN_PASSWORD` y `DATABASE_URL` de cada uno, y en el de
-   desarrollo también `S3_ACCESS_KEY_ID` y `S3_SECRET_ACCESS_KEY`. Nunca van en el archivo. No hace falta `PORT`.
+3. Render pide las claves (`sync: false`). En el de desarrollo: `CODIGO_GRUPO`, `ADMIN_PASSWORD`, `DATABASE_URL`,
+   `S3_ACCESS_KEY_ID` y `S3_SECRET_ACCESS_KEY`. En el de producción, mientras `main` tenga el relay de la v0.1.0, son
+   las de ese relay: `INGEST_TOKEN` y `MASTER_PASSWORD`. Nunca van en el archivo. No hace falta `PORT`.
 4. *Apply*. El primer build tarda unos minutos; después, `curl -s https://<servicio>.onrender.com/salud` dice `ok`.
 
 Las variables opcionales de la tabla de arriba (`CF_TURN_*`, `PIEZAS_*`, `LIMITE_TRAFICO_GB`…) se cargan a mano en
@@ -180,7 +181,9 @@ Las variables opcionales de la tabla de arriba (`CF_TURN_*`, `PIEZAS_*`, `LIMITE
 **Cuidado con `main`.** Producción se actualiza con cada commit a `main` que toque `relay/`, y una PC y un sitio de
 versiones de protocolo distintas no se hablan. Antes de fusionar en `main` un cambio de protocolo, poné *Auto-Deploy*
 en *Off* en `cassette-fm` (o `autoDeployTrigger: off` en el `render.yaml`), actualizá las PCs y recién ahí desplegá.
-Cuando `cadenas-compartidas` se fusione en `main`, pasá el Blueprint a la rama `main` (*Blueprint* → *Settings*).
+Cuando `cadenas-compartidas` se fusione en `main`: pasá el Blueprint a la rama `main` (*Blueprint* → *Settings*) y
+cambiá las claves de `cassette-fm` (en el `render.yaml` y en *Environment*) de `INGEST_TOKEN` y `MASTER_PASSWORD` a
+`CODIGO_GRUPO`, `ADMIN_PASSWORD` y `DATABASE_URL`, con su base en Neon.
 
 **Sin Blueprint**, cada servicio se crea igual a mano: *New* → *Web Service* → *Git Provider* → el repo, la rama,
 *Language* Docker, *Root Directory* `relay`, *Dockerfile Path* `./Dockerfile`, *Docker Build Context* `.`,

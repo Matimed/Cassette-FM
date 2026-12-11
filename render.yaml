@@ -26,12 +26,12 @@ services:
         - relay/tests/**
         - relay/vigilante-turn/**
         - relay/**/*.md
+    # Las claves del relay de main (v0.1.0, de una sola persona). Al fusionar cadenas-compartidas en main pasan a ser
+    # CODIGO_GRUPO, ADMIN_PASSWORD y DATABASE_URL, como en cassette-fm-dev: cambiarlas acá y en *Environment* a la vez.
     envVars:
-      - key: CODIGO_GRUPO
+      - key: INGEST_TOKEN
         sync: false
-      - key: ADMIN_PASSWORD
-        sync: false
-      - key: DATABASE_URL
+      - key: MASTER_PASSWORD
         sync: false
 
   # Desarrollo: la instancia cassette-dev de esta PC y la notebook. Sigue cadenas-compartidas.
