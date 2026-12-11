@@ -149,4 +149,7 @@ Python 3, Node. No hay Ollama ni Go instalados en el sistema (en las pruebas cor
 
 - Tareas en **Beans**, integrado en este repo (`.beans/`, prefijo `CASSETTE-FM-`).
   `beans list`, `beans show <id>`; para crear: `/beans:create <descripción>`.
-- Git con remoto `github` (git@github.com:Matimed/Cassette-FM.git), rama `main`. Las versiones llevan tag `vX.Y.Z` (versionado semántico; la primera, `v0.1.0`, del 2026-11-26) y su release en GitHub con notas.
+- Git con remoto `github` (git@github.com:Matimed/Cassette-FM.git), rama `main`. Las versiones llevan tag `vX.Y.Z` (versionado semántico; la primera, `v0.1.0`, del 2026-11-26; la `v0.2.0`, del 2026-12-11, trae el sitio central) y su release en GitHub con notas.
+- Render (sitio central): Blueprint en [`render.yaml`](../render.yaml); `cassette-fm` (producción) se despliega solo con cada
+  push a `main` y `cassette-fm-dev` con cada push a `cadenas-compartidas`. Claves fuera del repo, en
+  `~/.config/cassette-fm/sitio-prod.env` y `~/.config/cassette-fm-dev/sitio-dev.env` (modo 600).

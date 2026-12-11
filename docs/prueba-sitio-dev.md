@@ -2,8 +2,12 @@
 
 Para levantar la rama `cadenas-compartidas` **al lado** de la radio que usás todos los días, sin tocarla:
 
-- La radio de siempre corre desde `~/.local/share/cassette-fm/estable/` (copia de `main`, `v0.1.0`) y sigue conectada al
-  relay de siempre, `cassette-fm.onrender.com`, que Render construye desde `main`. **No se toca.**
+> Desde el 11/12/2026 (`v0.2.0`) `cadenas-compartidas` está fusionada en `main`, y la radio estable y el sitio de
+> producción ya usan el sitio central: esta convivencia con la v0.1.0 terminó. La instancia y el sitio de desarrollo
+> siguen sirviendo para probar antes de pasar a `main`.
+
+- La radio de siempre corre desde `~/.local/share/cassette-fm/estable/` (copia de `main`) y está conectada a
+  `cassette-fm.onrender.com`, que Render construye desde `main`. **No se toca.**
 - La de desarrollo usa un sitio aparte en Render (`cassette-fm-dev`, que Render construye desde `cadenas-compartidas`) con su base en Neon, y
   en esta PC una instancia aparte (sus carpetas, puerto 7711 y su propio Soloist), que se arma en la parte C.
 

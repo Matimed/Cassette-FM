@@ -1,11 +1,11 @@
 ---
 # CASSETTE-FM-avj1
 title: Pasar producción de Render al sitio central al fusionar en main
-status: todo
+status: completed
 type: task
 priority: normal
 created_at: 2026-12-11T15:50:34Z
-updated_at: 2026-12-11T16:06:33Z
+updated_at: 2026-12-11T16:27:50Z
 parent: CASSETTE-FM-k960
 blocking:
     - CASSETTE-FM-dmha
@@ -22,3 +22,9 @@ Producción (`cassette-fm` en Render) se construye desde `main` con el Blueprint
 
 
 Las claves de producción viven en `~/.config/cassette-fm/sitio-prod.env` (modo 600, fuera del repo; creado el 11/12/2026 con `CODIGO_GRUPO` y `ADMIN_PASSWORD` generados). La base de Neon de producción ya existe; su `DATABASE_URL` va en ese archivo.
+
+
+
+## Hecho (11/12/2026)
+
+Producción recreada desde el Blueprint y desplegada con el sitio nuevo (base de Neon propia, TURN compartido con dev: topes 150 y 50 GB). Radio estable de esta PC actualizada a `main` (respaldo en `~/.local/share/cassette-fm/estable/respaldo/2026-12-11-antes-de-main/`, sin `[nube]` en `config.toml`) y registrada como `matimed`; el puente publica las 14 emisoras. La notebook tiene el applet nuevo apuntando a la estable (`:8765`). Queda `cassette spotify login` (el permiso de Premium es de una versión vieja).
