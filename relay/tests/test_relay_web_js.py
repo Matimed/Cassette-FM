@@ -50,7 +50,7 @@ def test_la_pagina_arma_el_audio_directo_y_cae_al_stream():
     # el vigía del stream no vigila lo directo
     assert 'via === "sitio" && !sinAudio' in html
     # el indicador se pinta con textContent
-    assert '$("via").textContent' in html and "innerHTML" not in html[html.index("function ponerVia"):html.index("function abrirStream")]
+    assert '$("via-menu").textContent' in html and "innerHTML" not in html[html.index("function ponerVia"):html.index("function abrirStream")]
     # el service worker no cachea ni intercepta nada: la señalización y el audio no pasan por él
     sw = (WEB / "sw.js").read_text(encoding="utf-8")
     assert "caches" not in sw and "respondWith" not in sw
@@ -103,13 +103,29 @@ def test_el_link_de_la_invitacion_no_sobrevive_al_cerrar_ni_a_cambiar_de_vista_y
     assert "cargarConexiones()" in centro[centro.index('$("inv-listo").onclick'):]
 
 
-def test_la_casilla_de_mutear_al_locutor_esta_en_el_menu_y_solo_es_de_la_cuenta():
-    """La casilla del menú (y su gemela en la barra de escritorio) manda `POST /api/locutor` a la PC mostrada, se oculta a los
-    invitados y, si la PC la rechaza, vuelve a lo que dice su estado."""
+def test_el_switch_de_mutear_al_locutor_esta_en_el_menu_y_solo_es_de_la_cuenta():
+    """El switch del menú (debajo de «Instalar app») manda `POST /api/locutor` a la PC mostrada, se oculta a los invitados y,
+    si la PC lo rechaza, vuelve a lo que dice su estado."""
     html = (WEB / "index.html").read_text(encoding="utf-8")
     menu = html[html.index('<div id="menu"'):html.index('<section id="entrar"')]
-    assert '<label class="casilla" id="locutor-menu" hidden><input id="locutor-muteado" type="checkbox"> Mutear locutor</label>' in menu
+    assert ('<div id="bloque-locutor" hidden><label class="casilla switch" id="locutor-menu">Mutear locutor '
+            '<input id="locutor-muteado" type="checkbox" role="switch"></label><hr></div>') in menu
+    orden = [menu.index(f'id="{i}"') for i in ("bloque-instalar", "bloque-locutor", "conexiones-menu", "sumar-menu", "nueva-menu",
+                                                 "pcs", "trafico-menu", "piezas-menu", "salir-menu")]
+    assert orden == sorted(orden)
     assert 'import { puedeMutear, locutorMuteado, cuerpoLocutor } from "/web/locutor.js"' in html
     assert 'conPc("/api/locutor", pcDe())' in html
-    assert "body.invitado #locutor-menu" in html and "!invitado && puedeMutear(estado)" in html
+    assert "body.invitado #bloque-locutor" in html and "!invitado && puedeMutear(estado)" in html
     assert (WEB / "locutor.js").is_file()
+
+
+def test_en_escritorio_solo_quedan_play_saltar_y_volumen():
+    """Todo lo demás va en el menú de la ruedita; play en el centro exacto de la barra y saltar a su derecha."""
+    html = (WEB / "index.html").read_text(encoding="utf-8")
+    barra = html[html.index('<div id="barra">'):html.index('<audio id="audio"')]
+    assert barra.count("<button") == 2 and 'id="tocar"' in barra and 'id="saltar-barra"' in barra
+    assert barra.index("<span></span>") < barra.index('id="tocar"') < barra.index('id="saltar-barra"')
+    assert "grid-template-columns: 1fr auto 1fr" in html
+    for ido in ("anterior", "siguiente", "cal-web", "via", "conexiones-btn", "sumar-btn", "nueva-btn", "salir", "trafico-pie", "piezas-pie"):
+        assert f'id="{ido}"' not in html, ido
+    assert 'href="#i-engranaje"' in html[html.index('<button id="menu-btn"'):]

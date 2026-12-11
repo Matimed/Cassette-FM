@@ -285,9 +285,11 @@ comandos de la cuenta:
 | `cassette cuenta` | el sitio, tu usuario, las PCs de la cuenta y si el puente está conectado; `--cerrar-sesiones` cierra todas las sesiones de la web y corta todas las invitaciones y `--borrar` borra la cuenta con todo lo que publicaste |
 | `cassette admin SITIO listar\|borrar USUARIO\|link USUARIO` | para quien administra el sitio: ver cuentas, borrar una o emitir el link para asociar una PC (la clave de administración sale por pregunta o de `CASSETTE_ADMIN`) |
 
-La web entra con ese link, sin contraseña. Muestra el dial con la emisora que suena en tu PC, deja cambiarla y escucharla
-(con la calidad que elijas, incluida «Ahorro de datos»), lista las PCs de tu cuenta (marca la que escuchás y deja
-**Desasociar** una, con confirmación) y tiene **Sumar una PC** y **Nueva emisora…** (ver [Emisoras](#emisoras)). Si tu PC está apagada o desconectada lo dice, y si se
+La web entra con ese link, sin contraseña. Muestra el dial con la emisora que suena en tu PC (se cambia tocando otro logo o
+deslizando) y, a la vista, solo play, saltar tema y el volumen. Lo demás está en el menú de la ruedita (arriba a la derecha):
+la calidad (incluida «Ahorro de datos»), **Instalar app**, el switch **Mutear locutor**, **Conexiones**, **Sumar una PC**,
+**Nueva emisora…** (ver [Emisoras](#emisoras)), las PCs de tu cuenta (marca la que escuchás y deja **Desasociar** una, con
+confirmación), lo que va del mes y **Salir**. Si tu PC está apagada o desconectada lo dice, y si se
 acabó el tráfico del mes el audio se corta («Se terminó el audio de este mes») y lo demás sigue andando.
 
 En el dial de la web cada emisora publicada lleva su logo (el `icono` de `estaciones.json` o, en las de Spotify, la imagen de

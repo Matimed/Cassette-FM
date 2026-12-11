@@ -98,7 +98,7 @@ Mutear es **no oír las voces del locutor en esta radio** (en todas sus emisoras
 viene, así que al desmutear vuelve a hablar en la siguiente. Es de la PC, no de la configuración: se recuerda en su estado
 (`estado.json`) y sobrevive a un reinicio. Quien escucha por invitación oye lo mismo que suena en esa PC, así que no puede mutear.
 
-- **Desde la web:** la casilla «Mutear locutor» del menú ☰ (en la computadora, también en la barra de abajo). Es de la cuenta
+- **Desde la web:** el switch «Mutear locutor» del menú de la ruedita. Es de la cuenta
   (un invitado no la ve) y actúa sobre la PC que la web está mostrando.
 - **Desde la terminal:** `cassette locutor mutear` y `cassette locutor desmutear`.
 

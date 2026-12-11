@@ -33,12 +33,12 @@
   .marca b { color: var(--acento); font-weight: 700; }
   header .resto { flex: 1; }
   body.login header .marca { display: none; }
-  body.movil #salir { display: none; }
-  #menu-btn { width: calc(40 * var(--u)); height: calc(40 * var(--u)); border-radius: 50%; display: none; align-items: center; justify-content: center; }
-  #menu-btn:active { background: #ffffff1a; }
+  #menu-btn { width: calc(40 * var(--u)); height: calc(40 * var(--u)); border-radius: 50%; display: flex; align-items: center; justify-content: center; }
+  #menu-btn:hover, #menu-btn:active { background: #ffffff1a; }
   #menu { position: fixed; top: calc(calc(56 * var(--u)) + env(safe-area-inset-top)); right: calc(14 * var(--u)); min-width: calc(210 * var(--u)); padding: calc(8 * var(--u)); z-index: 30;
     background: rgba(28, 28, 36, .92); backdrop-filter: blur(calc(14 * var(--u))); -webkit-backdrop-filter: blur(calc(14 * var(--u)));
-    border-radius: calc(16 * var(--u)); box-shadow: 0 calc(10 * var(--u)) calc(40 * var(--u)) #0009; }
+    border-radius: calc(16 * var(--u)); box-shadow: 0 calc(10 * var(--u)) calc(40 * var(--u)) #0009;
+    max-height: calc(100dvh - calc(70 * var(--u)) - env(safe-area-inset-top)); overflow-y: auto; }
   #menu h2 { margin: calc(6 * var(--u)) calc(10 * var(--u)) calc(4 * var(--u)); font-size: .7rem; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--tenue); }
   #menu button { display: flex; width: 100%; align-items: center; justify-content: space-between; gap: calc(12 * var(--u)); padding: calc(11 * var(--u)) calc(10 * var(--u)); border-radius: calc(10 * var(--u)); text-align: left; }
   #menu button:active { background: #ffffff1a; }
@@ -46,7 +46,17 @@
   #menu button.sel::after { content: "✓"; }
   #menu label.casilla { display: flex; align-items: center; gap: calc(10 * var(--u)); padding: calc(11 * var(--u)) calc(10 * var(--u)); border-radius: calc(10 * var(--u)); cursor: pointer; }
   #menu label.casilla:active { background: #ffffff1a; }
-  #menu label.casilla input, #locutor-barra input { width: auto; margin: 0; padding: 0; accent-color: var(--acento); }
+  #menu label.casilla input { width: auto; margin: 0; padding: 0; accent-color: var(--acento); }
+  /* el switch de «Mutear locutor» */
+  #menu label.switch { justify-content: space-between; }
+  #menu label.switch input { appearance: none; -webkit-appearance: none; position: relative; flex: none; width: calc(40 * var(--u)); height: calc(22 * var(--u));
+    border-radius: calc(99 * var(--u)); background: #ffffff33; transition: background .2s; cursor: pointer; }
+  #menu label.switch input::after { content: ""; position: absolute; top: calc(3 * var(--u)); left: calc(3 * var(--u)); width: calc(16 * var(--u)); height: calc(16 * var(--u));
+    border-radius: 50%; background: #fff; transition: left .2s; }
+  #menu label.switch input:checked { background: var(--acento); }
+  #menu label.switch input:checked::after { left: calc(21 * var(--u)); }
+  #menu label.switch input:disabled { opacity: .6; }
+  #menu label.switch input:focus-visible { outline: 2px solid var(--acento); outline-offset: 2px; }
   #menu hr { border: 0; border-top: 1px solid #ffffff1f; margin: calc(6 * var(--u)) calc(4 * var(--u)); }
 
   #radio { width: min(calc(860 * var(--u)), 100%); display: flex; flex-direction: column; align-items: center; gap: calc(18 * var(--u)); }
@@ -95,23 +105,18 @@
   body.sin-volumen #vol { display: none; }
 
   /* la barra de la web */
-  #barra { display: flex; align-items: center; justify-content: center; gap: calc(22 * var(--u)); flex-wrap: wrap; }
-  .transporte { display: flex; align-items: center; gap: calc(14 * var(--u)); }
+  /* play en el centro exacto; saltar a su derecha (la primera columna, vacía, equilibra a la tercera) */
+  #barra { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: calc(16 * var(--u)); width: 100%; }
+  #saltar-barra { justify-self: start; }
   .redondo { width: calc(46 * var(--u)); height: calc(46 * var(--u)); border-radius: 50%; display: flex; align-items: center; justify-content: center; background: #ffffff14; transition: background .15s, transform .1s; }
   .redondo:hover { background: #ffffff26; }
   .redondo:active { transform: scale(.94); }
   .redondo.grande { width: calc(62 * var(--u)); height: calc(62 * var(--u)); background: var(--acento); color: #1a1008; }
   .redondo.grande:hover { background: #e6913a; }
   .redondo.grande svg { width: calc(30 * var(--u)); height: calc(30 * var(--u)); }
-  #cal-web { display: flex; background: #ffffff12; border-radius: calc(99 * var(--u)); padding: calc(3 * var(--u)); }
-  #cal-web button { padding: calc(7 * var(--u)) calc(14 * var(--u)); border-radius: calc(99 * var(--u)); font-size: .85rem; color: var(--tenue); }
-  #cal-web button.sel { background: #ffffff2b; color: #fff; }
-  #via { align-self: center; font-size: .78rem; color: var(--tenue); }
-  #via:empty, #via-menu:empty { display: none; }
+  #via-menu:empty { display: none; }
   #via-menu { padding: calc(6 * var(--u)) calc(10 * var(--u)); font-size: .85rem; color: var(--tenue); }
-  body.directo #cal-web, body.directo #cal-menu, body.directo #cal-titulo { display: none; }     /* la calidad es solo del stream: Opus va fijo */
-  #salir { padding: calc(9 * var(--u)) calc(16 * var(--u)); border-radius: calc(99 * var(--u)); background: #ffffff12; font-size: .85rem; color: var(--tenue); }
-  #salir:hover { background: #ffffff26; color: #fff; }
+  body.directo #cal-menu, body.directo #cal-titulo { display: none; }     /* la calidad es solo del stream: Opus va fijo */
 
   #aviso { position: fixed; left: 50%; bottom: calc(calc(26 * var(--u)) + env(safe-area-inset-bottom)); transform: translate(-50%, calc(20 * var(--u))); opacity: 0; pointer-events: none;
     background: #2b2b36ee; padding: calc(10 * var(--u)) calc(18 * var(--u)); border-radius: calc(99 * var(--u)); font-size: .9rem; transition: opacity .25s, transform .25s; z-index: 40; max-width: 92vw; text-align: center; }
@@ -127,18 +132,17 @@
   #error-entrar { min-height: 1.2em; color: #f08a7a; font-size: .9rem; }
 
   /* las PCs de la cuenta (lo mínimo: cuál es la que se escucha; el selector completo viene después) */
-  #pcs { display: flex; flex-wrap: wrap; justify-content: center; align-items: baseline; gap: calc(4 * var(--u)) calc(14 * var(--u)); font-size: .8rem; color: var(--tenue); }
-  #pcs .rotulo { text-transform: uppercase; letter-spacing: .08em; font-size: .7rem; font-weight: 600; }
+  #pcs { display: flex; flex-wrap: wrap; justify-content: flex-start; padding: calc(8 * var(--u)) calc(10 * var(--u)); align-items: baseline; gap: calc(4 * var(--u)) calc(14 * var(--u)); font-size: .8rem; color: var(--tenue); }
+  #pcs .rotulo { text-transform: uppercase; letter-spacing: .08em; font-size: .7rem; font-weight: 600; width: 100%; }
+  #pcs { flex-direction: column; align-items: flex-start; }
+  #pcs .pc { justify-content: flex-start; }
+  #menu #pcs .pc button { display: inline-flex; width: auto; padding: calc(3 * var(--u)) calc(10 * var(--u)); }      /* no los del menú: chicos */
   #pcs .pc.elegida { color: #fff; }
   #pcs .pc.elegida::before { content: "● "; color: var(--acento); }
   #pcs .pc.apagada { opacity: .6; }
   #pcs .pc { display: inline-flex; flex-wrap: wrap; justify-content: center; align-items: baseline; gap: calc(6 * var(--u)); }
   #pcs .pc button { padding: calc(2 * var(--u)) calc(8 * var(--u)); border-radius: calc(99 * var(--u)); background: #ffffff12; font-size: .75rem; color: var(--tenue); }
   #pcs .pc button.peligro { background: #b3403a; color: #fff; }
-  #sumar-btn, #nueva-btn, #conexiones-btn { padding: calc(9 * var(--u)) calc(16 * var(--u)); border-radius: calc(99 * var(--u)); background: #ffffff12; font-size: .85rem; color: var(--tenue); }
-  #sumar-btn:hover, #nueva-btn:hover, #conexiones-btn:hover { background: #ffffff26; color: #fff; }
-  #locutor-barra { display: flex; align-items: center; gap: calc(8 * var(--u)); padding: calc(9 * var(--u)) calc(16 * var(--u)); border-radius: calc(99 * var(--u)); background: #ffffff12; font-size: .85rem; color: var(--tenue); cursor: pointer; }
-  #locutor-barra:hover { background: #ffffff26; color: #fff; }
   #sumar, #nueva, #conexiones { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 50; width: min(calc(400 * var(--u)), 92vw); display: flex; flex-direction: column; gap: calc(12 * var(--u));
     padding: calc(22 * var(--u)); border-radius: calc(20 * var(--u)); background: rgba(28, 28, 36, .96); backdrop-filter: blur(calc(14 * var(--u))); -webkit-backdrop-filter: blur(calc(14 * var(--u))); box-shadow: 0 calc(10 * var(--u)) calc(40 * var(--u)) #000a; }
   #nueva, #conexiones { max-height: 92vh; overflow-y: auto; }
@@ -163,7 +167,6 @@
   #franja.aviso, #franja-piezas.aviso { background: #d9822b33; color: #ffd9a8; }
   #franja.cortado, #franja-piezas.cortado { background: #b3403a55; color: #ffd6d0; }
   #cadena-dial { font-size: .75rem; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--acento); }
-  #trafico-pie, #piezas-pie { font-size: .75rem; color: var(--tenue); text-align: center; }
   #trafico-menu, #piezas-menu { padding: calc(6 * var(--u)) calc(10 * var(--u)); font-size: .8rem; color: var(--tenue); max-width: calc(260 * var(--u)); }
   #social { width: min(calc(860 * var(--u)), 100%); display: flex; flex-direction: column; gap: calc(18 * var(--u)); margin-top: calc(26 * var(--u)); }
   #social section { display: flex; flex-direction: column; gap: calc(10 * var(--u)); padding: calc(16 * var(--u)); border-radius: calc(18 * var(--u)); background: var(--caja);
@@ -208,22 +211,19 @@
   /* el modo invitado: la radio de otra persona, sin cuenta (se oye la radio, con o sin dial) */
   #cartel-invitado { font-size: .8rem; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--acento); text-align: center; overflow-wrap: anywhere; }
   #franja-invitado { padding: calc(8 * var(--u)) calc(16 * var(--u)); border-radius: calc(12 * var(--u)); font-size: .85rem; text-align: center; max-width: 100%; background: #d9822b33; color: #ffd9a8; overflow-wrap: anywhere; }
-  body.invitado #cal-web, body.invitado #cal-menu, body.invitado #cal-titulo, body.invitado #sumar-btn, body.invitado #sumar-menu, body.invitado #nueva-btn, body.invitado #nueva-menu,
-  body.invitado #conexiones-btn, body.invitado #conexiones-menu, body.invitado #locutor-menu, body.invitado #locutor-barra, body.invitado #pcs, body.invitado #salir, body.invitado #salir-menu, body.invitado #trafico-pie, body.invitado #piezas-pie { display: none; }
-  body.sin-control #anterior, body.sin-control #siguiente { display: none; }
+  body.invitado #cal-menu, body.invitado #cal-titulo, body.invitado #sumar-menu, body.invitado #nueva-menu,
+  body.invitado #conexiones-menu, body.invitado #bloque-locutor, body.invitado #pcs, body.invitado #salir-menu { display: none; }
   body.sin-control #fila { cursor: default; }
   body.invitado #app { justify-content: safe center; }
 
   /* celular */
   body.movil header { padding-left: calc(16 * var(--u)); padding-right: calc(8 * var(--u)); }
-  body.movil #menu-btn { display: flex; }
-  body.movil #barra, body.movil #cal-web { display: none; }
-  body.movil #trafico-pie, body.movil #piezas-pie { display: none; }
+  body.movil #barra { display: none; }
+  body:not(.movil) #fila-tema #saltar { display: none; }      /* en escritorio, saltar va en la barra, al lado de play */
   body.movil #radio { gap: calc(14 * var(--u)); }
   body.movil #fila { -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 9%, #000 91%, transparent 100%); mask-image: linear-gradient(90deg, transparent 0, #000 9%, #000 91%, transparent 100%); }
   body.movil #textos { width: min(calc(340 * var(--u)), 100%); }
   body.movil #nombre { font-size: 1.4rem; }
-  body:not(.movil) #menu { display: none; }
   @media (prefers-reduced-motion: reduce) { body.suena #halo { animation: none; } .amb { transition: none; } }
 </style>
 </head>
@@ -231,11 +231,9 @@
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
   <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></symbol>
   <symbol id="i-pausa" viewBox="0 0 24 24"><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></symbol>
-  <symbol id="i-sig" viewBox="0 0 24 24"><path d="M6 6l8.5 6L6 18zM16 6h2v12h-2z"/></symbol>
   <symbol id="i-saltar" viewBox="0 0 24 24"><path d="M4 6l6.5 6L4 18zM11 6l6.5 6L11 18zM19 6h2v12h-2z"/></symbol>
-  <symbol id="i-ant" viewBox="0 0 24 24"><path d="M18 6l-8.5 6 8.5 6zM6 6h2v12H6z"/></symbol>
   <symbol id="i-vol" viewBox="0 0 24 24"><path d="M3 10v4h4l5 4V6L7 10zM15 8.5a5 5 0 010 7l-1.3-1.3a3.2 3.2 0 000-4.4zM17.8 5.7a9 9 0 010 12.6l-1.3-1.3a7.2 7.2 0 000-10z"/></symbol>
-  <symbol id="i-mas" viewBox="0 0 24 24"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></symbol>
+  <symbol id="i-engranaje" viewBox="0 0 24 24"><path d="M19.14 12.94c.04-.31.06-.63.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.48.48 0 0 0-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.48.48 0 0 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2z"/></symbol>
 </svg>
 
 <div class="amb" id="ambA"></div><div class="amb" id="ambB"></div>
@@ -244,8 +242,7 @@
   <header>
     <div class="marca"><img class="glifo" src="/web/casete-color.png" alt=""><span>cassette<b>·</b>fm</span></div>
     <span class="resto"></span>
-    <button id="salir" hidden>Salir</button>
-    <button id="menu-btn" aria-label="Más opciones" aria-haspopup="true" aria-expanded="false" hidden><svg class="i"><use href="#i-mas"/></svg></button>
+    <button id="menu-btn" aria-label="Configuración" title="Configuración" aria-haspopup="true" aria-expanded="false" hidden><svg class="i"><use href="#i-engranaje"/></svg></button>
   </header>
 
   <div id="menu" hidden>
@@ -254,10 +251,11 @@
     <div id="via-menu" role="status"></div>
     <hr>
     <div id="bloque-instalar" hidden><button id="instalar">Instalar app</button><hr></div>
+    <div id="bloque-locutor" hidden><label class="casilla switch" id="locutor-menu">Mutear locutor <input id="locutor-muteado" type="checkbox" role="switch"></label><hr></div>
     <button id="conexiones-menu">Conexiones</button>
     <button id="sumar-menu">Sumar una PC</button>
     <button id="nueva-menu" hidden>Nueva emisora…</button>
-    <label class="casilla" id="locutor-menu" hidden><input id="locutor-muteado" type="checkbox"> Mutear locutor</label>
+    <div id="pcs" hidden></div>
     <hr>
     <div id="trafico-menu" hidden></div>
     <div id="piezas-menu" hidden></div>
@@ -340,21 +338,10 @@
     </div>
 
     <div id="barra">
-      <div class="transporte">
-        <button class="redondo" id="anterior" aria-label="Emisora anterior"><svg class="i"><use href="#i-ant"/></svg></button>
-        <button class="redondo grande" id="tocar" aria-label="Escuchar"><svg class="i"><use href="#i-play"/></svg></button>
-        <button class="redondo" id="siguiente" aria-label="Emisora siguiente"><svg class="i"><use href="#i-sig"/></svg></button>
-      </div>
-      <div id="cal-web" role="group" aria-label="Calidad"></div>
-      <span id="via" role="status"></span>
-      <button id="conexiones-btn">Conexiones</button>
-      <button id="sumar-btn">Sumar una PC</button>
-      <button id="nueva-btn" hidden>Nueva emisora…</button>
-      <label id="locutor-barra" hidden><input id="locutor-muteado-barra" type="checkbox"> Mutear locutor</label>
+      <span></span>
+      <button class="redondo grande" id="tocar" aria-label="Escuchar"><svg class="i"><use href="#i-play"/></svg></button>
+      <button class="redondo" id="saltar-barra" aria-label="Saltar tema" title="Saltar tema (s)" hidden><svg class="i"><use href="#i-saltar"/></svg></button>
     </div>
-    <div id="pcs" hidden></div>
-    <div id="trafico-pie" hidden></div>
-    <div id="piezas-pie" hidden></div>
     <audio id="audio" preload="none"></audio>
   </main>
 
@@ -451,8 +438,8 @@ const quiereDirecto = () => !soloStream && usarWebrtc(radioDe(), entornoWebrtc()
 function ponerVia(nueva) {
   via = nueva;
   const t = textoVia(via), ver = escuchando && t.texto !== "";
-  $("via").textContent = $("via-menu").textContent = ver ? t.texto : "";
-  $("via").title = $("via-menu").title = ver ? t.ayuda : "";
+  $("via-menu").textContent = ver ? t.texto : "";
+  $("via-menu").title = ver ? t.ayuda : "";
   document.body.classList.toggle("directo", escuchando && via === "directo");
 }
 // Lo que la página le hace al `<audio>` (cambiar o cortar la fuente) también dispara `pause`: se anota cuándo, para no
@@ -626,7 +613,7 @@ if (navigator.connection && navigator.connection.addEventListener) {
 
 function pintarReproduccion() {
   document.body.classList.toggle("suena", escuchando);
-  $("saltar").hidden = !puedeSaltar(estado, escuchando);
+  $("saltar").hidden = $("saltar-barra").hidden = !puedeSaltar(estado, escuchando);
   if (!escuchando) document.body.classList.remove("cargando"); else if (audio.paused || audio.readyState < 3) document.body.classList.add("cargando");
   $("tocar").innerHTML = `<svg class="i"><use href="#${escuchando ? "i-pausa" : "i-play"}"/></svg>`;
   $("tocar").setAttribute("aria-label", escuchando ? "Pausar" : "Escuchar");
@@ -723,7 +710,7 @@ function sinAcceso() {
 function mostrar(adentro) {
   const antes = $("radio").hidden;
   document.body.classList.toggle("login", !adentro);
-  $("entrar").hidden = adentro; $("radio").hidden = !adentro; $("menu-btn").hidden = !adentro; $("salir").hidden = !adentro;
+  $("entrar").hidden = adentro; $("radio").hidden = !adentro; $("menu-btn").hidden = !adentro;
   if (!adentro) {
     $("menu").hidden = true; $("social").hidden = true; cerrarSumar(); cerrarConexiones(); setAmbiente(null); $("error-entrar").textContent = mensajeEntrar;
     $("entrar-texto").hidden = deInvitacion; $("entrar-invitado").hidden = !deInvitacion;
@@ -736,7 +723,7 @@ async function salir() {
   try { await api("POST", "/api/salir"); } catch {}
   sinAcceso();
 }
-$("salir").onclick = $("salir-menu").onclick = salir;
+$("salir-menu").onclick = salir;
 
 /* ---------- el dial ---------- */
 // El logo de una emisora de la cadena del dial: la ruta que da `/api/cadenas`; mientras no llegó, el de tu PC (`radio.iconos`: versiones).
@@ -839,7 +826,7 @@ function pintarTextos() {
   else if (radio && nombre && !esLaQueSuena(radio, dialUsuario, nombre, usuario)) tema = "Sintonizando…";
   else if (radio) tema = textoPista(radio);
   $("tema").textContent = tema;
-  $("saltar").hidden = !puedeSaltar(estado, escuchando);
+  $("saltar").hidden = $("saltar-barra").hidden = !puedeSaltar(estado, escuchando);
   const ajena = !!dialUsuario && dialUsuario !== usuario;      // el dial muestra la cadena de lo que suena
   $("cadena-dial").hidden = !ajena; $("cadena-dial").textContent = ajena ? "Cadena de " + nombreCadena(dialUsuario) : "";
   setAmbiente(nombre && iconos[nombre] ? iconos[nombre] : null);
@@ -950,9 +937,9 @@ function muteoMostrado() {
 }
 function pintarLocutor() {
   const ver = !invitado && puedeMutear(estado), valor = muteoMostrado();
-  $("locutor-menu").hidden = $("locutor-barra").hidden = !ver;
-  $("locutor-muteado").checked = $("locutor-muteado-barra").checked = ver && valor;
-  $("locutor-muteado").disabled = $("locutor-muteado-barra").disabled = muteando;
+  $("bloque-locutor").hidden = !ver;
+  $("locutor-muteado").checked = ver && valor;
+  $("locutor-muteado").disabled = muteando;
 }
 async function mutarLocutor(muteado) {
   if (muteando || !puedeMutear(estado)) { pintarLocutor(); return; }
@@ -966,7 +953,6 @@ async function mutarLocutor(muteado) {
   if (muteoPendiente) actualizar();
 }
 $("locutor-muteado").onchange = (e) => mutarLocutor(e.target.checked);
-$("locutor-muteado-barra").onchange = (e) => mutarLocutor(e.target.checked);
 function volverAlServidor() { const radio = radioDe(), i = radio ? nombres.indexOf(radio.estacion) : -1; if (i >= 0) irA(i); }
 
 /* ---------- gestos ---------- */
@@ -1013,9 +999,7 @@ fila.addEventListener("wheel", (e) => {
 }, { passive: false });
 
 $("tocar").onclick = alternar;
-$("anterior").onclick = () => mover(-1);
-$("siguiente").onclick = () => mover(1);
-$("saltar").onclick = saltarTema;
+$("saltar").onclick = $("saltar-barra").onclick = saltarTema;
 
 addEventListener("keydown", (e) => {
   if ($("radio").hidden || e.target.closest("select") || e.ctrlKey || e.metaKey || e.altKey) return;
@@ -1043,10 +1027,9 @@ $("volumen").addEventListener("input", (e) => ponerVolumen(+e.target.value));
 
 /* ---------- calidad y menú ---------- */
 function pintarCalidades(lista) {
-  const web = $("cal-web"), menu = $("cal-menu"); web.replaceChildren(); menu.replaceChildren();
+  const menu = $("cal-menu"); menu.replaceChildren();
   for (const k of lista.map(String)) {
     const elegir = () => { calidad = k; guardar("calidad", k); if (escuchando && via === "sitio") abrirStream(); pintarCalidades(lista); $("menu").hidden = true; $("menu-btn").setAttribute("aria-expanded", "false"); };
-    const b = document.createElement("button"); b.textContent = k + "k"; b.title = ETIQUETAS[k] || k + " kbps"; b.className = k === calidad ? "sel" : ""; b.onclick = elegir; web.append(b);
     const m = document.createElement("button"); m.textContent = (ETIQUETAS[k] || k + " kbps") + " kbps"; m.className = k === calidad ? "sel" : ""; m.onclick = elegir; menu.append(m);
   }
 }
@@ -1072,7 +1055,7 @@ async function copiarPc() {
   try { await navigator.clipboard.writeText(campo.value); aviso("Link copiado"); }
   catch { campo.focus(); campo.select(); campo.setSelectionRange(0, campo.value.length); aviso("Copialo a mano: ya está elegido"); }   // sin portapapeles (http, navegador viejo)
 }
-$("sumar-btn").onclick = $("sumar-menu").onclick = abrirSumar;
+$("sumar-menu").onclick = abrirSumar;
 $("cerrar-sumar").onclick = cerrarSumar;
 $("copiar-pc").onclick = copiarPc;
 
@@ -1187,7 +1170,7 @@ async function cortarInvitacion(f) {
   cortando = false; aCortar = null;
   cargandoLista = false; await cargarConexiones();
 }
-$("conexiones-btn").onclick = $("conexiones-menu").onclick = abrirConexiones;
+$("conexiones-menu").onclick = abrirConexiones;
 $("conexiones-cerrar").onclick = cerrarConexiones;
 $("invitar-abrir").onclick = abrirInvitar;
 $("inv-cancelar").onclick = () => { errorConexiones(""); verConexiones("lista"); };
@@ -1249,7 +1232,7 @@ async function crearNueva() {
   } catch { errorNueva("No se pudo mandar el pedido: probá de nuevo"); }
   creando = false; $("nueva-crear").disabled = false;
 }
-$("nueva-btn").onclick = $("nueva-menu").onclick = abrirNueva;
+$("nueva-menu").onclick = abrirNueva;
 $("nueva-cancelar").onclick = cerrarNueva;
 $("nueva-crear").onclick = crearNueva;
 $("nueva-origen").onchange = pintarOrigen;
@@ -1393,16 +1376,14 @@ function pintarSocial() {
 /* ---------- tráfico del mes ---------- */
 function pintarTrafico(trafico) {
   const t = textoTrafico(trafico);
-  $("trafico-menu").textContent = $("trafico-pie").textContent = t.texto;
-  $("trafico-menu").hidden = !t.texto; $("trafico-pie").hidden = !t.texto || t.nivel !== "ok";      // con aviso ya está la franja
+  $("trafico-menu").textContent = t.texto; $("trafico-menu").hidden = !t.texto;
   $("franja").hidden = t.nivel === "ok"; $("franja").textContent = t.texto; $("franja").className = t.nivel;
 }
 
 /* ---------- piezas: el uso del almacenamiento de las emisoras de carpetas ---------- */
 function pintarPiezas(piezas) {
   const t = textoPiezas(piezas);
-  $("piezas-menu").textContent = $("piezas-pie").textContent = t.texto;
-  $("piezas-menu").hidden = !t.texto; $("piezas-pie").hidden = !t.texto || t.nivel !== "ok";        // con aviso ya está la franja
+  $("piezas-menu").textContent = t.texto; $("piezas-menu").hidden = !t.texto;
   $("franja-piezas").hidden = t.nivel === "ok"; $("franja-piezas").textContent = t.texto; $("franja-piezas").className = t.nivel;
 }
 
@@ -1445,7 +1426,7 @@ async function actualizar(primera) {
   if (invitado) pintarInvitado();
   else {
     pintarPcs(e.receptores || [], e.receptor);
-    $("nueva-btn").hidden = $("nueva-menu").hidden = !hayPublicadora(e);       // crear emisoras: solo con una PC que publica
+    $("nueva-menu").hidden = !hayPublicadora(e);       // crear emisoras: solo con una PC que publica
     pintarTrafico(e.trafico);
     pintarPiezas(e.piezas);
   }
